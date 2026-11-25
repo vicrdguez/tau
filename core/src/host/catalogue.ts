@@ -1,3 +1,4 @@
+import type { MutableModels, Provider } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { Extension } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -57,4 +58,20 @@ export class Catalogue {
 				.map(({ module }) => module.extension),
 		];
 	}
+}
+
+export function reconcileProviders(
+	models: MutableModels,
+	ownedProviderIds: Set<string>,
+	catalogue: Catalogue,
+): void {
+	const exported = new Map<string, Provider>();
+	for (const [, { module }] of catalogue.entries())
+		for (const provider of module.providers ?? [])
+			exported.set(provider.id, provider);
+	for (const id of ownedProviderIds)
+		if (!exported.has(id)) models.deleteProvider(id);
+	for (const provider of exported.values()) models.setProvider(provider);
+	ownedProviderIds.clear();
+	for (const id of exported.keys()) ownedProviderIds.add(id);
 }
