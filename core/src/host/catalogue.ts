@@ -60,11 +60,11 @@ export class Catalogue {
 	}
 }
 
-export function reconcileProviders(
+export async function reconcileProviders(
 	models: MutableModels,
 	ownedProviderIds: Set<string>,
 	catalogue: Catalogue,
-): void {
+): Promise<void> {
 	const exported = new Map<string, Provider>();
 	for (const [, { module }] of catalogue.entries())
 		for (const provider of module.providers ?? [])
@@ -74,4 +74,9 @@ export function reconcileProviders(
 	for (const provider of exported.values()) models.setProvider(provider);
 	ownedProviderIds.clear();
 	for (const id of exported.keys()) ownedProviderIds.add(id);
+	if (ownedProviderIds.size > 0)
+		await models.refresh({
+			allowNetwork: false,
+			providers: [...ownedProviderIds],
+		});
 }
