@@ -18,7 +18,7 @@ Inference uses the CLI bundled with the extension. You do not need `claude` on t
 | Overload, transient rate limit, server failure, lost child or timeout | Tau applies the conversation's retry policy. |
 | Unsupported root tool schema or unpaired history | The request fails before launch. Check the named tool or call ID. |
 | Unknown tool, arguments that are not a JSON object, duplicate call ID or incomplete batch | Tau executes none of the calls in that message. |
-| Arguments that are valid JSON but do not match the tool's schema | Tau validates each call, as for any provider. It returns an error result for that call and executes the others. |
+| Arguments that are JSON objects but do not match the tool's schema | Tau validates each call, as for any provider. It returns an error result for that call and executes the others. |
 | Caller stops the run | The provider returns an aborted turn after cleanup. |
 
 ## Working directory and Linux support
