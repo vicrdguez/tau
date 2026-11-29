@@ -23,7 +23,7 @@ Inference uses the CLI bundled with the extension. You do not need `claude` on t
 
 ## Working directory and Linux support
 
-Claude Code reports its runtime directory, not the conversation's working directory. The provider tells the model to use project-relative paths for tools. In one live trial per prompt, the model used the runtime path without the guidance and a relative path with it. A full fix requires the provider to receive the conversation's working directory. `pi-durable` does not pass that directory today.
+Claude Code tells the model that its working directory is `<config>/tau-work`, not the conversation's working directory. A provider does not learn the conversation's directory from `pi-durable` today. The provider tells the model to use project-relative paths for tools. An eval of 36 tool calls on Sonnet 5.5 and Opus 5.5 found no call that used the runtime directory. If files appear in `<config>/tau-work`, a model wrote outside the project. [DESIGN.md](DESIGN.md#working-directory) has the evidence and the full fix, which needs a `pi-ai` and `pi-durable` change.
 
 This change did not run the SDK's prebuilt Linux binary. On NixOS or in Tau's Linux image, the SDK may need a compatible executable.
 
