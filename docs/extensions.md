@@ -41,7 +41,9 @@ Mark a secret string with `format: "secret"`. The host returns `true` for a set 
 
 ## Add a model provider
 
-Export a `providers` function that returns an array of provider objects. Import `ModelCatalog` and `Provider` from `tau`. Import [pi-ai streaming helpers and types](../core/README.md#tauai) from `tau/ai`.
+Export a `providers` function that returns an array of chat providers. Import `ModelCatalog` and `Provider` from `tau` and [pi-ai streaming helpers and types](../core/README.md#tauai) from `tau/ai`.
+
+Each provider supplies `id`, `name`, `auth.apiKey.name`, `auth.apiKey.resolve`, `getModels`, `stream`, and `streamSimple`. The host installs only these fields. Chat messages may include images. Dedicated image generation, classifiers, and provider-owned catalog refresh are not part of this contract.
 
 ```ts
 import type { ModelCatalog, Provider } from "tau";
@@ -457,7 +459,7 @@ test("publish and answer", async () => {
 
 The server scans `~/.tau/extensions/` at startup. Each visible entry other than `node_modules` must resolve to a distinct folder with `index.ts`. The loader rejects JavaScript files outside `node_modules`, bad imports, invalid module shapes, mismatched names, invalid options, invalid or conflicting providers, and conflicting tasks. An extension supplies its own npm dependencies. The loader aliases Tau imports to the server's package.
 
-The loader checks each provider's shape against pi-ai's `Provider` contract. Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
+The loader checks the [chat provider fields](#add-a-model-provider) before installation. Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
 
 The server reports each failure on standard error as `tau: extension NAME [STAGE]: MESSAGE`, with an optional path after the name. A failed extension does not prevent the server or other extensions from starting.
 

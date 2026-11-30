@@ -33,23 +33,18 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 
 | Name | Kind | Origin |
 | --- | --- | --- |
-| `Api` | type | `@earendil-works/pi-ai` |
 | `AssistantMessage` | type | `@earendil-works/pi-ai` |
 | `AssistantMessageEvent` | type | `@earendil-works/pi-ai` |
-| `AssistantMessageEventStream` | type | `@earendil-works/pi-ai` |
 | `ImageContent` | type | `@earendil-works/pi-ai` |
 | `Message` | type | `@earendil-works/pi-ai` |
 | `Model` | type | `@earendil-works/pi-ai` |
 | `SimpleStreamOptions` | type | `@earendil-works/pi-ai` |
-| `StreamOptions` | type | `@earendil-works/pi-ai` |
 | `TextContent` | type | `@earendil-works/pi-ai` |
-| `ThinkingContent` | type | `@earendil-works/pi-ai` |
 | `Tool` | type | `@earendil-works/pi-ai` |
 | `ToolCall` | type | `@earendil-works/pi-ai` |
 | `ToolResultMessage` | type | `@earendil-works/pi-ai` |
 | `TranscriptContext` | type | `@earendil-works/pi-ai` |
 | `Usage` | type | `@earendil-works/pi-ai` |
-| `UserMessage` | type | `@earendil-works/pi-ai` |
 | `createAssistantMessageEventStream` | value | `@earendil-works/pi-ai` |
 | `getCurrentSystemPrompt` | value | `@earendil-works/pi-ai` |
 | `getCurrentTools` | value | `@earendil-works/pi-ai` |

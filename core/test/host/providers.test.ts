@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-	createModels,
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall,
-	type Models,
+	InMemoryCredentialStore,
 } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
+import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import {
 	defineExtension,
 	defineTask,
@@ -16,17 +16,32 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj } from "@earendil-works/pi-schema";
-import type { Provider } from "tau";
+import type { ExtensionModule, Provider } from "tau";
+import { loadModels } from "../../src/command/catalog.js";
 import { fileModelsStore } from "../../src/command/models-store.js";
 import type { ExtensionScan } from "../../src/host/index.js";
 import { flow, notes, search, WEEK } from "./extensions.js";
 import { faux, newHome, type Running, start } from "./helpers.js";
 
-function provider(id: string, model: string, ...replies: string[]): Provider {
+function provider(id: string, model: string, ...replies: string[]) {
 	const handle = fauxProvider({ provider: id, models: [{ id: model }] });
 	handle.setResponses(replies.map((reply) => fauxAssistantMessage(reply)));
-	return handle.provider;
+	const { name, getModels, stream, streamSimple } = handle.provider;
+	return {
+		id,
+		name,
+		auth: { apiKey: { name: "Faux", resolve: async () => ({ auth: {} }) } },
+		getModels,
+		stream,
+		streamSimple,
+	} satisfies Provider;
 }
+
+const sourceWith =
+	(providers: NonNullable<ExtensionModule["providers"]>) => () => ({
+		modules: { notes: { ...notes, providers } },
+		failures: [],
+	});
 
 async function listed(s: Running, call: "extensions" | "models") {
 	const reply = await s.call(call, {});
@@ -87,15 +102,9 @@ async function reload(s: Running) {
 
 test("a provider supplies models to projects that did not select its extension", async (t) => {
 	const s = await start({
-		source: () => ({
-			modules: {
-				notes: {
-					...notes,
-					providers: () => [provider("custom", "chat", "From the extension.")],
-				},
-			},
-			failures: [],
-		}),
+		source: sourceWith(() => [
+			provider("custom", "chat", "From the extension."),
+		]),
 	});
 	t.after(() => s.close());
 	assert.deepEqual(await listed(s, "models"), [
@@ -108,52 +117,72 @@ test("a provider supplies models to projects that did not select its extension",
 	await ask(s, await create(s, "custom/chat"), "first", "From the extension.");
 });
 
-test("an extension's saved models restore offline on restart and reload", async (t) => {
-	const home = await newHome();
-	const cache = join(home, "models.json");
-	const handle = fauxProvider({
-		provider: "custom",
-		models: [{ id: "saved" }],
+test("registering extension providers does not trigger a model refresh", async (t) => {
+	const models = faux(["chat"]);
+	const refresh = t.mock.method(models.models, "refresh");
+	const s = await start({
+		models,
+		source: sourceWith(() => [provider("custom", "chat")]),
 	});
-	const models = () => ({
-		faux: handle,
-		models: createModels({ modelsStore: fileModelsStore(cache) }),
-	});
-	let requests = 0;
-	const source = () => ({
-		modules: {
-			notes: {
-				...notes,
-				providers: () => [
-					createProvider({
-						id: "custom",
-						auth: handle.provider.auth,
-						api: handle.provider,
-						models: [],
-						fetchModels: async () => {
-							requests++;
-							return [handle.getModel()];
-						},
-					}),
-				],
-			},
-		},
-		failures: [],
-	});
-	const s = await start({ home, models: models(), source });
 	t.after(() => s.close());
-	assert.deepEqual(await listed(s, "models"), []);
-	const refreshed = await s.call("models", { refresh: true });
-	assert.equal(refreshed.status, 200);
-	assert.deepEqual(await listed(s, "models"), ["custom/saved"]);
-	assert.equal(requests, 1);
-
-	const restarted = await s.restart({ models: models() });
+	assert.equal((await reload(s)).status, "applied");
+	const restarted = await s.restart();
 	t.after(() => restarted.close());
-	assert.deepEqual(await listed(restarted, "models"), ["custom/saved"]);
-	assert.equal((await reload(restarted)).status, "applied");
-	assert.deepEqual(await listed(restarted, "models"), ["custom/saved"]);
-	assert.equal(requests, 1);
+	assert.deepEqual(await listed(restarted, "models"), [
+		"custom/chat",
+		"faux/chat",
+	]);
+	assert.equal(refresh.mock.callCount(), 0);
+	assert.equal((await restarted.call("models", { refresh: true })).status, 200);
+	assert.equal(refresh.mock.callCount(), 1);
+});
+
+test("a provider mirrors a built-in catalog restored offline on restart", async (t) => {
+	const home = await newHome();
+	const credentials = new InMemoryCredentialStore();
+	await credentials.modify("openrouter", async () => ({
+		type: "api_key",
+		key: "fixture-key",
+	}));
+	const fetch = t.mock.method(globalThis, "fetch", async () => {
+		throw new Error("Unexpected catalog request");
+	});
+	const handle = fauxProvider();
+	const models = async () => ({
+		faux: handle,
+		models: await loadModels(home, credentials),
+	});
+	const s = await start({
+		home,
+		models: await models(),
+		source: sourceWith((catalog) => [
+			{
+				...provider("mirror", "unused"),
+				getModels: () =>
+					catalog
+						.getModels("openrouter")
+						.map((model) => ({ ...model, provider: "mirror" })),
+			},
+		]),
+	});
+	t.after(() => s.close());
+	assert.ok(!(await listed(s, "models")).includes("mirror/example/saved-chat"));
+	await s.close();
+	const [builtin] = openrouterProvider().getModels();
+	assert.ok(builtin);
+	await fileModelsStore(join(home, "models.json")).write("openrouter", {
+		models: [{ ...builtin, id: "example/saved-chat" }],
+	});
+
+	const restarted = await s.restart({ models: await models() });
+	t.after(() => restarted.close());
+	assert.deepEqual(
+		(await listed(restarted, "models")).filter((id: string) =>
+			id.endsWith("/example/saved-chat"),
+		),
+		["mirror/example/saved-chat", "openrouter/example/saved-chat"],
+	);
+	assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("a provider sees new catalog models after HTTP refresh without reloading", async (t) => {
@@ -172,27 +201,18 @@ test("a provider sees new catalog models after HTTP refresh without reloading", 
 	let factoryCalls = 0;
 	const s = await start({
 		models,
-		source: () => ({
-			modules: {
-				notes: {
-					...notes,
-					providers: (catalog: Pick<Models, "getModels">) => {
-						factoryCalls++;
-						assert.equal("setProvider" in catalog, false);
-						return [
-							{
-								...provider("mirror", "unused"),
-								getModels: () =>
-									catalog.getModels("faux").map((model) => ({
-										...model,
-										provider: "mirror",
-									})),
-							},
-						];
-					},
+		source: sourceWith((catalog) => {
+			factoryCalls++;
+			assert.equal("setProvider" in catalog, false);
+			return [
+				{
+					...provider("mirror", "unused"),
+					getModels: () =>
+						catalog
+							.getModels("faux")
+							.map((model) => ({ ...model, provider: "mirror" })),
 				},
-			},
-			failures: [],
+			];
 		}),
 	});
 	t.after(() => s.close());
@@ -309,130 +329,58 @@ test("the first extension by name owns a shared provider id", async (t) => {
 	]);
 });
 
-const valid = {
-	...provider("custom", "chat"),
-	headers: { "x-fixture": "test", "x-removed": null },
-};
-const noApiKeyResolve = { ...valid, auth: { apiKey: { name: "Fixture" } } };
-const apiKey = { name: "Fixture", resolve: async () => ({ auth: {} }) };
-const oauth = {
-	name: "Fixture",
-	login: async () => ({}),
-	refresh: async () => ({}),
-	toAuth: async () => ({}),
-};
-const { name: _name, ...noName } = valid;
-const { streamSimple: _streamSimple, ...noStreamSimple } = valid;
+const valid = provider("custom", "chat");
+const { oauth } = openrouterProvider().auth;
 const modelsWithoutCustom = ["faux/a", "faux/b", "faux/c", "other/chat"];
 const modelsWithCustom = ["custom/chat", ...modelsWithoutCustom];
 const other = { ...search, providers: () => [provider("other", "chat")] };
 
 for (const [name, providers, diagnostic] of [
-	["a non-array result", valid],
-	["an undefined result", undefined],
-	["a non-object provider", [null]],
-	["no name", [noName], /Provider custom name must be a string/],
+	["a non-array result", valid, /Providers must be an array/],
+	["an undefined result", undefined, /Providers must be an array/],
+	["a non-object provider", [null], /Provider at index 0 must be an object/],
+	["a non-string id", [{ ...valid, id: 1 }], /id must be a non-empty string/],
+	["an empty id", [{ ...valid, id: "" }], /id must be a non-empty string/],
 	[
-		"a non-string baseUrl",
-		[{ ...valid, baseUrl: true }],
-		/Provider custom baseUrl must be a string/,
+		"an id containing a slash",
+		[{ ...valid, id: "invalid/id" }],
+		/id must be a non-empty string/,
 	],
+	["no name", [{ ...valid, name: undefined }], /name must be a string/],
+	["no auth object", [{ ...valid, auth: null }], /auth must be an object/],
+	["empty auth", [{ ...valid, auth: {} }], /auth\.apiKey must be an object/],
 	[
-		"non-object headers",
-		[{ ...valid, headers: [] }],
-		/Provider custom headers must be an object/,
+		"OAuth-only auth",
+		[{ ...valid, auth: { oauth } }],
+		/auth\.apiKey must be an object/,
 	],
-	[
-		"a numeric header value",
-		[{ ...valid, headers: { "x-invalid": 42 } }],
-		/Provider custom headers must be an object/,
-	],
-	["no auth object", [{ ...valid, auth: null }]],
-	["empty auth", [{ ...valid, auth: {} }], /auth.*apiKey.*oauth/],
 	[
 		"a non-object apiKey",
 		[{ ...valid, auth: { apiKey: null } }],
-		/auth\.apiKey/,
+		/auth\.apiKey must be an object/,
 	],
 	[
-		"a non-object oauth alongside apiKey",
-		[{ ...valid, auth: { apiKey, oauth: true } }],
-		/auth\.oauth/,
+		"apiKey without resolve",
+		[{ ...valid, auth: { apiKey: { name: "Fixture" } } }],
+		/auth\.apiKey\.resolve must be a function/,
 	],
-	["apiKey without resolve", [noApiKeyResolve], /auth\.apiKey.*resolve/],
 	[
 		"apiKey without a string name",
-		[{ ...valid, auth: { apiKey: { ...apiKey, name: 0 } } }],
-		/auth\.apiKey.*name/,
+		[{ ...valid, auth: { apiKey: { ...valid.auth.apiKey, name: 0 } } }],
+		/auth\.apiKey\.name must be a string/,
 	],
 	[
-		"apiKey with a non-callable login",
-		[{ ...valid, auth: { apiKey: { ...apiKey, login: null } } }],
-		/auth\.apiKey.*login/,
+		"no getModels",
+		[{ ...valid, getModels: null }],
+		/getModels must be a function/,
 	],
+	["no stream", [{ ...valid, stream: null }], /stream must be a function/],
 	[
-		"apiKey with a non-callable check alongside oauth",
-		[{ ...valid, auth: { apiKey: { ...apiKey, check: true }, oauth } }],
-		/auth\.apiKey.*check/,
+		"no streamSimple",
+		[{ ...valid, streamSimple: undefined }],
+		/streamSimple must be a function/,
 	],
-	[
-		"oauth without a string name",
-		[{ ...valid, auth: { oauth: { ...oauth, name: 0 } } }],
-		/auth\.oauth.*name/,
-	],
-	[
-		"oauth without login",
-		[{ ...valid, auth: { oauth: { ...oauth, login: undefined } } }],
-		/auth\.oauth.*login/,
-	],
-	[
-		"oauth without refresh",
-		[{ ...valid, auth: { oauth: { ...oauth, refresh: undefined } } }],
-		/auth\.oauth.*refresh/,
-	],
-	[
-		"oauth without toAuth",
-		[{ ...valid, auth: { oauth: { ...oauth, toAuth: undefined } } }],
-		/auth\.oauth.*toAuth/,
-	],
-	[
-		"oauth with a non-boolean isSubscription",
-		[{ ...valid, auth: { oauth: { ...oauth, isSubscription: "true" } } }],
-		/Provider custom auth\.oauth\.isSubscription must be a boolean/,
-	],
-	[
-		"oauth with a non-string loginLabel",
-		[{ ...valid, auth: { oauth: { ...oauth, loginLabel: false } } }],
-		/Provider custom auth\.oauth\.loginLabel must be a string/,
-	],
-	["no getModels", [{ ...valid, getModels: null }]],
-	["no stream", [{ ...valid, stream: null }]],
-	["no streamSimple", [noStreamSimple]],
-	[
-		"an unknown refreshModelsAuth",
-		[{ ...valid, refreshModelsAuth: "ambient" }],
-		/Provider custom refreshModelsAuth must be "credential" or "configured"/,
-	],
-	...[
-		"getAllModels",
-		"refreshModels",
-		"filterModels",
-		"filterAllModels",
-		"fetchDeferred",
-		"cancelDeferred",
-		"generateImages",
-		"classify",
-	].map(
-		(member) =>
-			[
-				`${member}: true`,
-				[{ ...valid, [member]: true }],
-				new RegExp(`Provider custom ${member} must be a function`),
-			] as const,
-	),
-	["an empty id", [{ ...valid, id: "" }]],
-	["an id containing a slash", [{ ...valid, id: "invalid/id" }]],
-	["duplicate ids", [valid, valid]],
+	["duplicate ids", [valid, valid], /Provider custom is exported twice/],
 ] as const) {
 	const malformed = { ...notes, providers: () => providers };
 	test(`startup rejects ${name} at the providers stage`, async (t) => {
@@ -448,7 +396,7 @@ for (const [name, providers, diagnostic] of [
 		assert.deepEqual(await listed(s, "extensions"), ["search"]);
 		const message = stderr.mock.calls.map((call) => call.arguments[0]).join("");
 		assert.match(message, /extension notes \[providers\]:/);
-		if (diagnostic !== undefined) assert.match(message, diagnostic);
+		assert.match(message, diagnostic);
 	});
 
 	test(`reload rejects ${name} at the providers stage`, async (t) => {
@@ -464,105 +412,176 @@ for (const [name, providers, diagnostic] of [
 		assert.deepEqual(await listed(s, "models"), modelsWithCustom);
 		scan = { modules: { notes: malformed }, failures: [] };
 		const report = await reload(s);
-		const after = await s.call("models", {});
-		assert.equal(
-			report.status,
-			"refused",
-			`models returned HTTP ${after.status}`,
-		);
+		assert.equal(report.status, "refused");
 		assert.deepEqual(
 			report.failures.map(({ name, stage }) => [name, stage]),
 			[["notes", "providers"]],
 		);
-		if (diagnostic !== undefined)
-			assert.match(report.failures[0]?.message ?? "", diagnostic);
-		assert.equal(after.status, 200);
-		assert.deepEqual(
-			after.body.result.items
-				.map((item: { model: string }) => item.model)
-				.sort(),
-			modelsWithCustom,
-		);
+		assert.match(report.failures[0]?.message ?? "", diagnostic);
+		assert.deepEqual(await listed(s, "models"), modelsWithCustom);
 		assert.deepEqual(await listed(s, "extensions"), ["notes", "search"]);
 	});
 }
 
-test("an applied reload preserves a provider added by the launcher after startup", async (t) => {
-	const models = faux(["chat"]);
-	const s = await start({ models });
-	t.after(() => s.close());
-	const late = provider("late", "chat");
-	models.models.setProvider(late);
-	const expected = ["faux/chat", "late/chat"];
-	assert.deepEqual(await listed(s, "models"), expected);
+test("projects a chat provider without changing its method receivers", async (t) => {
+	const chat = provider("custom", "chat", "Full reply.", "Simple reply.");
+	const apiKey = {
+		name: "Fixture login",
+		source: "Fixture credentials",
+		async resolve() {
+			return { auth: {}, source: this.source };
+		},
+		login: null,
+		check: true,
+	};
+	let refreshes = 0;
+	class Chat {
+		readonly id = chat.id;
+		readonly name = chat.name;
+		readonly auth = { apiKey, oauth: true };
+		readonly baseUrl = true;
+		readonly #chat = chat;
+		getModels() {
+			return this.#chat.getModels();
+		}
+		stream(...args: Parameters<Provider["stream"]>) {
+			return this.#chat.stream(...args);
+		}
+		streamSimple(...args: Parameters<Provider["streamSimple"]>) {
+			return this.#chat.streamSimple(...args);
+		}
+		async refreshModels() {
+			refreshes++;
+		}
+	}
 
-	assert.equal((await reload(s)).status, "applied");
-	assert.deepEqual(await listed(s, "models"), expected);
+	const models = faux();
+	const s = await start({
+		models,
+		source: sourceWith(() => [new Chat()]),
+	});
+	t.after(() => s.close());
+
+	const installed = models.models.getProvider("custom");
+	assert.ok(installed);
+	assert.deepEqual(Object.keys(installed).sort(), [
+		"auth",
+		"getModels",
+		"id",
+		"name",
+		"stream",
+		"streamSimple",
+	]);
+	assert.equal("refreshModels" in installed, false);
+	assert.deepEqual(Object.keys(installed.auth), ["apiKey"]);
+	assert.deepEqual(Object.keys(installed.auth.apiKey ?? {}).sort(), [
+		"name",
+		"resolve",
+	]);
 	assert.equal(
-		models.models.getProviders().find(({ id }) => id === "late"),
-		late,
+		(await models.models.getAuth("custom"))?.source,
+		"Fixture credentials",
 	);
+	assert.equal((await s.call("models", { refresh: true })).status, 200);
+	assert.equal(refreshes, 0);
+
+	const model = models.models.getModel("custom", "chat");
+	assert.ok(model);
+	const context = { messages: [] };
+	const full = await models.models.complete(model, context);
+	const simple = await models.models.completeSimple(model, context);
+	assert.deepEqual(full.content, [{ type: "text", text: "Full reply." }]);
+	assert.deepEqual(simple.content, [{ type: "text", text: "Simple reply." }]);
 });
 
-test("reload refuses an extension claiming a provider added by the launcher after startup", async (t) => {
-	const models = faux(["chat"]);
-	let scan: ExtensionScan = { modules: {}, failures: [] };
-	const s = await start({ models, source: () => scan });
-	t.after(() => s.close());
-	const late = provider("late", "chat");
-	models.models.setProvider(late);
-	scan = {
-		modules: {
-			notes: {
-				...notes,
-				providers: () => [provider("late", "extension-chat")],
-			},
-		},
-		failures: [],
-	};
+for (const initial of ["new", "reclaimed"] as const) {
+	test(`reload protects a ${initial} launcher provider against replacement and removal`, async (t) => {
+		const models = faux(["chat"]);
+		const id = "shared";
+		let exported = initial === "new" ? [] : [provider(id, "extension-chat")];
+		const s = await start({ models, source: sourceWith(() => exported) });
+		t.after(() => s.close());
+		const launcher = provider(id, "launcher-chat");
+		models.models.setProvider(launcher);
+		const expected = ["faux/chat", "shared/launcher-chat"];
+		assert.deepEqual(await listed(s, "models"), expected);
 
-	const report = await reload(s);
-	assert.equal(report.status, "refused");
-	assert.deepEqual(
-		report.failures.map(({ name, stage }) => [name, stage]),
-		[["notes", "providers"]],
+		exported = [provider(id, "another-chat")];
+		const report = await reload(s);
+		assert.equal(report.status, "refused");
+		assert.deepEqual(
+			report.failures.map(({ name, stage }) => [name, stage]),
+			[["notes", "providers"]],
+		);
+		assert.deepEqual(await listed(s, "models"), expected);
+		assert.equal(models.models.getProvider(id), launcher);
+
+		exported = [];
+		assert.equal((await reload(s)).status, "applied");
+		assert.deepEqual(await listed(s, "models"), expected);
+		assert.equal(models.models.getProvider(id), launcher);
+	});
+}
+
+test("close removes only still-owned providers and allows reuse of the registry", async (t) => {
+	const models = faux(["chat"]);
+	const source = sourceWith(() => [
+		provider("owned", "chat"),
+		provider("custom", "chat"),
+	]);
+	const s = await start({ models, source });
+	t.after(() => s.close());
+	assert.deepEqual(await listed(s, "models"), [
+		"custom/chat",
+		"faux/chat",
+		"owned/chat",
+	]);
+	const launcher = provider("custom", "launcher-chat");
+	models.models.setProvider(launcher);
+	await s.close();
+	assert.equal(models.models.getProvider("owned"), undefined);
+	assert.equal(models.models.getProvider("custom"), launcher);
+	assert.equal(models.models.getProvider("faux"), models.faux.provider);
+
+	const restarted = await s.restart({
+		source: sourceWith(() => [provider("owned", "next-chat")]),
+	});
+	t.after(() => restarted.close());
+	assert.deepEqual(await listed(restarted, "models"), [
+		"custom/launcher-chat",
+		"faux/chat",
+		"owned/next-chat",
+	]);
+});
+
+test("failed startup releases the providers it installed", async (t) => {
+	const incumbent = await start();
+	t.after(() => incumbent.close());
+	const models = faux(["chat"]);
+	await assert.rejects(
+		start({
+			home: incumbent.home,
+			models,
+			source: sourceWith(() => [provider("custom", "chat")]),
+		}),
+		/already running/,
 	);
-	assert.deepEqual(await listed(s, "models"), ["faux/chat", "late/chat"]);
-	assert.equal(
-		models.models.getProviders().find(({ id }) => id === "late"),
-		late,
-	);
+	assert.deepEqual(models.models.getProviders(), [models.faux.provider]);
 });
 
 test("reload replaces the provider for an existing conversation, then removes it", async (t) => {
-	let scan: ExtensionScan = {
-		modules: {
-			notes: {
-				...notes,
-				providers: () => [provider("custom", "chat", "Original reply.")],
-			},
-		},
-		failures: [],
-	};
-	const s = await start({ source: () => scan });
+	let exported = [provider("custom", "chat", "Original reply.")];
+	const s = await start({ source: sourceWith(() => exported) });
 	t.after(() => s.close());
 	await bind(s);
 	const conversation = await create(s, "custom/chat");
 	await ask(s, conversation, "first", "Original reply.");
 
-	scan = {
-		modules: {
-			notes: {
-				...notes,
-				providers: () => [provider("custom", "chat", "Replacement reply.")],
-			},
-		},
-		failures: [],
-	};
+	exported = [provider("custom", "chat", "Replacement reply.")];
 	assert.equal((await reload(s)).status, "applied");
 	await ask(s, conversation, "second", "Replacement reply.");
 
-	scan = { modules: { notes }, failures: [] };
+	exported = [];
 	assert.equal((await reload(s)).status, "applied");
 	assert.deepEqual(await listed(s, "models"), ["faux/a", "faux/b", "faux/c"]);
 });

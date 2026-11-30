@@ -42,6 +42,12 @@ The core stays small so that workflows can change independently. The bare agent 
 
 When pi-durable gains a feature that the core provides, remove the core's copy. Remove a core feature with fewer than two users, subject to the client and safety exceptions above.
 
+### Exception for installed chat providers
+
+A bare conversation must be able to select an installed Claude Code model on the stock server, without a custom launcher or project-specific tool. pi-durable's `Extension` registers tools and tasks, not model providers. Its harness receives models from the host. Only the host can register the provider before projects resume and validate a reload before changing the shared registry.
+
+Admit the [chat provider export](extensions.md#add-a-model-provider) for this requirement even with Claude Code as its only user. Model selection uses the existing client protocol. The extension owns authentication, inference, and model mapping. This exception does not cover other provider operations or change the rules for other additions.
+
 ## Admission of a helper
 
 A proposal for a helper exported to extension authors must name its call sites and meet four checks:

@@ -16,6 +16,22 @@ import { piLogins } from "../../src/command/credentials.js";
 
 const key = (value: string) => ({ type: "api_key" as const, key: value });
 
+test("a provider named constructor has no credential until one is stored", async (t) => {
+	const home = await mkdtemp(path.join(tmpdir(), "tau-logins-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	const store = piLogins(path.join(home, "auth.json"));
+	assert.equal(await store.read("constructor"), undefined);
+	assert.equal(
+		await store.modify("constructor", async (current) => {
+			assert.equal(current, undefined);
+			return undefined;
+		}),
+		undefined,
+	);
+	await store.modify("constructor", async () => key("saved"));
+	assert.deepEqual(await store.read("constructor"), key("saved"));
+});
+
 for (const contents of [
 	"",
 	"\uFEFF{}",

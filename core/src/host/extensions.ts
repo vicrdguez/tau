@@ -1,13 +1,7 @@
-import type {
-	ApiKeyAuth,
-	Models,
-	OAuthAuth,
-	Provider,
-	ProviderAuth,
-} from "@earendil-works/pi-ai";
+import type { Models, Provider as PiProvider } from "@earendil-works/pi-ai";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { builtInExtensions, Catalogue, type Loaded } from "./catalogue.js";
-import type { ExtensionModule } from "./index.js";
+import type { ExtensionModule, Provider } from "./index.js";
 import { Options } from "./options.js";
 import { PROJECT } from "./projects.js";
 
@@ -79,136 +73,54 @@ function check(name: string, value: unknown): ExtensionModule {
 	return value as ExtensionModule;
 }
 
-type Field = { readonly optional?: true } & (
-	| { readonly kind: string; accepts(value: unknown): boolean }
-	| {
-			readonly fields: Readonly<Record<string, Field>>;
-			readonly requireOne?: readonly string[];
-	  }
-);
+function checkProvider(value: unknown, index: number): Provider {
+	if (!object(value))
+		throw new Error(`Provider at index ${index} must be an object`);
+	const { id, name, auth, getModels, stream, streamSimple } = value;
+	const label =
+		typeof id === "string" && id !== ""
+			? `Provider ${id}`
+			: `Provider at index ${index}`;
+	if (typeof id !== "string" || id === "" || id.includes("/"))
+		throw new Error(`${label} id must be a non-empty string without "/"`);
+	if (typeof name !== "string")
+		throw new Error(`${label} name must be a string`);
+	if (!object(auth)) throw new Error(`${label} auth must be an object`);
+	const { apiKey } = auth;
+	if (!object(apiKey))
+		throw new Error(`${label} auth.apiKey must be an object`);
+	const { name: authName, resolve } = apiKey;
+	if (typeof authName !== "string")
+		throw new Error(`${label} auth.apiKey.name must be a string`);
+	if (typeof resolve !== "function")
+		throw new Error(`${label} auth.apiKey.resolve must be a function`);
+	if (typeof getModels !== "function")
+		throw new Error(`${label} getModels must be a function`);
+	if (typeof stream !== "function")
+		throw new Error(`${label} stream must be a function`);
+	if (typeof streamSimple !== "function")
+		throw new Error(`${label} streamSimple must be a function`);
 
-type Shape<T> = {
-	[K in keyof T]-?: Field &
-		(undefined extends T[K] ? { optional: true } : { optional?: never });
-};
-
-const text = {
-	kind: "a string",
-	accepts: (v: unknown) => typeof v === "string",
-};
-const callable = {
-	kind: "a function",
-	accepts: (v: unknown) => typeof v === "function",
-};
-const optionalCallable = { ...callable, optional: true } as const;
-const providerShape = {
-	id: {
-		kind: 'a non-empty string without "/"',
-		accepts: (v: unknown) =>
-			typeof v === "string" && v.length > 0 && !v.includes("/"),
-	},
-	name: text,
-	baseUrl: { ...text, optional: true },
-	headers: {
-		kind: "an object with string or null values",
-		accepts: (v: unknown) =>
-			object(v) &&
-			Object.values(v).every(
-				(header) => typeof header === "string" || header === null,
-			),
-		optional: true,
-	},
-	auth: {
-		requireOne: ["apiKey", "oauth"],
-		fields: {
-			apiKey: {
-				optional: true,
-				fields: {
-					name: text,
-					resolve: callable,
-					login: optionalCallable,
-					check: optionalCallable,
-				} satisfies Shape<ApiKeyAuth>,
-			},
-			oauth: {
-				optional: true,
-				fields: {
-					name: text,
-					login: callable,
-					refresh: callable,
-					toAuth: callable,
-					isSubscription: {
-						kind: "a boolean",
-						accepts: (v: unknown) => typeof v === "boolean",
-						optional: true,
-					},
-					loginLabel: { ...text, optional: true },
-				} satisfies Shape<OAuthAuth>,
-			},
-		} satisfies Shape<ProviderAuth>,
-	},
-	getModels: callable,
-	getAllModels: optionalCallable,
-	refreshModels: optionalCallable,
-	refreshModelsAuth: {
-		kind: '"credential" or "configured"',
-		accepts: (v: unknown) => v === "credential" || v === "configured",
-		optional: true,
-	},
-	filterModels: optionalCallable,
-	filterAllModels: optionalCallable,
-	stream: callable,
-	streamSimple: callable,
-	fetchDeferred: optionalCallable,
-	cancelDeferred: optionalCallable,
-	generateImages: optionalCallable,
-	classify: optionalCallable,
-} satisfies Shape<Provider>;
-
-function checkFields(
-	label: string,
-	value: Record<string, unknown>,
-	fields: Readonly<Record<string, Field>>,
-	prefix = "",
-) {
-	for (const [name, field] of Object.entries(fields)) {
-		const member = value[name];
-		if (member === undefined && field.optional) continue;
-		const path = `${prefix}${name}`;
-		if ("fields" in field) {
-			if (!object(member))
-				throw new Error(`${label} ${path} must be an object`);
-			const { requireOne } = field;
-			if (
-				requireOne !== undefined &&
-				!requireOne.some((key) => member[key] !== undefined)
-			)
-				throw new Error(
-					`${label} ${path} must be an object with ${requireOne.join(" or ")}`,
-				);
-			checkFields(label, member, field.fields, `${path}.`);
-		} else if (!field.accepts(member)) {
-			throw new Error(`${label} ${path} must be ${field.kind}`);
-		}
-	}
+	return {
+		id,
+		name,
+		auth: { apiKey: { name: authName, resolve: resolve.bind(apiKey) } },
+		getModels: getModels.bind(value),
+		stream: stream.bind(value),
+		streamSimple: streamSimple.bind(value),
+	};
 }
 
 function checkProviders(
 	value: unknown,
 	owners: ReadonlyMap<string, string | null>,
-): ReadonlySet<string> {
-	const ids = new Set<string>();
+): readonly Provider[] {
 	if (!Array.isArray(value)) throw new Error("Providers must be an array");
-	for (const [index, provider] of value.entries()) {
-		if (!object(provider))
-			throw new Error(`Provider at index ${index} must be an object`);
-		const label =
-			typeof provider.id === "string" && provider.id !== ""
-				? `Provider ${provider.id}`
-				: `Provider at index ${index}`;
-		checkFields(label, provider, providerShape);
-		const id = provider.id as string;
-		if (ids.has(id)) throw new Error(`Provider ${id} is exported twice`);
+	const providers = new Map<string, Provider>();
+	for (const [index, valueAtIndex] of value.entries()) {
+		const provider = checkProvider(valueAtIndex, index);
+		const { id } = provider;
+		if (providers.has(id)) throw new Error(`Provider ${id} is exported twice`);
 		const owner = owners.get(id);
 		if (owner === null)
 			throw new Error(`Provider ${id} is already registered by the launcher`);
@@ -216,15 +128,15 @@ function checkProviders(
 			throw new Error(
 				`Provider ${id} is already installed by extension ${owner}`,
 			);
-		ids.add(id);
+		providers.set(id, provider);
 	}
-	return ids;
+	return [...providers.values()];
 }
 
 export async function loadExtensions(
 	source: ExtensionSource,
 	models: Models,
-	ownedProviderIds: ReadonlySet<string>,
+	previousProviders: readonly PiProvider[] = [],
 ) {
 	const found = await source();
 	const failures = [...found.failures];
@@ -234,8 +146,9 @@ export async function loadExtensions(
 	for (const extension of builtInExtensions) registry.install(extension);
 	const taskOwners = new Map<string, string>();
 	const providerOwners = new Map<string, string | null>();
-	for (const { id } of models.getProviders())
-		if (!ownedProviderIds.has(id)) providerOwners.set(id, null);
+	const owned = new Set(previousProviders);
+	for (const provider of models.getProviders())
+		if (!owned.has(provider)) providerOwners.set(provider.id, null);
 	for (const name of Object.keys(found.modules).sort()) {
 		const value = found.modules[name];
 		let stage = "shape";
@@ -248,8 +161,10 @@ export async function loadExtensions(
 			const providers =
 				factory === undefined
 					? []
-					: factory({ getModels: (provider) => models.getModels(provider) });
-			const providerIds = checkProviders(providers, providerOwners);
+					: checkProviders(
+							factory({ getModels: (provider) => models.getModels(provider) }),
+							providerOwners,
+						);
 			stage = "options";
 			const contract =
 				module.options === undefined
@@ -266,7 +181,7 @@ export async function loadExtensions(
 				);
 			registry.install(module.extension);
 			for (const task of tasks) taskOwners.set(task, name);
-			for (const id of providerIds) providerOwners.set(id, name);
+			for (const { id } of providers) providerOwners.set(id, name);
 			entries[name] = { module, options: contract, providers };
 		} catch (error) {
 			failures.push({ name, stage, error });

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { Server as NetServer } from "node:net";
 import type {
 	Api,
+	ApiKeyAuth,
 	Models,
 	MutableModels,
 	Provider as PiProvider,
@@ -40,7 +41,12 @@ export { fromDirectory } from "./loader.js";
 export type { ReloadReport } from "./reload.js";
 export { taskLine } from "./task-reports.js";
 
-export type Provider<TApi extends Api = Api> = PiProvider<TApi>;
+export type Provider<TApi extends Api = Api> = Pick<
+	PiProvider<TApi>,
+	"id" | "name" | "getModels" | "stream" | "streamSimple"
+> & {
+	readonly auth: { readonly apiKey: Pick<ApiKeyAuth, "name" | "resolve"> };
+};
 
 /** Read-only view of the server's chat catalog, current at each call. */
 export type ModelCatalog = Pick<Models, "getModels">;
@@ -88,21 +94,17 @@ export type Server = {
 
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { models } = options;
-	const ownedProviderIds = new Set<string>();
-	const { catalogue } = await loadExtensions(
-		options.source,
-		models,
-		ownedProviderIds,
-	);
+	const { catalogue } = await loadExtensions(options.source, models);
+	const providers = catalogue.providers();
 	await mkdir(options.home, { recursive: true, mode: 0o700 });
 	await chmod(options.home, 0o700);
 	const socket = adminSocket(options.home);
 	const projects = new Projects(options, catalogue);
 	const structural = new StructuralQueue();
+	const devices = await Devices.load(options.home, options.now ?? Date.now);
 	let admin: NetServer | undefined;
 	try {
-		const devices = await Devices.load(options.home, options.now ?? Date.now);
-		await reconcileProviders(models, ownedProviderIds, catalogue);
+		reconcileProviders(models, [], providers);
 		await projects.start();
 		for (const task of await inspectTasks(projects))
 			process.stderr.write(`tau: ${taskLine(task)}\n`);
@@ -130,7 +132,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			skipped: projects.skipped,
 			reload: () =>
 				structural.run(async () => {
-					const report = await reload(projects, options, ownedProviderIds);
+					const report = await reload(projects, options);
 					if (report.status === "restart_required") {
 						failure = new Error(
 							report.failures[0]?.message ??
@@ -153,7 +155,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 						http.closeAllConnections();
 					});
 					await new Promise((resolve) => adminServer.close(resolve));
-					await projects.close();
+					await projects.close().finally(() => {
+						reconcileProviders(models, projects.catalogue.providers(), []);
+					});
 					if (failure !== undefined) throw failure;
 				})();
 				return closing;
@@ -164,7 +168,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		await new Promise((resolve) =>
 			admin ? admin.close(resolve) : resolve(undefined),
 		);
-		await projects.close();
+		await projects.close().finally(() => {
+			reconcileProviders(models, providers, []);
+		});
 		throw error;
 	}
 }

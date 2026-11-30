@@ -51,10 +51,10 @@ A project has a name, an absolute working directory on the server, and an ordere
 
 `bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions.
 
-The server starts in this order:
+The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
 1. It loads extensions and prepares the Tau home.
-2. It loads devices, installs extension providers, and restores their saved catalogs without network access. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
+2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
 3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
 4. It finds the event log, installs the built-in `coding-tools` and `codemode` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
 5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
@@ -87,9 +87,9 @@ The `model` format checks `provider/modelId` against the server's models. For se
 
 The host calls the `providers` function when it loads the extension. `catalog.getModels` reads the current chat catalog on each call. The host reports a non-function export, a thrown error, or an invalid result at the `providers` stage.
 
-The returned providers register models server-wide, regardless of a conversation's extension selection. Provider IDs must be non-empty, contain no `/`, and be unique across all exports. Extensions cannot replace built-in providers. An applied reload updates the registered providers and restores their saved catalogs without network access. A refused reload leaves them unchanged.
+The returned providers register models server-wide, regardless of a conversation's extension selection. Provider IDs must be non-empty, contain no `/`, and be unique across all exports. Extensions cannot replace providers registered by the launcher. An applied reload installs the new extension providers and removes those no longer exported. A refused reload leaves the registry unchanged. When the server closes, it removes only the provider objects it installed.
 
-The loader checks each provider's shape against pi-ai's `Provider` contract. Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
+The loader validates and installs only the fields in the [extension chat provider contract](extensions.md#add-a-model-provider). Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
 
 ## Calls
 

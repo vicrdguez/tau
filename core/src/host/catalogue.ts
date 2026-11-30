@@ -41,6 +41,10 @@ export class Catalogue {
 		return Object.entries(this.#entries);
 	}
 
+	providers(): readonly Provider[] {
+		return this.entries().flatMap(([, { providers }]) => providers);
+	}
+
 	selected(names: readonly string[]): readonly Loaded[] {
 		return names.flatMap((name) => {
 			const loaded = this.get(name);
@@ -58,22 +62,25 @@ export class Catalogue {
 	}
 }
 
-export async function reconcileProviders(
+export function reconcileProviders(
 	models: MutableModels,
-	ownedProviderIds: Set<string>,
-	catalogue: Catalogue,
-): Promise<void> {
-	const exported = new Map<string, Provider>();
-	for (const [, { providers }] of catalogue.entries())
-		for (const provider of providers) exported.set(provider.id, provider);
-	for (const id of ownedProviderIds)
-		if (!exported.has(id)) models.deleteProvider(id);
-	for (const provider of exported.values()) models.setProvider(provider);
-	ownedProviderIds.clear();
-	for (const id of exported.keys()) ownedProviderIds.add(id);
-	if (ownedProviderIds.size > 0)
-		await models.refresh({
-			allowNetwork: false,
-			providers: [...ownedProviderIds],
-		});
+	previous: readonly Provider[],
+	next: readonly Provider[],
+): void {
+	const nextIds = new Set(next.map(({ id }) => id));
+	for (const provider of previous)
+		if (
+			!nextIds.has(provider.id) &&
+			models.getProvider(provider.id) === provider
+		)
+			models.deleteProvider(provider.id);
+	const owned = new Set(previous);
+	for (const provider of next) {
+		const registered = models.getProvider(provider.id);
+		if (
+			registered !== provider &&
+			(registered === undefined || owned.has(registered))
+		)
+			models.setProvider(provider);
+	}
 }

@@ -38,7 +38,6 @@ export type ReloadReport = Static<typeof ReloadReport>;
 export async function reload(
 	projects: Projects,
 	options: Pick<ServerOptions, "source" | "models">,
-	ownedProviderIds: Set<string>,
 ): Promise<ReloadReport> {
 	const skipped = projects.skipped.filter(
 		(p) => projects.get(p.project) === undefined,
@@ -52,6 +51,7 @@ export async function reload(
 		scan = { modules: {}, failures: [] };
 	}
 	const current = projects.catalogue;
+	const previousProviders = current.providers();
 	const proposed = {
 		...Object.fromEntries(
 			current.entries().map(([name, loaded]) => [name, loaded.module]),
@@ -61,7 +61,7 @@ export async function reload(
 	const { catalogue, failures: loadFailures } = await loadExtensions(
 		() => ({ modules: proposed, failures: scan.failures }),
 		options.models,
-		ownedProviderIds,
+		previousProviders,
 	);
 	failures.push(...loadFailures);
 	for (const [name, before] of current.entries()) {
@@ -118,12 +118,14 @@ export async function reload(
 	const found = new Set(Object.keys(scan.modules));
 	let installed: Map<string, string[]>;
 	let reached: ReloadReport["reached"];
+	const nextProviders = catalogue.providers();
 	try {
-		await reconcileProviders(options.models, ownedProviderIds, catalogue);
+		reconcileProviders(options.models, previousProviders, nextProviders);
 		installed = projects.publish(catalogue, found, (project, extension) => {
 			reached = { project, extension };
 		});
 	} catch (error) {
+		reconcileProviders(options.models, nextProviders, []);
 		failures.push({
 			name: reached?.extension ?? "*",
 			stage: "publish",
