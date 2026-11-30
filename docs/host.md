@@ -31,6 +31,10 @@ To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as t
 
 Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. If it exists but cannot be read or does not contain an `allowedHosts` array of strings, Tau refuses to start.
 
+### Launch the server from code
+
+`startServer` from `tau/server` takes a `MutableModels` registry in `ServerOptions.models`. The host uses one mutable registry to install extension providers. `ServerOptions.models` no longer accepts a function that returns `Models`.
+
 ## Data and backup
 
 An ordinary file-copy backup requires Tau to be stopped. SQLite uses WAL, so a copy of only the live database file is unsafe. A backup needs `~/.tau/projects/`, `~/.tau/devices.json`, `~/.tau/config.json` if present, extension code and dependencies or recoverable snapshot targets, provider credentials, and working repositories and worktrees. Extension links alone do not preserve their targets. Stores, telemetry, and credentials can contain sensitive data, so protect the backup.
@@ -47,10 +51,10 @@ A project has a name, an absolute working directory on the server, and an ordere
 
 `bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions.
 
-The server starts in this order:
+The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
 1. It loads extensions and prepares the Tau home.
-2. It loads devices and scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
+2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
 3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
 4. It finds the event log, installs the built-in `coding-tools` and `codemode` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
 5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
@@ -62,10 +66,13 @@ A repeated `bind` can finish opening a store that has no project record. A proje
 An extension can give the host this contract, from `core/src/host/index.ts`.
 
 ```ts
+export type ModelCatalog = Pick<Models, "getModels">;
+
 export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
 	readonly entry?: AgentChange | ((tx: Tx) => Promise<AgentChange>);
+	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
 		get(tx: Tx): Promise<JsonObject>;
@@ -77,6 +84,12 @@ export type ExtensionModule = {
 `options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults and ignores required-field errors for a patch. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
 
 The `model` format checks `provider/modelId` against the server's models. For secret storage and masking, see [extension options](extensions.md#imports-and-helpers).
+
+The host calls the `providers` function when it loads the extension. `catalog.getModels` reads the current chat catalog on each call. The host reports a non-function export, a thrown error, or an invalid result at the `providers` stage.
+
+The returned providers register models server-wide, regardless of a conversation's extension selection. Provider IDs must be non-empty, contain no `/`, and be unique across all exports. Extensions cannot replace providers registered by the launcher. An applied reload installs the new extension providers and removes those no longer exported. A refused reload leaves the registry unchanged. When the server closes, it removes only the provider objects it installed.
+
+The loader validates and installs only the fields in the [extension chat provider contract](extensions.md#add-a-model-provider). Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
 
 ## Calls
 

@@ -9,6 +9,10 @@ import lockfile from "proper-lockfile";
 
 const pending = new Map<string, Promise<void>>();
 
+function credential(logins: Record<string, Credential>, provider: string) {
+	return Object.hasOwn(logins, provider) ? logins[provider] : undefined;
+}
+
 /** Shares pi's resolved auth.json lock for the entire read, refresh, and write. */
 export function piLogins(file: string): CredentialStore {
 	const locked = async <T>(
@@ -75,9 +79,10 @@ export function piLogins(file: string): CredentialStore {
 		options?: AuthOperationOptions,
 	) =>
 		locked(async (logins, resolved, check) => {
-			const next = await change(logins[provider]);
+			const current = credential(logins, provider);
+			const next = await change(current);
 			check();
-			if (next === undefined) return logins[provider];
+			if (next === undefined) return current;
 			await writeFile(
 				resolved,
 				JSON.stringify({ ...logins, [provider]: next }, null, 2),
@@ -87,7 +92,7 @@ export function piLogins(file: string): CredentialStore {
 		}, options);
 	return {
 		read: (provider, options) =>
-			locked(async (logins) => logins[provider], options),
+			locked(async (logins) => credential(logins, provider), options),
 		list: (options) =>
 			locked(
 				async (logins) =>

@@ -2,6 +2,13 @@ import { chmod, mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server as NetServer } from "node:net";
 import type {
+	Api,
+	ApiKeyAuth,
+	Models,
+	MutableModels,
+	Provider as PiProvider,
+} from "@earendil-works/pi-ai";
+import type {
 	AgentChange,
 	Extension,
 	HarnessOptions,
@@ -12,7 +19,7 @@ import type {
 import type { JsonSchema } from "@earendil-works/pi-schema";
 import type { TelemetrySchemaDefinition } from "@earendil-works/pi-telemetry";
 import { adminSocket, listenAdmin, refuseRunning } from "./admin.js";
-import { Catalogue } from "./catalogue.js";
+import { reconcileProviders } from "./catalogue.js";
 import { Devices } from "./devices.js";
 import { type ExtensionSource, loadExtensions } from "./extensions.js";
 import { handler } from "./http.js";
@@ -34,11 +41,22 @@ export { fromDirectory } from "./loader.js";
 export type { ReloadReport } from "./reload.js";
 export { taskLine } from "./task-reports.js";
 
+export type Provider<TApi extends Api = Api> = Pick<
+	PiProvider<TApi>,
+	"id" | "name" | "getModels" | "stream" | "streamSimple"
+> & {
+	readonly auth: { readonly apiKey: Pick<ApiKeyAuth, "name" | "resolve"> };
+};
+
+/** Read-only view of the server's chat catalog, current at each call. */
+export type ModelCatalog = Pick<Models, "getModels">;
+
 // docs/host.md, "Options".
 export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
 	readonly entry?: AgentChange | ((tx: Tx) => Promise<AgentChange>);
+	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
 		get(tx: Tx): Promise<JsonObject>;
@@ -51,7 +69,7 @@ export type ServerOptions = {
 	readonly home: string;
 	/** Finds extension modules and any failures before projects open. */
 	readonly source: ExtensionSource;
-	readonly models: HarnessOptions["models"];
+	readonly models: MutableModels;
 	readonly env?: HarnessOptions["env"];
 	readonly now?: () => number;
 	/** Opens each project's storage. Defaults to Node SQLite at the given file. */
@@ -75,20 +93,18 @@ export type Server = {
 };
 
 export async function startServer(options: ServerOptions): Promise<Server> {
-	const loaded = await loadExtensions(options.source, options.models);
+	const { models } = options;
+	const { catalogue } = await loadExtensions(options.source, models);
+	const providers = catalogue.providers();
 	await mkdir(options.home, { recursive: true, mode: 0o700 });
 	await chmod(options.home, 0o700);
 	const socket = adminSocket(options.home);
-	const models = options.models;
-	const current = typeof models === "function" ? models : () => models;
-	const projects = new Projects(
-		options,
-		new Catalogue(loaded.modules, loaded.options),
-	);
+	const projects = new Projects(options, catalogue);
 	const structural = new StructuralQueue();
+	const devices = await Devices.load(options.home, options.now ?? Date.now);
 	let admin: NetServer | undefined;
 	try {
-		const devices = await Devices.load(options.home, options.now ?? Date.now);
+		reconcileProviders(models, [], providers);
 		await projects.start();
 		for (const task of await inspectTasks(projects))
 			process.stderr.write(`tau: ${taskLine(task)}\n`);
@@ -97,7 +113,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const host = {
 			projects,
 			devices,
-			models: current,
+			models: () => models,
 			structural,
 		};
 		const http = createServer(handler(host, options.allowedHosts ?? []));
@@ -139,7 +155,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 						http.closeAllConnections();
 					});
 					await new Promise((resolve) => adminServer.close(resolve));
-					await projects.close();
+					await projects.close().finally(() => {
+						reconcileProviders(models, projects.catalogue.providers(), []);
+					});
 					if (failure !== undefined) throw failure;
 				})();
 				return closing;
@@ -150,7 +168,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		await new Promise((resolve) =>
 			admin ? admin.close(resolve) : resolve(undefined),
 		);
-		await projects.close();
+		await projects.close().finally(() => {
+			reconcileProviders(models, providers, []);
+		});
 		throw error;
 	}
 }
