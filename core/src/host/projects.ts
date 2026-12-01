@@ -31,6 +31,7 @@ export type Project = {
 export type ProjectView = Project & { readonly missing: readonly string[] };
 export type OpenProject = {
 	readonly name: string;
+	readonly directory: string;
 	readonly store: Store;
 	readonly registry: Registry;
 	readonly log: ConversationId;
@@ -39,6 +40,7 @@ export type OpenProject = {
 };
 type Opened = {
 	readonly name: string;
+	readonly directory: string;
 	readonly store: Store;
 	readonly registry: Registry;
 	readonly telemetry: Telemetry | undefined;
@@ -302,7 +304,7 @@ export class Projects {
 				},
 				context,
 			);
-			return { name, store, registry, selection, lock, telemetry };
+			return { name, directory, store, registry, selection, lock, telemetry };
 		} catch (error) {
 			await telemetry?.close();
 			lock.release();
