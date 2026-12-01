@@ -6,6 +6,8 @@ The installed-API probe was committed before the dispatcher (`00e32e8`). The sam
 
 - A killed toy tool rejoins its original children and reuses each admitted submission.
 - A toy roster supplies child tools, model and instructions; reversed completion order cannot reorder answers.
+- A Keel dispatch seat drops the role's level or uses the lane's choice instead.
+- A Keel role conversation loses the configured level, or thinking is on when the role choice has no level.
 - A provider error is joined as one child's failure; the sibling's answer still returns.
 - A non-answer times out and is joined as one child's failure; the sibling still returns.
 - Aborting the calling conversation leaves its child idle with no live tasks.

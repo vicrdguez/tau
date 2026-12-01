@@ -1,4 +1,4 @@
-import { modelRef, options as projectOptions, prose } from "tau";
+import { modelChoice, options as projectOptions, prose } from "tau";
 import {
 	type AgentChange,
 	Codemode,
@@ -142,7 +142,7 @@ export function settings(
 	const entry = ROLES[role];
 	return {
 		...("instructions" in entry && { instructions: entry.instructions }),
-		model: modelRef(opts[role] ?? opts[entry.lane]),
+		...modelChoice(opts[role] ?? opts[entry.lane]),
 		extensions: [...roleBuiltIns, extension],
 		tools: [
 			...entry.tools,

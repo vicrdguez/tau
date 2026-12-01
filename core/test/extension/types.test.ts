@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type {
 	AgentChange,
 	ConversationId,
@@ -31,7 +32,10 @@ const roleCall: (
 	settings: ExpectedRoleSettings,
 	ownership: ConversationOwnership,
 ) => Promise<ConversationId> = kit.role;
-const modelCall: (value: string) => ModelRef = kit.modelRef;
+const modelCall: (value: string) => {
+	model: ModelRef;
+	thinkingLevel: ModelThinkingLevel | null;
+} = kit.modelChoice;
 const optionsCall: <T extends JsonObject>(
 	extension: string,
 	schema: Schema<T>,
@@ -72,13 +76,13 @@ void compileContracts;
 
 test("emitted package exports exactly the four helpers with locked signatures", () => {
 	assert.deepEqual(Object.keys(kit).sort(), [
-		"modelRef",
+		"modelChoice",
 		"options",
 		"prose",
 		"role",
 	]);
 	assert.equal(roleShape, true);
 	assert.equal(roleCall, kit.role);
-	assert.equal(modelCall, kit.modelRef);
+	assert.equal(modelCall, kit.modelChoice);
 	assert.equal(optionsCall, kit.options);
 });

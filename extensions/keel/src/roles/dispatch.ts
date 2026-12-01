@@ -1,7 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { modelRef, prose } from "tau";
+import { modelChoice, prose } from "tau";
 import type { Tx } from "tau/durable";
 import type { DispatchJob } from "../dispatch/index.ts";
 import type { createKernel } from "../kernel/kernel.ts";
@@ -56,7 +56,7 @@ function seat(
 	instructions: string,
 ) {
 	return {
-		model: modelRef(model),
+		...modelChoice(model),
 		cwd,
 		instructions,
 		extensions: roleBuiltIns,

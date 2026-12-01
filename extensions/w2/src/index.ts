@@ -1,4 +1,4 @@
-import { options as defineOptions, modelRef, prose } from "tau";
+import { options as defineOptions, modelChoice, prose } from "tau";
 import { type AgentChange, defineExtension, type Tx } from "tau/durable";
 import { obj, str } from "tau/schema";
 import { calibration, recordForecast, reviseForecast } from "./forecast.ts";
@@ -18,7 +18,7 @@ const instructions = prose(import.meta.dirname, "agent.md", [])({});
 
 export async function entry(tx: Tx): Promise<AgentChange> {
 	return {
-		model: modelRef((await W2Options.read(tx)).model),
+		...modelChoice((await W2Options.read(tx)).model),
 		extensions: [extension],
 		tools: [recordForecast, reviseForecast, calibration],
 		instructions,

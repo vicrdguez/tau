@@ -10,7 +10,7 @@ export type {
 	EventData,
 } from "../store/types.js";
 export {
-	modelRef,
+	modelChoice,
 	options,
 	prose,
 	type RoleSettings,

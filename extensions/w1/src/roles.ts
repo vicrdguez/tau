@@ -1,5 +1,4 @@
-import { prose, type RoleSettings } from "tau";
-import type { ModelRef } from "tau/durable";
+import { type modelChoice, prose, type RoleSettings } from "tau";
 import { CodingTools } from "tau/durable";
 import { W1 } from "./extension.ts";
 import { publishBuild, publishReview, showDiff, showFile } from "./tools.ts";
@@ -40,10 +39,12 @@ const write = coding("write");
 const edit = coding("edit");
 const bash = coding("bash");
 
+type ModelChoice = ReturnType<typeof modelChoice>;
+
 /** An open role: the project default and W1, without W1's other roles' tools. */
-export const designer = (model: ModelRef) =>
+export const designer = (choice: ModelChoice) =>
 	({
-		model,
+		...choice,
 		extensions: { add: [W1] },
 		tools: {
 			remove: [write, edit, publishBuild, showDiff, showFile, publishReview],
@@ -51,18 +52,18 @@ export const designer = (model: ModelRef) =>
 		instructions: designerProse,
 	}) satisfies RoleSettings;
 
-export const implementer = (model: ModelRef, cwd: string) =>
+export const implementer = (choice: ModelChoice, cwd: string) =>
 	({
-		model,
+		...choice,
 		extensions: [CodingTools, W1],
 		tools: [read, write, edit, bash, publishBuild],
 		instructions: implementerProse,
 		cwd,
 	}) satisfies RoleSettings;
 
-export const reviewer = (model: ModelRef) =>
+export const reviewer = (choice: ModelChoice) =>
 	({
-		model,
+		...choice,
 		extensions: [W1],
 		tools: [showDiff, showFile, publishReview],
 		instructions: reviewerProse,
