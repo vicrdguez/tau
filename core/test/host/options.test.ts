@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { modules } from "./extensions.js";
-import { start } from "./helpers.js";
+import { faux, start } from "./helpers.js";
 
 test("extensions and models describe what the server has", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
@@ -114,6 +114,50 @@ test("setOptions merges a patch, stores set keys only, and refuses at JSON point
 	} finally {
 		await s.close();
 	}
+});
+
+// Failure cases: model options reject a known choice, accept a missing model, or
+// accept an unrecognized suffix when its full model ID is not in the catalog.
+test("model options validate the parsed model against the server catalog", async (t) => {
+	const s = await start({
+		source: () => ({ modules, failures: [] }),
+		models: faux(["m", "x:bogus"]),
+	});
+	t.after(() => s.close());
+	assert.equal(
+		(
+			await s.call("bind", {
+				project: "p",
+				workdir: "/p",
+				extensions: ["flow"],
+			})
+		).status,
+		200,
+	);
+	const set = (designer: string) =>
+		s.call("setOptions", {
+			project: "p",
+			extension: "flow",
+			patch: { designer },
+		});
+	for (const designer of ["faux/missing:high", "faux/m:bogus"]) {
+		const reply = await set(designer);
+		assert.equal(reply.body.refused?.code, "bad_options", designer);
+		assert.ok(
+			reply.body.refused?.errors.some(
+				(e: { path: string; keyword: string }) =>
+					e.path === "/designer" && e.keyword === "format",
+			),
+			designer,
+		);
+	}
+	for (const designer of ["faux/x:bogus", "faux/m:high"]) {
+		assert.deepEqual((await set(designer)).body, {
+			result: { value: { designer } },
+		});
+	}
+	const view = await s.call("options", { project: "p" });
+	assert.deepEqual(view.body.result.items[0].errors, []);
 });
 
 test("a secret is replied as true and never as its value", async () => {
