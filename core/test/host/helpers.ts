@@ -282,6 +282,7 @@ export const CALLS = [
 	"projects",
 	"bind",
 	"addExtensions",
+	"removeExtensions",
 	"options",
 	"setOptions",
 	"create",

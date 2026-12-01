@@ -77,4 +77,4 @@ On restart, Tau has no old task definitions to compare with the installed code. 
 
 When selected extensions provide tools with the same name, the last selected definition wins without a warning. Use distinct names to avoid running the wrong tool. Annotations travel with an answer, while an unsent review stays on the device where it was written.
 
-A repeated request to create a conversation can create another conversation. Tau has no call to delete a conversation, unbind a project, or remove an extension from a project. See the [host reference](host.md) for client calls.
+A repeated request to create a conversation can create another conversation. Tau has no call to delete a conversation or unbind a project. See the [host reference](host.md) for client calls.

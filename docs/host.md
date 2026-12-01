@@ -49,7 +49,7 @@ All projects run in one server process, so an interruption affects them together
 
 A project has a name, an absolute working directory on the server, and an ordered list of extension names. The name matches `^[a-z0-9][a-z0-9-]{0,62}$`. Each project has its own store, harness, and registry. Its SQLite store is `~/.tau/projects/<project>/store.sqlite`, with a lock beside it.
 
-`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions.
+`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
 
 The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
@@ -102,6 +102,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `projects` | `{}` | `items: ProjectView[]` | none |
 | `bind` | `project, workdir, extensions` | `project, repeated` | `conflict`, `busy` |
 | `addExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
+| `removeExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
 | `options` | `project` | `items: { extension, schema, value, errors }[]` | `unknown_project`, `busy` |
 | `setOptions` | `project, extension, patch` | `value` | `unknown_project`, `extension_not_loaded`, `bad_options`, `busy` |
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
@@ -183,6 +184,6 @@ Recording does not wait for SQLite. If the telemetry database fails to open, Tau
 
 ## Structural calls and reload
 
-`bind`, `addExtensions`, `options`, `setOptions`, `create`, and reload share a queue. They run one at a time. When the server is stopping, queued or new structural calls return `busy`.
+`bind`, `addExtensions`, `removeExtensions`, `options`, `setOptions`, `create`, and reload share a queue. They run one at a time. When the server is stopping, queued or new structural calls return `busy`.
 
 See [extension loading and reload](extensions.md#load-and-reload) for validation and publication failures.
