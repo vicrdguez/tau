@@ -62,6 +62,7 @@ export type Host = {
 	readonly devices: Devices;
 	readonly structural: StructuralQueue;
 	readonly models: () => Models;
+	readonly excludesModel: (ref: string) => boolean;
 };
 type Run<T, R> = (host: Host, device: string, input: T) => Promise<Outcome<R>>;
 export type Call =
@@ -237,17 +238,20 @@ export const calls: Readonly<Record<string, Call>> = {
 					});
 					if (aborted || errors.size > 0) return modelRefreshFailed();
 				}
-				return {
-					result: {
-						items: (await models.getAvailable()).map((model) => ({
-							model: `${model.provider}/${model.id}`,
+				const items = (await models.getAvailable()).flatMap((model) => {
+					const ref = `${model.provider}/${model.id}`;
+					if (host.excludesModel(ref)) return [];
+					return [
+						{
+							model: ref,
 							name: model.name,
 							...(hasImageInput(models.getModel(model.provider, model.id))
 								? { imageInput: true }
 								: {}),
-						})),
-					},
-				};
+						},
+					];
+				});
+				return { result: { items } };
 			} catch (error) {
 				if (refresh) return modelRefreshFailed();
 				throw error;

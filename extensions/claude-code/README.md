@@ -8,6 +8,8 @@ nix develop -c install-extension claude-code
 
 Set the workflow's model to `claude-code/claude-haiku-4-5`, or select another `claude-code/*` model from Tau's model list. The provider follows the server's Anthropic catalog except for dated snapshots. Projects do not need to add the extension. There are no extension options.
 
+To list Claude subscription models without the Anthropic API models, add `"excludeModels": ["anthropic/*"]` to `~/.tau/config.json`. See [Hide models from the list](../../docs/host.md#hide-models-from-the-list).
+
 Inference uses the CLI bundled with the extension. You do not need `claude` on the server's PATH after login. Listing models does not start the CLI, check credentials or spend quota. The first request checks the account before sending the prompt. Tau reports tokens and zero model cost. This is not a statement of your account's remaining allowance or Extra Usage charges.
 
 | Failure | What happens |
