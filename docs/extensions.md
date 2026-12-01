@@ -18,7 +18,10 @@ function options<T extends JsonObject>(
 	set(tx: Tx, value: Partial<T>): Promise<void>;
 	read(tx: Tx): Promise<T>;
 };
-function modelRef(value: string): ModelRef;
+function modelChoice(value: string): {
+	model: ModelRef;
+	thinkingLevel: ModelThinkingLevel | null;
+};
 function prose<const S extends readonly string[]>(
 	directory: string,
 	file: string,
@@ -31,7 +34,7 @@ function role(
 ): Promise<ConversationId>;
 ```
 
-`options` defines a project session document named `<extension>.options`. Its `get` returns the set values, `set` replaces them, and `read` merges defaults and validates the result. `read` throws if values are invalid or incomplete. Export the returned object as `options` for clients. Use a closed object schema with flat properties. Mark a model string with `format: "model"`. `modelRef` splits a value at the first slash and does not validate it.
+`options` defines a project session document named `<extension>.options`. Its `get` returns the set values, `set` replaces them, and `read` merges defaults and validates the result. `read` throws if values are invalid or incomplete. Export the returned object as `options` for clients. Use a closed object schema with flat properties. Mark a model choice with `format: "model"`. Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `modelChoice` returns the model and level for agent settings. Without a level, it returns `thinkingLevel: null`, which turns thinking off.
 
 Call `prose` at module scope to read and check a template before rendering a section. The declared slots must match the `{{name}}` placeholders in the file. The returned function substitutes each placeholder once without escaping or interpreting the inserted text.
 
@@ -127,7 +130,7 @@ Create and configure a conversation in one commit, then submit its first input i
 ```ts
 const handle = await runtime.conversation(conversationId, context);
 await runtime.commit(async tx => {
-	await configure(tx, conversationId, { model: modelRef(model) });
+	await configure(tx, conversationId, modelChoice(model));
 	await handle?.submit(tx, { type: "input", content, requestId: causeId });
 }, context);
 ```
@@ -214,7 +217,7 @@ Use the publish tool when asked to request a review.
 import {
 	decision,
 	emit,
-	modelRef,
+	modelChoice,
 	options as defineOptions,
 	prose,
 	request,
@@ -268,7 +271,7 @@ const publish = defineTool({
 			const roleId = await role(
 				tx,
 				{
-					model: modelRef(settings.model),
+					...modelChoice(settings.model),
 					extensions: [extension],
 					tools: [publish],
 					instructions,
@@ -342,7 +345,7 @@ const instructions = prose(import.meta.dirname, "agent.md", [])({});
 export async function entry(tx: Tx) {
 	const settings = await options.read(tx);
 	return {
-		model: modelRef(settings.model),
+		...modelChoice(settings.model),
 		extensions: [extension],
 		tools: [publish],
 		instructions,

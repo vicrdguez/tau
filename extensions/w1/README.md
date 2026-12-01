@@ -4,12 +4,14 @@ W1 is a sample workflow for testing Tau's core, not a product. It uses designer,
 
 | Option | Meaning |
 | --- | --- |
-| `designer` | Designer model |
-| `implementer` | Implementer model |
-| `reviewer` | Reviewer model |
+| `designer` | Designer model choice |
+| `implementer` | Implementer model choice |
+| `reviewer` | Reviewer model choice |
 | `base` | Git base branch, default `main` |
 
-Models use `provider/modelId` form. The designer is an open role that follows the project default with a tool filter. The implementer and reviewer are closed roles with exact extension and tool lists.
+Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level.
+
+The designer is an open role that follows the project default with a tool filter. The implementer and reviewer are closed roles with exact extension and tool lists.
 
 | Kind | Name | Purpose |
 | --- | --- | --- |
@@ -28,4 +30,4 @@ Models use `provider/modelId` form. The designer is an open role that follows th
 3. The implementer publishes a build. A reviewer inspects it and can send it back for fixes.
 4. A passing review leads to a human merge decision. W1 hands over the work rather than merging it.
 
-To try it, install `w1` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project bound to a Git repository. Set the three models through a client, create a W1 conversation, and give the designer work. See [Host](../../docs/host.md) for project calls.
+To try it, install `w1` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project bound to a Git repository. Set the three model choices through a client, create a W1 conversation, and give the designer work. See [Host](../../docs/host.md) for project calls.

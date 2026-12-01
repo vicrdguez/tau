@@ -4,7 +4,9 @@ W2 is a sample workflow for testing Tau's core, not a product. It records foreca
 
 | Option | Meaning |
 | --- | --- |
-| `model` | Model for the forecasting agent, in `provider/modelId` form |
+| `model` | Model choice for the forecasting agent |
+
+Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level.
 
 | Kind | Name | Purpose |
 | --- | --- | --- |
@@ -19,4 +21,4 @@ W2 is a sample workflow for testing Tau's core, not a product. It records foreca
 2. When it is due, W2 asks the human to resolve it.
 3. A yes or no answer records a Brier score. Void records no score. Not yet schedules another request seven days after the answer.
 
-To try it, install `w2` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project. Set its model through a client, create a conversation with W2, and ask for a forecast. See [Host](../../docs/host.md) for project calls.
+To try it, install `w2` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project. Set its model choice through a client, create a conversation with W2, and ask for a forecast. See [Host](../../docs/host.md) for project calls.

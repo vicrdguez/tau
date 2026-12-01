@@ -22,7 +22,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `decision` | value | `../store/decisions.js` |
 | `emit` | value | `../store/events.js` |
 | `eventLog` | value | `../store/events.js` |
-| `modelRef` | value | `./helpers.js` |
+| `modelChoice` | value | `./helpers.js` |
 | `options` | value | `./helpers.js` |
 | `prose` | value | `./helpers.js` |
 | `request` | value | `../store/decisions.js` |
