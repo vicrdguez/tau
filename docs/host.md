@@ -39,7 +39,7 @@ Use hostnames without a scheme, port, or path. Restart Tau after editing the fil
 
 An ordinary file-copy backup requires Tau to be stopped. SQLite uses WAL, so a copy of only the live database file is unsafe. A backup needs `~/.tau/projects/`, `~/.tau/devices.json`, `~/.tau/config.json` if present, extension code and dependencies or recoverable snapshot targets, provider credentials, and working repositories and worktrees. Extension links alone do not preserve their targets. Stores, telemetry, and credentials can contain sensitive data, so protect the backup.
 
-While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` without losing work.
+While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` without losing work. Keep each project's `attachments/` directory with its store.
 
 ## Restart
 
@@ -98,7 +98,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | Call | Body | Result | Additional refusals |
 | --- | --- | --- | --- |
 | `extensions` | `{}` | `items: { name, workflow, schema? }[]` | none |
-| `models` | `{ refresh?: boolean }` | `items: { model, name }[]` | `model_refresh_failed` |
+| `models` | `{ refresh?: boolean }` | `items: { model, name, imageInput?: true }[]` | `model_refresh_failed` |
 | `projects` | `{}` | `items: ProjectView[]` | none |
 | `bind` | `project, workdir, extensions` | `project, repeated` | `conflict`, `busy` |
 | `addExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
@@ -108,7 +108,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state }` | `unknown_project`, `bad_cursor` |
 | `open` | `project, conversation, after?` | stream | `unknown_project`, `unknown_conversation` |
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
-| `input` | `project, conversation, text, requestId, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `idle` |
+| `input` | `project, conversation, text, requestId, image?, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `image_unsupported`, `idle` |
 | `continue` | `project, conversation, requestId` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `busy` |
 | `stop` | `project, conversation` | `{}` | `unknown_project`, `unknown_conversation`, `event_log` |
 | `setModel` | `project, conversation, model, thinkingLevel?` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `unknown_model` |
@@ -124,11 +124,11 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 
 `ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`.
 
-The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. Other body fields are strings. `workflow` and `model` are mutually exclusive. The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
+The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. The [protocol reference](protocol.md#png-input) defines the `image` object. Other body fields are strings. `workflow` and `model` are mutually exclusive. The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
 
 ### Model list
 
-`models` with `{}` or `{ "refresh": false }` lists locally known available chat models. The list call itself does not request a refresh. With `{ "refresh": true }`, Tau requests fresh catalogs from configured providers that support refresh and waits before listing models. New entries can then be used with `create` or `setModel`.
+`models` with `{}` or `{ "refresh": false }` lists locally known available chat models. An entry has `imageInput: true` only when the server supports PNG input and the model accepts image input. The field is absent otherwise. The list call itself does not request a refresh. With `{ "refresh": true }`, Tau requests fresh catalogs from configured providers that support refresh and waits before listing models. New entries can then be used with `create` or `setModel`.
 
 If a provider refresh fails, that provider keeps its last known catalog. The refresh call returns `model_refresh_failed` rather than a partial success. You can retry the refresh or make a plain list call.
 
@@ -138,7 +138,13 @@ If a provider refresh fails, that provider keeps its last known catalog. The ref
 
 A conversation can use the [default or an explicit extension selection](extensions.md#agent-selection).
 
-`conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
+`conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text and can include one PNG snapshot. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
+
+For a new image submission, Tau checks the conversation's configured model against the current registry at admission. This check does not pin the model for later requests. Repeating an accepted image submission with the same body returns the first submission even if the model has changed.
+
+Tau writes the original PNG to `~/.tau/projects/<project>/attachments/<sha256>.png` before committing the submission. Equal PNG bytes in a project share one file. Tau never writes the attachment into the working directory. The store also keeps the original base64 as model content so `open` and `history` can replay it without a file request.
+
+A file write failure prevents the submission from committing. An interruption or store failure after file publication can leave an unreferenced file. Stopping a queued image input before it reaches history can also leave its file. Tau does not collect these files. A process crash during the file write can leave a hidden temporary file.
 
 `stop` withdraws queued inputs and aborts ordinary work. Open decisions and background tasks remain. A repeated stop can abort a newer run. `setModel` changes the model and optional `thinkingLevel`, one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. The change affects the next model request, including one in a running conversation.
 

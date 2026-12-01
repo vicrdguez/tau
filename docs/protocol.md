@@ -40,6 +40,7 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `options_invalid` | 409 | Workflow options are incomplete or invalid. `errors` gives validation details. |
 | `not_a_workflow` | 409 | The project has no extension by that name, or the extension is not a workflow. |
 | `unknown_model` | 409 | The server has no such model. |
+| `image_unsupported` | 409 | The conversation's current model does not accept image input or is not in the server's catalog. |
 | `busy` | 409 | The conversation is busy or the server is stopping. |
 | `idle` | 409 | Input requiring a running conversation found none. |
 | `event_log` | 409 | A call tried to run work in the event log. |
@@ -75,6 +76,20 @@ Repeating that request returns the same project with `repeated` set to `true`. A
 `input` and `continue` require a nonempty `requestId`. The host prefixes it with `client:<device>:` before submission. A resend in the same conversation from the same device with the same ID returns the first submission. A retry uses the same body. Each device has its own ID namespace.
 
 A page's `next` is an opaque cursor. The client supplies it as `cursor` to the same call and project. A history cursor also carries its conversation and query bounds. A traces cursor carries its filters. Any supplied filters or bounds must match the saved ones. A cursor records its position rather than naming server memory, so it remains usable after a restart. History defaults to descending order. `minEntryId` and `maxEntryId` are inclusive.
+
+## PNG input
+
+A client can include one optional `image` object on an `input` call. The object has exactly two fields:
+
+```ts
+type InputImage = { mimeType: "image/png"; data: string };
+```
+
+Send the original PNG bytes as standard base64 with padding where required. Do not send a data URL or a path. Tau accepts static PNGs up to 16,777,216 pixels. The entire JSON body, including text and base64, must still fit the 1 MiB request limit. An invalid image returns `bad_request`.
+
+The `models` reply omits `imageInput` if the model or server does not support image input. Use `imageInput: true` to discover support. Tau checks the conversation's current model again at admission and refuses unsupported image input rather than submitting the text alone. The existing `text`, `requestId`, `whenBusy`, and `whenIdle` fields keep their meanings.
+
+Once placed, the `pi.user` entry's `model` array contains a user message with a text block followed by an image block. The image block has `type: "image"`, `mimeType: "image/png"`, and the original base64 `data`. Both `open` and `history` return that entry to paired devices. A text-only input still has string content.
 
 ## Streams
 

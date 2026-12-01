@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { WatchHandle } from "@earendil-works/chord/watch";
-import type { Models } from "@earendil-works/pi-ai";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { AI_TELEMETRY_SCHEMA } from "@earendil-works/pi-ai/models";
 import {
+	AgentDoc,
 	type Conversation,
 	ConversationBusy,
 	type ConversationId,
@@ -17,12 +18,14 @@ import {
 	LiveDoc,
 	type ScanOrder,
 	StorageRequestError,
+	type SubmissionDraft,
 } from "@earendil-works/pi-durable";
 import {
 	arr,
 	bool,
 	compile,
 	int,
+	lit,
 	map,
 	num,
 	obj,
@@ -35,6 +38,7 @@ import {
 } from "@earendil-works/pi-schema";
 import { answer } from "../store/host.js";
 import { type DecisionId, decision } from "../store/index.js";
+import { decodePng, saveAttachment } from "./attachments.js";
 import type { Catalogue } from "./catalogue.js";
 import {
 	decodeCursor,
@@ -198,6 +202,8 @@ const badCursor = () =>
 	refuse("bad_cursor", "This cursor was not made by this call.");
 const modelRefreshFailed = () =>
 	refuse("model_refresh_failed", "Could not refresh models. Try again later.");
+const hasImageInput = (model: Model<Api> | undefined) =>
+	model?.input.includes("image") === true;
 const DEFAULT_LIMIT = 50;
 
 const project = str({ pattern: PROJECT });
@@ -244,6 +250,9 @@ export const calls: Readonly<Record<string, Call>> = {
 						items: (await models.getAvailable()).map((model) => ({
 							model: `${model.provider}/${model.id}`,
 							name: model.name,
+							...(hasImageInput(models.getModel(model.provider, model.id))
+								? { imageInput: true }
+								: {}),
 						})),
 					},
 				};
@@ -491,26 +500,81 @@ export const calls: Readonly<Record<string, Call>> = {
 			project,
 			conversation: id,
 			text: str(),
+			image: opt(
+				obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
+			),
 			requestId: str({ minLength: 1 }),
 			whenBusy: opt(oneOf(["steer", "followUp"])),
 			whenIdle: opt(oneOf(["reject"])),
 		}),
-		inConversation(true, async (_host, device, input, conversation) => {
+		inConversation(true, async (host, device, input, conversation, open) => {
+			const requestId = `client:${device}:${input.requestId}`;
+			const draft = {
+				type: "input",
+				content: input.text,
+				requestId,
+				...(input.whenBusy === undefined ? {} : { whenBusy: input.whenBusy }),
+				...(input.whenIdle === undefined ? {} : { whenIdle: input.whenIdle }),
+			} satisfies SubmissionDraft;
 			try {
-				const submission = await conversation.submit(
-					{
-						type: "input",
-						content: input.text,
-						requestId: `client:${device}:${input.requestId}`,
-						...(input.whenBusy === undefined
-							? {}
-							: { whenBusy: input.whenBusy }),
-						...(input.whenIdle === undefined
-							? {}
-							: { whenIdle: input.whenIdle }),
-					},
+				if (input.image === undefined) {
+					const submission = await conversation.submit(draft, context);
+					const { id, ...record } = await submission.status(context);
+					return { result: { submission: { id, ...record } } };
+				}
+
+				const { image } = input;
+				const bytes = await decodePng(image.data);
+				if (bytes === undefined)
+					return refuse(
+						"bad_request",
+						"The image is not a supported PNG snapshot.",
+						{
+							errors: [
+								{
+									path: "/image/data",
+									keyword: "format",
+									message:
+										"must be a static PNG in standard base64 within the input limits",
+								},
+							],
+						},
+					);
+				const admitted = await conversation.commit(async (tx) => {
+					const previous = await tx.submissionByRequest(
+						conversation.id,
+						requestId,
+					);
+					if (previous === undefined) {
+						const { model } = await tx.doc(AgentDoc, conversation.id);
+						const current =
+							model === undefined
+								? undefined
+								: host.models().getModel(model.provider, model.modelId);
+						if (!hasImageInput(current))
+							return refuse(
+								"image_unsupported",
+								"This conversation's model does not accept images.",
+							);
+					}
+					const id = await conversation.submit(tx, {
+						...draft,
+						content: [
+							{ type: "text", text: input.text },
+							{ type: "image", ...image },
+						],
+					});
+					if (previous === undefined)
+						await saveAttachment(open.directory, bytes);
+					return { result: id };
+				}, context);
+				if ("refused" in admitted) return admitted;
+				const submission = await open.store.harness.submission(
+					admitted.result,
 					context,
 				);
+				if (submission === undefined)
+					throw new Error("The admitted submission could not be read.");
 				const { id, ...record } = await submission.status(context);
 				return { result: { submission: { id, ...record } } };
 			} catch (error) {

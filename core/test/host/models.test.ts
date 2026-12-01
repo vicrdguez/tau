@@ -34,7 +34,7 @@ test("only an explicit model refresh fetches upstream and makes an unknown model
 	let requests = 0;
 	const id = "future/chat-2028-09";
 	const model = `faux/${id}`;
-	const items = [{ model, name: id }];
+	const items = [{ model, name: id, imageInput: true }];
 	const s = await start({
 		models: dynamicModels(async (force) => {
 			requests++;
@@ -92,18 +92,25 @@ test("a failed provider refresh leaves the last catalog readable and can be retr
 	});
 	t.after(() => s.close());
 
+	const lastKnown = [
+		{ model: "faux/last-known", name: "last-known", imageInput: true },
+	];
 	assert.deepEqual((await s.call("models", { refresh: true })).body, {
-		result: { items: [{ model: "faux/last-known", name: "last-known" }] },
+		result: { items: lastKnown },
 	});
 	fail = true;
 	assertRefreshRefused(await s.call("models", { refresh: true }));
 	assert.deepEqual((await s.call("models", {})).body, {
-		result: { items: [{ model: "faux/last-known", name: "last-known" }] },
+		result: { items: lastKnown },
 	});
 	fail = false;
 	id = "replacement";
 	assert.deepEqual((await s.call("models", { refresh: true })).body, {
-		result: { items: [{ model: "faux/replacement", name: "replacement" }] },
+		result: {
+			items: [
+				{ model: "faux/replacement", name: "replacement", imageInput: true },
+			],
+		},
 	});
 });
 
