@@ -5,6 +5,7 @@ export { decision, request, withdraw } from "./decisions.js";
 export { emit, eventLog } from "./events.js";
 export type {
 	Annotation,
+	AttachmentRef,
 	Decision,
 	DecisionId,
 	DeviceId,

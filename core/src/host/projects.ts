@@ -13,6 +13,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { arr, compile, obj, str } from "@earendil-works/pi-schema";
 import { openStore, type Store } from "../store/host.js";
 import { eventLog } from "../store/index.js";
+import { SnapshotLocation } from "../store/project-snapshots.js";
 import { builtInExtensions, type Catalogue } from "./catalogue.js";
 import type { ServerOptions } from "./index.js";
 import { acquireLock } from "./lock.js";
@@ -313,10 +314,12 @@ export class Projects {
 	}
 
 	async #finish(opened: Opened, record: Project, catalogue: Catalogue) {
-		const log = await opened.store.harness.commit(
-			(tx) => eventLog(tx),
-			context,
-		);
+		const log = await opened.store.harness.commit(async (tx) => {
+			const location = await tx.doc(SnapshotLocation);
+			if (location.directory !== opened.directory)
+				location.directory = opened.directory;
+			return eventLog(tx);
+		}, context);
 		const open = { ...opened, log, record };
 		for (const extension of builtInExtensions)
 			opened.registry.install(extension);

@@ -100,7 +100,9 @@ export async function journey(changes: Partial<ServerOptions> = {}) {
 	const root = await realpath(await mkdtemp(join(tmpdir(), "tau-journey-")));
 	const home = join(root, "home");
 	await linkExtensions(home);
-	const faux = fauxProvider({ models: [{ id: "a" }, { id: "b" }] });
+	const faux = fauxProvider({
+		models: [{ id: "a" }, { id: "b" }, { id: "text-only", input: ["text"] }],
+	});
 	const models = createModels();
 	models.setProvider(faux.provider);
 	let options: ServerOptions = {

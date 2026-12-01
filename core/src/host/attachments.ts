@@ -1,65 +1,96 @@
-import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { crc32 } from "node:zlib";
-import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { arr, obj, str } from "@earendil-works/pi-schema";
+import {
+	InvalidSnapshot,
+	MAX_SNAPSHOT_BYTES,
+	prepareSnapshot,
+	readSnapshot,
+	SNAPSHOT_ID,
+	snapshotPath,
+} from "../attachments.js";
+import { type Outcome, refuse } from "./refusals.js";
 
-const signature = Buffer.from("89504e470d0a1a0a", "hex");
-const maxPixels = 16 * 1024 * 1024;
-const decoder = createNodePhotonImages();
+export const snapshotId = str({ pattern: SNAPSHOT_ID.source });
+const namePart = String.raw`(?!\.{1,2}(?:/|$))[^/\\\x00-\x1f\x7f-\x9f]+`;
+export const attachmentRefs = arr(
+	obj({
+		id: snapshotId,
+		name: str({ pattern: `^(?![a-zA-Z]:)${namePart}(?:/${namePart})*$` }),
+	}),
+	{ maxItems: 128 },
+);
 
-function isStaticPng(bytes: Buffer): boolean {
-	if (
-		bytes.length < 33 ||
-		!bytes.subarray(0, 8).equals(signature) ||
-		bytes.readUInt32BE(8) !== 13 ||
-		bytes.toString("latin1", 12, 16) !== "IHDR"
-	)
-		return false;
-	const pixels = bytes.readUInt32BE(16) * bytes.readUInt32BE(20);
-	if (pixels === 0 || pixels > maxPixels) return false;
-
-	// Photon decodes the pixels but does not check the entire IEND chunk.
-	for (let offset = 8; offset + 12 <= bytes.length; ) {
-		const size = bytes.readUInt32BE(offset);
-		const end = offset + 8 + size;
-		if (end + 4 > bytes.length) return false;
-		const type = bytes.toString("latin1", offset + 4, offset + 8);
-		if (type === "acTL") return false;
-		if (crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end))
-			return false;
-		if (type === "IEND") return size === 0 && end + 4 === bytes.length;
-		offset = end + 4;
-	}
-	return false;
-}
-
-export async function decodePng(data: string): Promise<Buffer | undefined> {
-	const bytes = Buffer.from(data, "base64");
-	if (bytes.toString("base64") !== data || !isStaticPng(bytes))
-		return undefined;
-	const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const decoded = await (await decoder).prepare(view, "image/png", {
-		maxWidth: maxPixels,
-		maxHeight: maxPixels,
-		maxBytes: data.length,
+type Reference = { id: string; name: string };
+type Block = ImageContent | TextContent;
+const invalid = (path: string, message: string) =>
+	refuse("bad_request", message, {
+		errors: [{ path, keyword: "format", message }],
 	});
-	return decoded === undefined ? undefined : bytes;
+
+export async function decodeUpload(
+	mimeType: string,
+	data: string,
+	path: string,
+): Promise<
+	Outcome<{ publish: (directory: string) => Promise<string>; size: number }>
+> {
+	if (Buffer.byteLength(data, "base64") > MAX_SNAPSHOT_BYTES)
+		return refuse("too_large", "A snapshot exceeds 16 MiB.");
+	const bytes = Buffer.from(data, "base64");
+	if (bytes.toString("base64") !== data)
+		return invalid(path, "Expected canonical standard base64.");
+	try {
+		const publish = await prepareSnapshot(mimeType, bytes);
+		return { result: { publish, size: bytes.length } };
+	} catch (error) {
+		if (error instanceof InvalidSnapshot) return invalid(path, error.message);
+		throw error;
+	}
 }
 
-export async function saveAttachment(projectDirectory: string, bytes: Buffer) {
-	const directory = path.join(projectDirectory, "attachments");
-	const digest = createHash("sha256").update(bytes).digest("hex");
-	const pending = path.join(directory, `.${randomUUID()}.tmp`);
-	await mkdir(directory, { recursive: true, mode: 0o700 });
+export async function fetchSnapshot(
+	directory: string,
+	id: string,
+	path: string,
+): Promise<Outcome<{ mimeType: string; bytes: Buffer }>> {
 	try {
-		await writeFile(pending, bytes, { flag: "wx", mode: 0o400 });
-		await link(pending, path.join(directory, `${digest}.png`)).catch(
-			(error) => {
-				if (error.code !== "EEXIST") throw error;
-			},
-		);
-	} finally {
-		await rm(pending, { force: true });
+		return { result: await readSnapshot(directory, id) };
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+			return invalid(path, "This project has no such snapshot.");
+		throw error;
 	}
+}
+
+export async function namedBlocks(
+	directory: string,
+	refs: Reference[],
+	inlineSize?: number,
+): Promise<Outcome<Block[]>> {
+	if (refs.length + Number(inlineSize !== undefined) > 128)
+		return invalid("/attachments", "A submission accepts at most 128 files.");
+	const blocks: Block[] = [];
+	let size = inlineSize ?? 0;
+	for (const [index, { id, name }] of refs.entries()) {
+		const read = await fetchSnapshot(directory, id, `/attachments/${index}/id`);
+		if ("refused" in read) return read;
+		const { mimeType, bytes } = read.result;
+		size += bytes.length;
+		if (size > MAX_SNAPSHOT_BYTES)
+			return refuse("too_large", "The attached files exceed 16 MiB in total.");
+		const label = `Attachment: ${name}`;
+		if (mimeType === "image/png") {
+			blocks.push(
+				{ type: "text", text: label },
+				{ type: "image", mimeType, data: bytes.toString("base64") },
+			);
+		} else {
+			const content =
+				mimeType === "text/plain"
+					? bytes.toString("utf8")
+					: snapshotPath(directory, id);
+			blocks.push({ type: "text", text: `${label}\n${content}` });
+		}
+	}
+	return { result: blocks };
 }

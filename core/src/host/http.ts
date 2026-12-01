@@ -32,14 +32,18 @@ function reply(response: ServerResponse, body: Outcome<unknown> | Unknown) {
 
 const hostname = (value: string) => value.replace(/:\d+$/, "").toLowerCase();
 
-async function readBody(request: IncomingMessage): Promise<Outcome<unknown>> {
+async function readBody(
+	request: IncomingMessage,
+	limit = BODY_LIMIT,
+): Promise<Outcome<unknown>> {
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of request as AsyncIterable<Buffer>) {
 		size += chunk.length;
-		if (size <= BODY_LIMIT) chunks.push(chunk);
+		if (size <= limit) chunks.push(chunk);
 	}
-	if (size > BODY_LIMIT) return refuse("too_large", "The body is over 1 MiB.");
+	if (size > limit)
+		return refuse("too_large", `The body is over ${limit / BODY_LIMIT} MiB.`);
 	let body: unknown;
 	try {
 		body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -120,7 +124,10 @@ export function handler(
 					calls: Object.keys(calls),
 				}),
 			);
-		const body = await readBody(request);
+		const body = await readBody(
+			request,
+			name === "putAttachment" ? 24 * BODY_LIMIT : BODY_LIMIT,
+		);
 		if ("refused" in body) return reply(response, body);
 		if (!call.stream)
 			return reply(response, await call.dispatch(host, device, body.result));

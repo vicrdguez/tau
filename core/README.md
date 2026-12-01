@@ -9,6 +9,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | Name | Kind | Origin |
 | --- | --- | --- |
 | `Annotation` | type | `../store/types.js` |
+| `AttachmentRef` | type | `../store/types.js` |
 | `Decision` | type | `../store/types.js` |
 | `DecisionId` | type | `../store/types.js` |
 | `DecisionInput` | type | `../store/decisions.js` |
@@ -25,8 +26,12 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `modelChoice` | value | `./helpers.js` |
 | `options` | value | `./helpers.js` |
 | `prose` | value | `./helpers.js` |
+| `readProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `request` | value | `../store/decisions.js` |
 | `role` | value | `./helpers.js` |
+| `saveProjectSnapshot` | value | `../store/project-snapshots.js` |
+| `saveWorkspaceSnapshot` | value | `../store/project-snapshots.js` |
+| `withAnnotationImages` | value | `../store/project-snapshots.js` |
 | `withdraw` | value | `../store/decisions.js` |
 
 ## `tau/ai`

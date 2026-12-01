@@ -38,7 +38,13 @@ import {
 } from "@earendil-works/pi-schema";
 import { answer } from "../store/host.js";
 import { type DecisionId, decision } from "../store/index.js";
-import { decodePng, saveAttachment } from "./attachments.js";
+import {
+	attachmentRefs,
+	decodeUpload,
+	fetchSnapshot,
+	namedBlocks,
+	snapshotId,
+} from "./attachments.js";
 import type { Catalogue } from "./catalogue.js";
 import {
 	decodeCursor,
@@ -487,11 +493,37 @@ export const calls: Readonly<Record<string, Call>> = {
 			return { result: page([...entries.items], next) };
 		}),
 	),
+	putAttachment: unary(
+		obj({
+			project,
+			mimeType: oneOf(["image/png", "text/plain", "application/octet-stream"]),
+			data: str(),
+		}),
+		inProject(async (_host, _device, input, open) => {
+			const upload = await decodeUpload(input.mimeType, input.data, "/data");
+			if ("refused" in upload) return upload;
+			return { result: { id: await upload.result.publish(open.directory) } };
+		}),
+	),
+	getAttachment: unary(
+		obj({ project, id: snapshotId }),
+		inProject(async (_host, _device, input, open) => {
+			const read = await fetchSnapshot(open.directory, input.id, "/id");
+			if ("refused" in read) return read;
+			return {
+				result: {
+					mimeType: read.result.mimeType,
+					data: read.result.bytes.toString("base64"),
+				},
+			};
+		}),
+	),
 	input: unary(
 		obj({
 			project,
 			conversation: id,
 			text: str(),
+			attachments: opt(attachmentRefs),
 			image: opt(
 				obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
 			),
@@ -509,35 +541,33 @@ export const calls: Readonly<Record<string, Call>> = {
 				...(input.whenIdle === undefined ? {} : { whenIdle: input.whenIdle }),
 			} satisfies SubmissionDraft;
 			try {
-				if (input.image === undefined) {
+				if (input.image === undefined && !input.attachments?.length) {
 					const submission = await conversation.submit(draft, context);
 					const { id, ...record } = await submission.status(context);
 					return { result: { submission: { id, ...record } } };
 				}
 
 				const { image } = input;
-				const bytes = await decodePng(image.data);
-				if (bytes === undefined)
-					return refuse(
-						"bad_request",
-						"The image is not a supported PNG snapshot.",
-						{
-							errors: [
-								{
-									path: "/image/data",
-									keyword: "format",
-									message:
-										"must be a static PNG in standard base64 within the input limits",
-								},
-							],
-						},
-					);
+				const inline =
+					image === undefined
+						? undefined
+						: await decodeUpload(image.mimeType, image.data, "/image/data");
+				if (inline !== undefined && "refused" in inline) return inline;
+				const blocks = await namedBlocks(
+					open.directory,
+					input.attachments ?? [],
+					inline?.result.size,
+				);
+				if ("refused" in blocks) return blocks;
+				const hasImage =
+					image !== undefined ||
+					blocks.result.some((block) => block.type === "image");
 				const admitted = await conversation.commit(async (tx) => {
 					const previous = await tx.submissionByRequest(
 						conversation.id,
 						requestId,
 					);
-					if (previous === undefined) {
+					if (previous === undefined && hasImage) {
 						const { model } = await tx.doc(AgentDoc, conversation.id);
 						const current =
 							model === undefined
@@ -553,11 +583,14 @@ export const calls: Readonly<Record<string, Call>> = {
 						...draft,
 						content: [
 							{ type: "text", text: input.text },
-							{ type: "image", ...image },
+							...(image === undefined
+								? []
+								: [{ type: "image" as const, ...image }]),
+							...blocks.result,
 						],
 					});
-					if (previous === undefined)
-						await saveAttachment(open.directory, bytes);
+					if (previous === undefined && inline !== undefined)
+						await inline.result.publish(open.directory);
 					return { result: id };
 				}, context);
 				if ("refused" in admitted) return admitted;
@@ -676,6 +709,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				obj({
 					text: str(),
 					range: opt(obj({ start: num(), end: num() })),
+					attachments: opt(attachmentRefs),
 				}),
 			),
 		}),

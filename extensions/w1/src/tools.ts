@@ -1,4 +1,4 @@
-import { emit, modelChoice, request, role } from "tau";
+import { emit, modelChoice, request, role, saveWorkspaceSnapshot } from "tau";
 import type { Context } from "tau/chord";
 import {
 	defineTool,
@@ -59,8 +59,20 @@ const replies = opt(arr(obj({ annotation: int({ minimum: 0 }), text: str() })));
 export const publishDesign = defineTool({
 	name: "publish_design",
 	description:
-		"Publish your design for the owner's review. When you revise, reply to every annotation by its number.",
-	parameters: obj({ text: str({ minLength: 1 }), replies }),
+		"Publish your design for the owner's review. Supply figures as relative workspace PNG paths with alt text. Put {{figure:1}} in the text to place figure 1 there; unused figures are appended. When revising, reply to each annotation by number.",
+	parameters: obj({
+		text: str({ minLength: 1 }),
+		replies,
+		figures: opt(
+			arr(
+				obj({
+					path: str({ minLength: 1 }),
+					alt: str({ minLength: 1, pattern: "^[^\\[\\]\\\\\\r\\n]+$" }),
+				}),
+				{ maxItems: 128 },
+			),
+		),
+	}),
 	replay: "safe",
 	executionMode: "sequential",
 	callers: ["model"],
@@ -70,9 +82,45 @@ export const publishDesign = defineTool({
 				return { refused: `The design is settled. The work is ${work.stage}.` };
 			const missing = await unreplied(tx, work, args.replies);
 			if (missing !== undefined) return { refused: missing };
+			const figures: string[] = [];
+			let remaining = 16 * 1024 * 1024;
+			for (const { path, alt } of args.figures ?? []) {
+				try {
+					const { id, size } = await saveWorkspaceSnapshot(
+						tx,
+						k,
+						path,
+						"image/png",
+						remaining,
+					);
+					remaining -= size;
+					figures.push(`![${alt}](attachment:${id})`);
+				} catch (error) {
+					return {
+						refused: `Could not publish figure ${path}: ${(error as Error).message}`,
+					};
+				}
+			}
+			const placed = new Set<number>();
+			let basis = args.text.replace(
+				/\{\{figure:([1-9]\d*)\}\}/g,
+				(token, number: string) => {
+					const index = Number(number) - 1;
+					const markdown = figures[index];
+					if (markdown === undefined) return token;
+					placed.add(index);
+					return markdown;
+				},
+			);
+			if (basis.includes("{{figure:"))
+				return {
+					refused: "A figure placeholder does not match a requested figure.",
+				};
+			for (const [index, markdown] of figures.entries())
+				if (!placed.has(index)) basis += `\n\n${markdown}`;
 			const design = await tx.appendEntry(Design, k, {
 				data: {
-					text: args.text,
+					text: basis,
 					...(args.replies && { replies: args.replies }),
 				},
 			});
@@ -84,6 +132,7 @@ export const publishDesign = defineTool({
 				basis: design,
 				choices: ["approve", "revise", "abort"],
 				conversation: k,
+				annotationImages: true,
 				then: designAnswer,
 				requestedAt: api.now(),
 			});
