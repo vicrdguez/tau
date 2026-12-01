@@ -45,7 +45,8 @@ import {
 import type { Devices } from "./devices.js";
 import { type Positions, scanFaults } from "./faults.js";
 import { watchInbox } from "./inbox.js";
-import { hasModel, modelRef } from "./options.js";
+import { modelRef, thinkingLevels } from "./model-choice.js";
+import { hasModel } from "./options.js";
 import { type OpenProject, PROJECT, type Projects } from "./projects.js";
 import { type Outcome, refuse } from "./refusals.js";
 import type { StructuralQueue } from "./structural.js";
@@ -204,15 +205,6 @@ const project = str({ pattern: PROJECT });
 const id = int({ minimum: 1 });
 const cursor = opt(str());
 const limit = opt(int({ minimum: 1 }));
-const levels = [
-	"off",
-	"minimal",
-	"low",
-	"medium",
-	"high",
-	"xhigh",
-	"max",
-] as const;
 
 // The one list of calls. HTTP routes and `unknown_call` both read its keys.
 export const calls: Readonly<Record<string, Call>> = {
@@ -328,7 +320,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			const cwd = open.record.workdir;
 			if ("model" in input) {
 				const model = modelRef(input.model);
-				if (model === undefined || !hasModel(host.models, input.model))
+				if (model === undefined || !hasModel(host.models, model))
 					return refuse(
 						"unknown_model",
 						`This server has no model ${input.model}.`,
@@ -551,11 +543,11 @@ export const calls: Readonly<Record<string, Call>> = {
 			project,
 			conversation: id,
 			model: str(),
-			thinkingLevel: opt(oneOf(levels)),
+			thinkingLevel: opt(oneOf(thinkingLevels)),
 		}),
 		inConversation(true, async (host, _device, input, conversation) => {
 			const model = modelRef(input.model);
-			if (model === undefined || !hasModel(host.models, input.model))
+			if (model === undefined || !hasModel(host.models, model))
 				return refuse(
 					"unknown_model",
 					`This server has no model ${input.model}.`,

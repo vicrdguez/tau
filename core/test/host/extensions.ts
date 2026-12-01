@@ -17,7 +17,13 @@ import {
 	opt,
 	str,
 } from "@earendil-works/pi-schema";
-import { type DecisionInput, type EventData, emit, request } from "tau";
+import {
+	type DecisionInput,
+	type EventData,
+	emit,
+	modelChoice,
+	request,
+} from "tau";
 import type { ExtensionModule } from "../../src/host/index.js";
 
 export const WEEK = 7 * 24 * 3600 * 1000;
@@ -286,12 +292,8 @@ export const flow: ExtensionModule = {
 	entry: async (tx: Tx) => {
 		const value = { base: "main", ...(await flowOptions.get(tx)) };
 		if (!checkFlow.check(value)) throw new Error("flow options do not fit");
-		const cut = value.designer.indexOf("/");
 		return {
-			model: {
-				provider: value.designer.slice(0, cut),
-				modelId: value.designer.slice(cut + 1),
-			},
+			...modelChoice(value.designer),
 			extensions: { add: [Flow] },
 		};
 	},

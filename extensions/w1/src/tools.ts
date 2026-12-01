@@ -1,4 +1,4 @@
-import { emit, modelRef, request, role } from "tau";
+import { emit, modelChoice, request, role } from "tau";
 import type { Context } from "tau/chord";
 import {
 	defineTool,
@@ -135,7 +135,7 @@ export const publishBuild = defineTool({
 			});
 			if (work.reviewer === undefined) {
 				const o = await W1Options.read(tx);
-				work.reviewer = await role(tx, reviewer(modelRef(o.reviewer)), {
+				work.reviewer = await role(tx, reviewer(modelChoice(o.reviewer)), {
 					kind: "ownerless",
 				});
 				(await tx.doc(Owner, work.reviewer)).work = k;

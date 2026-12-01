@@ -4,7 +4,7 @@ Start a Keel conversation in a Git project and describe a change. For a bug, per
 
 ## Before the first run
 
-- In the Tau client, use `setOptions` to set `design`, `build`, `verify` and `queue` as `provider/modelId`. Put `verify` on a different provider from `build`; Keel does not enforce this separation.
+- In the Tau client, use `setOptions` to set `design`, `build`, `verify` and `queue` as `provider/modelId` or `provider/modelId:level`. Put `verify` on a different provider from `build`; Keel does not enforce this separation.
 - Set `arena_seat_1` and `arena_seat_2` to different providers. Set `arena_judge` to a different provider from `designer` (which defaults to `design`). If the seat and judge options are unset, they fall back to `design`. If the designer routes to `precedent`, the two seats then share a provider and Keel refuses to run the arena until you change the options and retry.
 - `base` defaults to `main` and must name an existing local branch with a commit. `trunk` defaults to `trunk`. Check that no stray branch already uses the configured trunk name. Keel creates a missing trunk from base and refuses an existing trunk that does not descend from base.
 - Try the proof commands in a fresh checkout under `.git/keel/` with the Tau server's environment. Keel installs nothing there. Use a runner and dependencies available in that environment, and check that the runner discovers tests in that path: some runners, including Jest by default, ignore paths under `.git/`. A proof must leave tracked files and HEAD unchanged.
@@ -120,9 +120,11 @@ The kernel reconciles lane declarations into durable decisions, one tagged turn 
 
 ## Project options
 
-Set four lane models in `provider/modelId` form. The defaults and overrides below govern model selection; to run a precedent-setting arena, configure distinct providers as described in [Before the first run](#before-the-first-run). `arena_seat_3` both selects the third candidate's model and enables its seat.
+Use `provider/modelId` or `provider/modelId:level` for lane defaults and role overrides. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level. A role override replaces both the model and level from its lane.
 
-| Required lane model | Optional role and seat overrides |
+To run a precedent-setting arena, configure distinct providers as described in [Before the first run](#before-the-first-run). Setting `arena_seat_3` selects its model and level and enables its seat.
+
+| Required lane model choice | Optional role and seat overrides |
 | --- | --- |
 | `design` | `designer`, `design_explorer`, `design_prototype`, `arena_seat_1`, `arena_seat_2`, `arena_seat_3`, `arena_judge`, `arena_challenger` |
 | `build` | `coordinator`, `worker`, `build_explorer` |
@@ -131,7 +133,7 @@ Set four lane models in `provider/modelId` form. The defaults and overrides belo
 
 `base` defaults to `main`; `trunk` defaults to `trunk`. Use distinct short branch names outside Keel's namespace. `trunk` cannot be `main`. `max_workers` is a positive integer (default `3`); it bounds concurrent items in a build. `dispatch_rounds` limits tool rounds per child (default `64`), and `dispatch_minutes` sets the shared deadline per batch (default `20`). Both are positive integers. `dispatch_minutes` and `sweep_minutes` each have a maximum of 35,791 minutes.
 
-`sweep_minutes` is optional; clear it to turn the sweep off. `sweeper` selects the inspecting model independently of `investigator`; it defaults to the `queue` lane model.
+`sweep_minutes` is optional; clear it to turn the sweep off. `sweeper` overrides the `queue` model choice independently of `investigator`.
 
 ## Project metrics
 
@@ -143,7 +145,7 @@ Keel records metrics in Tau after each relevant commit. Replaying a committed tr
 | `keel.work.duration` | How many milliseconds elapse between Ground and closure, by outcome. Works without a start time have no sample. |
 | `keel.mandate.rounds` | How many answered rounds a Mandate review takes, including the approval or decline. |
 | `keel.revision.rounds` | How many answered rounds a live revision review takes, including the approval or decline. |
-| `keel.arena.seat` | How often a seat succeeds or fails, by stage and pinned model. A run without receipts adds no seat samples. |
+| `keel.arena.seat` | How often a seat succeeds or fails, by stage and pinned model choice. A run without receipts adds no seat samples. |
 | `keel.item.attempts` | How many build or Encode attempts an item takes to merge. |
 | `keel.verdict` | How many `item`, `full`, and `landing` verdicts pass or fail. |
 | `keel.item.reviews` | How many verdicts an item receives through its passing verdict. |

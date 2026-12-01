@@ -25,7 +25,7 @@ test("the root exports exactly the five extension functions and four helpers", a
 		"decision",
 		"emit",
 		"eventLog",
-		"modelRef",
+		"modelChoice",
 		"options",
 		"prose",
 		"request",

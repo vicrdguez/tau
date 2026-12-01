@@ -24,22 +24,25 @@ test("the public workflow entry starts a designer with its own model and coding 
 	await harness.commit(
 		(tx) =>
 			options.set(tx, {
-				design: "lane/design",
+				design: "lane/design:low",
 				build: "lane/build",
 				verify: "lane/verify",
 				queue: "lane/queue",
-				designer: "designer/chosen",
+				designer: "designer/chosen:high",
 			}),
 		ctx,
 	);
-	const conversation = await harness.createConversation(
-		{
-			ownership: { kind: "ownerless" },
-			agent: await harness.commit((tx) => entry(tx), ctx),
-		},
-		ctx,
-	);
+	const create = async () =>
+		harness.createConversation(
+			{
+				ownership: { kind: "ownerless" },
+				agent: await harness.commit((tx) => entry(tx), ctx),
+			},
+			ctx,
+		);
+	const conversation = await create();
 	const agent = await conversation.agent(ctx);
+	assert.equal(agent.thinkingLevel, "high");
 	assert.deepEqual(agent.model, { provider: "designer", modelId: "chosen" });
 	const tools = agent.tools.map((tool) => tool.name);
 	for (const allowed of ["ground", "dispatch", "bash", "read", "codemode"])
@@ -50,4 +53,12 @@ test("the public workflow entry starts a designer with its own model and coding 
 		agent.extensions.map((ext) => ext.name).sort(),
 		[CodingTools.name, Codemode.name, "keel"].sort(),
 	);
+
+	const setDesigner = (designer: string) =>
+		harness.commit(async (tx) => {
+			await options.set(tx, { ...(await options.get(tx)), designer });
+		}, ctx);
+	await setDesigner("designer/chosen");
+	const plain = await create();
+	assert.equal((await plain.agent(ctx)).thinkingLevel, "off");
 });
