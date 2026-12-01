@@ -69,11 +69,12 @@ pkgs.writeShellApplication {
       } | jq -es --args '
         select(length == 1) | .[0]
         | select(type == "object")
+        | .allowedHosts //= []
         | select(.allowedHosts | type == "array" and all(.[]; type == "string"))
         | reduce $ARGS.positional[] as $host (.;
             if (.allowedHosts | index($host)) == null then .allowedHosts += [$host] else . end)
       ' -- "''${allowed_hosts[@]}" > "$staged_config"; then
-        printf 'Cannot read valid config from %s. Expected a JSON object with an allowedHosts array of strings.\n' "$config" >&2
+        printf 'Cannot read valid config from %s. Expected a JSON object whose allowedHosts, if present, is an array of strings.\n' "$config" >&2
         exit 1
       fi
       mv -fT "$staged_config" "$config"
