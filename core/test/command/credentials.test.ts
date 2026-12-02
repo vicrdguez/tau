@@ -101,12 +101,32 @@ for (const old of [false, true]) {
 	});
 }
 
-test("a compromised auth lock refuses the write", async (t) => {
+test("a compromised auth lock refuses the write", {
+	timeout: 5_000,
+}, async (t) => {
 	const home = await mkdtemp(path.join(tmpdir(), "tau-logins-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
 	const file = path.join(home, "auth.json");
 	const contents = JSON.stringify({ anthropic: key("old") });
 	await writeFile(file, contents);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let notifyCompromised!: () => void;
+	const compromised = new Promise<void>((resolve) => {
+		notifyCompromised = resolve;
+	});
+	const lock = lockfile.lock;
+	const lockWithNotification: typeof lock = (file, options) => {
+		const onCompromised = options?.onCompromised;
+		if (!onCompromised) return lock(file, options);
+		return lock(file, {
+			...options,
+			onCompromised(error) {
+				onCompromised(error);
+				notifyCompromised();
+			},
+		});
+	};
+	t.mock.method(lockfile, "lock", lockWithNotification);
 	let enter!: () => void;
 	const entered = new Promise<void>((resolve) => {
 		enter = resolve;
@@ -125,8 +145,7 @@ test("a compromised auth lock refuses the write", async (t) => {
 		await entered;
 		await rm(`${file}.lock`, { recursive: true });
 		t.mock.timers.tick(15_000);
-		for (let i = 0; i < 100; i++)
-			await new Promise((resolve) => setImmediate(resolve));
+		await compromised;
 		resume();
 		await refused;
 		assert.equal(await readFile(file, "utf8"), contents);
