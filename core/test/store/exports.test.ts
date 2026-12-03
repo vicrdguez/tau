@@ -3,12 +3,13 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-test("the core exposes exactly the seven tau entries", () => {
+test("the core exposes exactly the eight tau entries", () => {
 	const manifest = JSON.parse(
 		readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
 	);
 	assert.deepEqual(Object.keys(manifest.exports).sort(), [
 		".",
+		"./ai",
 		"./chord",
 		"./durable",
 		"./schema",
@@ -18,17 +19,21 @@ test("the core exposes exactly the seven tau entries", () => {
 	]);
 });
 
-test("the root exports exactly the five extension functions and four helpers", async () => {
+test("the root exports the extension functions and helpers", async () => {
 	const root = await import("tau");
 	assert.deepEqual(Object.keys(root).sort(), [
 		"decision",
 		"emit",
 		"eventLog",
-		"modelRef",
+		"modelChoice",
 		"options",
 		"prose",
+		"readProjectSnapshot",
 		"request",
 		"role",
+		"saveProjectSnapshot",
+		"saveWorkspaceSnapshot",
+		"withAnnotationImages",
 		"withdraw",
 	]);
 	assert.equal("answer" in root, false);

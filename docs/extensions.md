@@ -6,7 +6,7 @@ The extension name must match its folder. The [host reference](host.md#options) 
 
 ## Imports and helpers
 
-Import Tau's extension author API from `tau`, `tau/durable`, `tau/schema`, `tau/chord`, and `tau/telemetry`. Tests can also import `tau/testing`. The [core package export tables](../core/README.md) list each name and its origin. Some names re-export pi packages so extensions share the same imports and dependency versions. Changes in pi-durable behavior still affect those re-exports.
+Import Tau's extension author API from `tau`, `tau/ai`, `tau/durable`, `tau/schema`, `tau/chord`, and `tau/telemetry`. Tests can also import `tau/testing`. The [core package export tables](../core/README.md) list each name and its origin. Some names re-export pi packages so extensions share the same imports and dependency versions. Changes in pi-durable behavior still affect those re-exports.
 
 ```ts
 function options<T extends JsonObject>(
@@ -18,7 +18,10 @@ function options<T extends JsonObject>(
 	set(tx: Tx, value: Partial<T>): Promise<void>;
 	read(tx: Tx): Promise<T>;
 };
-function modelRef(value: string): ModelRef;
+function modelChoice(value: string): {
+	model: ModelRef;
+	thinkingLevel: ModelThinkingLevel | null;
+};
 function prose<const S extends readonly string[]>(
 	directory: string,
 	file: string,
@@ -31,13 +34,32 @@ function role(
 ): Promise<ConversationId>;
 ```
 
-`options` defines a project session document named `<extension>.options`. Its `get` returns the set values, `set` replaces them, and `read` merges defaults and validates the result. `read` throws if values are invalid or incomplete. Export the returned object as `options` for clients. Use a closed object schema with flat properties. Mark a model string with `format: "model"`. `modelRef` splits a value at the first slash and does not validate it.
+`options` defines a project session document named `<extension>.options`. Its `get` returns the set values, `set` replaces them, and `read` merges defaults and validates the result. `read` throws if values are invalid or incomplete. Export the returned object as `options` for clients. Use a closed object schema with flat properties. Mark a model choice with `format: "model"`. Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `modelChoice` returns the model and level for agent settings. Without a level, it returns `thinkingLevel: null`, which turns thinking off.
 
 Call `prose` at module scope to read and check a template before rendering a section. The declared slots must match the `{{name}}` placeholders in the file. The returned function substitutes each placeholder once without escaping or interpreting the inserted text.
 
 `role` creates and configures a conversation in the caller's transaction. Its settings require a model and an extension selection. Supplied settings do not clear inherited settings in task-owned conversations.
 
 Mark a secret string with `format: "secret"`. The host returns `true` for a set top-level secret instead of its value. The extension's `set` owns storage. The `options` helper stores secrets in the project store, not a separate vault, so the store and its backups contain secrets in plain text. Read secrets when needed and keep them out of tool results, entries, events, sections, errors, and logs.
+
+## Add a model provider
+
+Export a `providers` function that returns an array of chat providers. Import `ModelCatalog` and `Provider` from `tau` and [pi-ai streaming helpers and types](../core/README.md#tauai) from `tau/ai`.
+
+Each provider supplies `id`, `name`, `auth.apiKey.name`, `auth.apiKey.resolve`, `getModels`, `stream`, and `streamSimple`. The host installs only these fields. Chat messages may include images. Dedicated image generation, classifiers, and provider-owned catalog refresh are not part of this contract.
+
+```ts
+import type { ModelCatalog, Provider } from "tau";
+import { createProxyProvider } from "./proxy-provider.ts";
+
+export const providers = (catalog: ModelCatalog): readonly Provider[] => [
+	createProxyProvider(() => catalog.getModels("anthropic")),
+];
+```
+
+In this example, `createProxyProvider` is part of your extension. Its `getModels` calls the supplied function and sets each returned model's `provider` field to the proxy's ID. Read the catalog inside `getModels` so the provider sees changes after a refresh.
+
+Clients can select a model as `providerId/modelId` without adding the extension to the project. To remove a provider on reload, omit it from the returned array. See the [host reference](host.md#options) for provider ID rules.
 
 ## Agent selection
 
@@ -89,6 +111,14 @@ Declare `callers: ["model"]`, `executionMode: "sequential"`, and `replay: "safe"
 
 Validate workflow state inside tools because prompts and role tool lists are not a sandbox. Read external state inside the publishing tool because the model can name stale state. Persist a plan before an external effect, inspect the state, and stop on mismatch. A rerun must neither repeat an effect nor destroy work it cannot prove is its own. Review published immutable state rather than working files so the review covers what will be handed over.
 
+### Publish figures and accept image feedback
+
+Capture each source before appending the entry that requests review. For an explicit workspace-relative file, call `saveWorkspaceSnapshot(tx, conversationId, "figures/chart.png", "image/png")` from `tau`. It reads from the conversation's configured working directory without following symlinks and returns `{id,size}`. For bytes your extension already owns, use `saveProjectSnapshot(tx, "image/png", bytes)`, which returns the ID. Put `![Chart](attachment:<id>)` in the entry's text. Clients resolve the ID in this project. A later revision may capture new bytes; reading an old revision never needs the source file. Do not publish an entry if a requested capture fails.
+
+A workflow that handles screenshots may set `annotationImages: true` on its `request(tx, draft)`. Leave it absent for decisions that only consume text. Each answered annotation carries its own ordered `attachments?: {id,name}[]`. The name is a display label, not a host path. An ending choice may retain notes without starting another model turn; tell the reviewer which choices send them.
+
+Use `await withAnnotationImages(tx, prompt, answered.annotations)` as the next submission's `content`. Include the numbered notes and any quoted passages in `prompt`. The helper preserves text-only input or adds a caption and real PNG image block for every reference. To handle bytes yourself, `await readProjectSnapshot(tx, id)` returns `{mimeType,bytes}`. Before dispatch, check the actual recipient with `runtime.models.getModel(provider, modelId)?.input.includes("image")`; `annotationImages` declares workflow support, not provider support. W1 reports an incompatible or unknown recipient in the decision's continuation fault. Select a vision-capable role model and resend the same answer. Catalog metadata cannot guarantee a provider accepts the request at generation time.
+
 ### Make decisions and tasks recoverable
 
 Offer an ending choice on every decision because stopping a conversation leaves its open decisions in place. Deduplicate continuation effects by decision ID and check that the workflow still expects that decision. A replacement `then` task has a new task ID. Commit cancellation before stopping agents because a crash between stops can leave work partly cancelled.
@@ -108,7 +138,7 @@ Create and configure a conversation in one commit, then submit its first input i
 ```ts
 const handle = await runtime.conversation(conversationId, context);
 await runtime.commit(async tx => {
-	await configure(tx, conversationId, { model: modelRef(model) });
+	await configure(tx, conversationId, modelChoice(model));
 	await handle?.submit(tx, { type: "input", content, requestId: causeId });
 }, context);
 ```
@@ -195,7 +225,7 @@ Use the publish tool when asked to request a review.
 import {
 	decision,
 	emit,
-	modelRef,
+	modelChoice,
 	options as defineOptions,
 	prose,
 	request,
@@ -249,7 +279,7 @@ const publish = defineTool({
 			const roleId = await role(
 				tx,
 				{
-					model: modelRef(settings.model),
+					...modelChoice(settings.model),
 					extensions: [extension],
 					tools: [publish],
 					instructions,
@@ -323,7 +353,7 @@ const instructions = prose(import.meta.dirname, "agent.md", [])({});
 export async function entry(tx: Tx) {
 	const settings = await options.read(tx);
 	return {
-		model: modelRef(settings.model),
+		...modelChoice(settings.model),
 		extensions: [extension],
 		tools: [publish],
 		instructions,
@@ -438,16 +468,18 @@ test("publish and answer", async () => {
 
 ## Load and reload
 
-The server scans `~/.tau/extensions/` at startup. Each visible entry other than `node_modules` must resolve to a distinct folder with `index.ts`. The loader rejects JavaScript files outside `node_modules`, bad imports, invalid module shapes, mismatched names, invalid options, and conflicting tasks. An extension supplies its own npm dependencies. The loader aliases Tau imports to the server's package.
+The server scans `~/.tau/extensions/` at startup. Each visible entry other than `node_modules` must resolve to a distinct folder with `index.ts`. The loader rejects JavaScript files outside `node_modules`, bad imports, invalid module shapes, mismatched names, invalid options, invalid or conflicting providers, and conflicting tasks. An extension supplies its own npm dependencies. The loader aliases Tau imports to the server's package.
 
-The server reports each failure on standard error as `tau: extension NAME [STAGE]: MESSAGE`, with an optional path after the name. A failed extension does not prevent the server or other extensions from starting. An extension is [trusted code](design.md#limits).
+The loader checks the [chat provider fields](#add-a-model-provider) before installation. Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
+
+The server reports each failure on standard error as `tau: extension NAME [STAGE]: MESSAGE`, with an optional path after the name. A failed extension does not prevent the server or other extensions from starting.
 
 After an extension changes, `tau extension reload` reloads extensions on a running server in this order:
 
 1. The server scans and imports the folders, then combines them with the loaded extensions. A missing folder keeps its loaded extension.
 2. It checks the proposed extensions in a scratch registry and checks task compatibility.
 3. If a scan, load, or compatibility check fails, it refuses the entire reload before publishing the proposed extensions.
-4. Otherwise, it publishes the extensions to open projects, rebuilds their defaults, and returns extensions, task warnings, and skipped projects.
+4. Otherwise, it updates the server's model providers, publishes the extensions to open projects, and rebuilds their defaults. It returns extensions, task warnings, and skipped projects.
 
 Reload refuses duplicate task names, dropped task kinds, lower task versions, and phases removed without a version increase. An in-flight tool call or task phase finishes with its old code. A waiting task uses new code when it wakes. An existing conversation keeps its stored instructions. New conversations use the new instructions.
 

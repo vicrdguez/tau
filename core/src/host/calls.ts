@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { WatchHandle } from "@earendil-works/chord/watch";
-import type { Models } from "@earendil-works/pi-ai";
+import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { AI_TELEMETRY_SCHEMA } from "@earendil-works/pi-ai/models";
 import {
+	AgentDoc,
 	type Conversation,
 	ConversationBusy,
 	type ConversationId,
@@ -17,11 +18,14 @@ import {
 	LiveDoc,
 	type ScanOrder,
 	StorageRequestError,
+	type SubmissionDraft,
 } from "@earendil-works/pi-durable";
 import {
 	arr,
+	bool,
 	compile,
 	int,
+	lit,
 	map,
 	num,
 	obj,
@@ -34,6 +38,13 @@ import {
 } from "@earendil-works/pi-schema";
 import { answer } from "../store/host.js";
 import { type DecisionId, decision } from "../store/index.js";
+import {
+	attachmentRefs,
+	decodeUpload,
+	fetchSnapshot,
+	namedBlocks,
+	snapshotId,
+} from "./attachments.js";
 import type { Catalogue } from "./catalogue.js";
 import {
 	decodeCursor,
@@ -44,7 +55,8 @@ import {
 import type { Devices } from "./devices.js";
 import { type Positions, scanFaults } from "./faults.js";
 import { watchInbox } from "./inbox.js";
-import { hasModel, modelRef } from "./options.js";
+import { modelRef, thinkingLevels } from "./model-choice.js";
+import { hasModel } from "./options.js";
 import { type OpenProject, PROJECT, type Projects } from "./projects.js";
 import { type Outcome, refuse } from "./refusals.js";
 import type { StructuralQueue } from "./structural.js";
@@ -56,6 +68,7 @@ export type Host = {
 	readonly devices: Devices;
 	readonly structural: StructuralQueue;
 	readonly models: () => Models;
+	readonly excludesModel: (ref: string) => boolean;
 };
 type Run<T, R> = (host: Host, device: string, input: T) => Promise<Outcome<R>>;
 export type Call =
@@ -195,21 +208,16 @@ const page = <T>(
 	next === undefined ? { items } : { items, next };
 const badCursor = () =>
 	refuse("bad_cursor", "This cursor was not made by this call.");
+const modelRefreshFailed = () =>
+	refuse("model_refresh_failed", "Could not refresh models. Try again later.");
+const hasImageInput = (model: Model<Api> | undefined) =>
+	model?.input.includes("image") === true;
 const DEFAULT_LIMIT = 50;
 
 const project = str({ pattern: PROJECT });
 const id = int({ minimum: 1 });
 const cursor = opt(str());
 const limit = opt(int({ minimum: 1 }));
-const levels = [
-	"off",
-	"minimal",
-	"low",
-	"medium",
-	"high",
-	"xhigh",
-	"max",
-] as const;
 
 // The one list of calls. HTTP routes and `unknown_call` both read its keys.
 export const calls: Readonly<Record<string, Call>> = {
@@ -224,14 +232,38 @@ export const calls: Readonly<Record<string, Call>> = {
 			})),
 		},
 	})),
-	models: unary(obj({}), async (host) => ({
-		result: {
-			items: (await host.models().getAvailable()).map((model) => ({
-				model: `${model.provider}/${model.id}`,
-				name: model.name,
-			})),
+	models: unary(
+		obj({ refresh: opt(bool()) }),
+		async (host, _device, { refresh }) => {
+			try {
+				const models = host.models();
+				if (refresh) {
+					const { aborted, errors } = await models.refresh({
+						allowNetwork: true,
+						force: true,
+					});
+					if (aborted || errors.size > 0) return modelRefreshFailed();
+				}
+				const items = (await models.getAvailable()).flatMap((model) => {
+					const ref = `${model.provider}/${model.id}`;
+					if (host.excludesModel(ref)) return [];
+					return [
+						{
+							model: ref,
+							name: model.name,
+							...(hasImageInput(models.getModel(model.provider, model.id))
+								? { imageInput: true }
+								: {}),
+						},
+					];
+				});
+				return { result: { items } };
+			} catch (error) {
+				if (refresh) return modelRefreshFailed();
+				throw error;
+			}
 		},
-	})),
+	),
 	projects: unary(obj({}), async (host) => ({
 		result: { items: host.projects.list() },
 	})),
@@ -244,6 +276,18 @@ export const calls: Readonly<Record<string, Call>> = {
 		async (host, _device, input, _open, catalogue) => ({
 			result: {
 				project: await host.projects.addExtensions(
+					input.project,
+					input.extensions,
+					catalogue,
+				),
+			},
+		}),
+	),
+	removeExtensions: structuralProject(
+		obj({ project, extensions: arr(str()) }),
+		async (host, _device, input, _open, catalogue) => ({
+			result: {
+				project: await host.projects.removeExtensions(
 					input.project,
 					input.extensions,
 					catalogue,
@@ -307,7 +351,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			const cwd = open.record.workdir;
 			if ("model" in input) {
 				const model = modelRef(input.model);
-				if (model === undefined || !hasModel(host.models, input.model))
+				if (model === undefined || !hasModel(host.models, model))
 					return refuse(
 						"unknown_model",
 						`This server has no model ${input.model}.`,
@@ -465,31 +509,113 @@ export const calls: Readonly<Record<string, Call>> = {
 			return { result: page([...entries.items], next) };
 		}),
 	),
+	putAttachment: unary(
+		obj({
+			project,
+			mimeType: oneOf(["image/png", "text/plain", "application/octet-stream"]),
+			data: str(),
+		}),
+		inProject(async (_host, _device, input, open) => {
+			const upload = await decodeUpload(input.mimeType, input.data, "/data");
+			if ("refused" in upload) return upload;
+			return { result: { id: await upload.result.publish(open.directory) } };
+		}),
+	),
+	getAttachment: unary(
+		obj({ project, id: snapshotId }),
+		inProject(async (_host, _device, input, open) => {
+			const read = await fetchSnapshot(open.directory, input.id, "/id");
+			if ("refused" in read) return read;
+			return {
+				result: {
+					mimeType: read.result.mimeType,
+					data: read.result.bytes.toString("base64"),
+				},
+			};
+		}),
+	),
 	input: unary(
 		obj({
 			project,
 			conversation: id,
 			text: str(),
+			attachments: opt(attachmentRefs),
+			image: opt(
+				obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
+			),
 			requestId: str({ minLength: 1 }),
 			whenBusy: opt(oneOf(["steer", "followUp"])),
 			whenIdle: opt(oneOf(["reject"])),
 		}),
-		inConversation(true, async (_host, device, input, conversation) => {
+		inConversation(true, async (host, device, input, conversation, open) => {
+			const requestId = `client:${device}:${input.requestId}`;
+			const draft = {
+				type: "input",
+				content: input.text,
+				requestId,
+				...(input.whenBusy === undefined ? {} : { whenBusy: input.whenBusy }),
+				...(input.whenIdle === undefined ? {} : { whenIdle: input.whenIdle }),
+			} satisfies SubmissionDraft;
 			try {
-				const submission = await conversation.submit(
-					{
-						type: "input",
-						content: input.text,
-						requestId: `client:${device}:${input.requestId}`,
-						...(input.whenBusy === undefined
-							? {}
-							: { whenBusy: input.whenBusy }),
-						...(input.whenIdle === undefined
-							? {}
-							: { whenIdle: input.whenIdle }),
-					},
+				if (input.image === undefined && !input.attachments?.length) {
+					const submission = await conversation.submit(draft, context);
+					const { id, ...record } = await submission.status(context);
+					return { result: { submission: { id, ...record } } };
+				}
+
+				const { image } = input;
+				const inline =
+					image === undefined
+						? undefined
+						: await decodeUpload(image.mimeType, image.data, "/image/data");
+				if (inline !== undefined && "refused" in inline) return inline;
+				const blocks = await namedBlocks(
+					open.directory,
+					input.attachments ?? [],
+					inline?.result.size,
+				);
+				if ("refused" in blocks) return blocks;
+				const hasImage =
+					image !== undefined ||
+					blocks.result.some((block) => block.type === "image");
+				const admitted = await conversation.commit(async (tx) => {
+					const previous = await tx.submissionByRequest(
+						conversation.id,
+						requestId,
+					);
+					if (previous === undefined && hasImage) {
+						const { model } = await tx.doc(AgentDoc, conversation.id);
+						const current =
+							model === undefined
+								? undefined
+								: host.models().getModel(model.provider, model.modelId);
+						if (!hasImageInput(current))
+							return refuse(
+								"image_unsupported",
+								"This conversation's model does not accept images.",
+							);
+					}
+					const id = await conversation.submit(tx, {
+						...draft,
+						content: [
+							{ type: "text", text: input.text },
+							...(image === undefined
+								? []
+								: [{ type: "image" as const, ...image }]),
+							...blocks.result,
+						],
+					});
+					if (previous === undefined && inline !== undefined)
+						await inline.result.publish(open.directory);
+					return { result: id };
+				}, context);
+				if ("refused" in admitted) return admitted;
+				const submission = await open.store.harness.submission(
+					admitted.result,
 					context,
 				);
+				if (submission === undefined)
+					throw new Error("The admitted submission could not be read.");
 				const { id, ...record } = await submission.status(context);
 				return { result: { submission: { id, ...record } } };
 			} catch (error) {
@@ -530,11 +656,11 @@ export const calls: Readonly<Record<string, Call>> = {
 			project,
 			conversation: id,
 			model: str(),
-			thinkingLevel: opt(oneOf(levels)),
+			thinkingLevel: opt(oneOf(thinkingLevels)),
 		}),
 		inConversation(true, async (host, _device, input, conversation) => {
 			const model = modelRef(input.model);
-			if (model === undefined || !hasModel(host.models, input.model))
+			if (model === undefined || !hasModel(host.models, model))
 				return refuse(
 					"unknown_model",
 					`This server has no model ${input.model}.`,
@@ -599,6 +725,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				obj({
 					text: str(),
 					range: opt(obj({ start: num(), end: num() })),
+					attachments: opt(attachmentRefs),
 				}),
 			),
 		}),

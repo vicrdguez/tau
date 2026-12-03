@@ -1,6 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai";
-import type { JsonObject, Tx } from "@earendil-works/pi-durable";
+import type { JsonObject, ModelRef, Tx } from "@earendil-works/pi-durable";
 import {
 	compile,
 	type JsonSchema,
@@ -8,6 +8,7 @@ import {
 	type Validator,
 } from "@earendil-works/pi-schema";
 import type { ExtensionModule } from "./index.js";
+import { parseModelChoice } from "./model-choice.js";
 
 type Contract = NonNullable<ExtensionModule["options"]>;
 type Property = { readonly default?: JsonValue; readonly format?: unknown };
@@ -20,21 +21,8 @@ const propertiesOf = (schema: JsonSchema): Record<string, Property> => {
 		: {};
 };
 
-/** Splits `provider/modelId` at the first slash. */
-export function modelRef(value: string) {
-	const cut = value.indexOf("/");
-	return cut <= 0
-		? undefined
-		: { provider: value.slice(0, cut), modelId: value.slice(cut + 1) };
-}
-
-export const hasModel = (models: () => Models, value: string) => {
-	const ref = modelRef(value);
-	return (
-		ref !== undefined &&
-		models().getModel(ref.provider, ref.modelId) !== undefined
-	);
-};
+export const hasModel = (models: () => Models, model: ModelRef) =>
+	models().getModel(model.provider, model.modelId) !== undefined;
 
 /** The host's half of the options contract: checks with defaults filled, and replies with secrets hidden. */
 export class Options {
@@ -46,7 +34,12 @@ export class Options {
 	constructor(contract: Contract, models: () => Models) {
 		this.#contract = contract;
 		this.#check = compile(contract.schema, {
-			formats: { model: (value) => hasModel(models, value) },
+			formats: {
+				model: (value) => {
+					const choice = parseModelChoice(value);
+					return choice !== undefined && hasModel(models, choice.model);
+				},
+			},
 		});
 		const properties = Object.entries(propertiesOf(contract.schema));
 		this.#defaults = Object.fromEntries(

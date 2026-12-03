@@ -140,7 +140,7 @@ test("create makes a bare conversation in the working directory, and a workflow'
 	}
 });
 
-test("the bare agent follows the project default, and an added extension reaches it from its next request", async () => {
+test("conversations use project extensions as they are added, removed, and added back", async () => {
 	const Closed = defineExtension({
 		name: "closed",
 		tools: [
@@ -162,7 +162,7 @@ test("the bare agent follows the project default, and an added extension reaches
 		}),
 	});
 	try {
-		await project(s, ["flow", "search", "closed"]);
+		await project(s, ["flow", "search", "closed", "coding-tools", "codemode"]);
 		const bare = await create(s, { model: "faux/a" });
 		const designer = await create(s, { workflow: "flow" });
 		const reviewer = await create(s, { workflow: "closed" });
@@ -186,7 +186,25 @@ test("the bare agent follows the project default, and an added extension reaches
 		);
 		assert.deepEqual(await ask(reviewer), ["show_diff"]);
 		await s.call("addExtensions", { project: "p", extensions: ["notes"] });
-		assert.deepEqual(await ask(bare), [...coding, "note", "web_search"].sort());
+		const withNotes = [...coding, "note", "web_search"].sort();
+		assert.deepEqual(await ask(bare), withNotes);
+		assert.deepEqual(await ask(reviewer), ["show_diff"]);
+
+		const removed = await s.call("removeExtensions", {
+			project: "p",
+			extensions: ["notes", "closed", "coding-tools", "codemode"],
+		});
+		assert.equal(removed.status, 200);
+		const afterRemoval = await create(s, { model: "faux/a" });
+		assert.deepEqual(await ask(afterRemoval), [...coding, "web_search"].sort());
+		assert.deepEqual(await ask(reviewer), []);
+
+		const addedBack = await s.call("addExtensions", {
+			project: "p",
+			extensions: ["notes", "closed"],
+		});
+		assert.equal(addedBack.status, 200);
+		assert.deepEqual(await ask(afterRemoval), withNotes);
 		assert.deepEqual(await ask(reviewer), ["show_diff"]);
 	} finally {
 		gate.release();

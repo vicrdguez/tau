@@ -213,6 +213,48 @@ test("addExtensions appends new names once and survives a restart", async () => 
 	}
 });
 
+test("removeExtensions ignores absent names, keeps order, and survives a restart", async () => {
+	const source = () => ({ modules, failures: [] });
+	const s = await start({ source });
+	try {
+		await s.call("bind", {
+			project: "p",
+			workdir: "/p",
+			extensions: ["flow", "notes", "search", "gone", "notes", "still-missing"],
+		});
+		const body = { project: "p", extensions: ["notes", "absent", "gone"] };
+		const project = {
+			project: "p",
+			workdir: "/p",
+			extensions: ["flow", "search", "still-missing"],
+			missing: ["still-missing"],
+		};
+		for (let i = 0; i < 2; i++) {
+			const reply = await s.call("removeExtensions", body);
+			assert.equal(reply.status, 200);
+			assert.deepEqual(reply.body, { result: { project } });
+		}
+		const unknown = await s.call("removeExtensions", {
+			...body,
+			project: "nope",
+		});
+		assert.equal(unknown.status, 404);
+		assert.equal(unknown.body.refused?.code, "unknown_project");
+
+		await s.close();
+		const again = await s.restart({ source });
+		try {
+			assert.deepEqual((await again.call("projects", {})).body.result.items, [
+				project,
+			]);
+		} finally {
+			await again.close();
+		}
+	} finally {
+		await s.close().catch(() => {});
+	}
+});
+
 test("a module map key that differs from its extension name is reported and left out", async (t) => {
 	const stderr: string[] = [];
 	t.mock.method(process.stderr, "write", (chunk: string) => {

@@ -59,7 +59,7 @@ export type WorkState = {
 	retry?: ConversationId | "prepare";
 	/** The answer whose annotations the next publish must reply to. */
 	owes?: DecisionId;
-	accepted?: { design: EntryId; decision: DecisionId };
+	accepted?: { design: EntryId; decision: DecisionId; imageRecipient?: string };
 	plan?: Plan;
 	implementer?: ConversationId;
 	reviewer?: ConversationId;

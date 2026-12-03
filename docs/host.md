@@ -19,6 +19,8 @@ A `nix build` also provides `result/bin/tau`, which can replace `nix run .#tau -
 
 Provider login uses pi's `/login` on the server machine as the server's OS user, or a provider API key variable in the server's environment. Tau reads `${PI_CODING_AGENT_DIR:-~/.pi/agent}/auth.json`, creates it if absent, and writes refreshed credentials there. Client calls cannot set a login.
 
+To check for new models, send `POST /v1/models` with `{"refresh":true}` from a paired client. Tau checks the `pi.dev` catalog for configured providers and saves updates in `~/.tau/models.json`. Tau does not read Pi's model files or require the Pi CLI. OpenRouter personalizes its list for the configured credential. Radius uses its own discovery endpoint. An ordinary `models` call uses the bundled catalog and the last saved update, even after an offline restart. New models that require an unsupported provider or API still need a Tau update.
+
 ### Allow clients through a proxy
 
 To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as the server's OS user:
@@ -27,13 +29,27 @@ To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as t
 {"allowedHosts": ["tau.example.com"]}
 ```
 
-Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. If it exists but cannot be read or does not contain an `allowedHosts` array of strings, Tau refuses to start.
+Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings. Tau refuses to start if it cannot read the file or the config is invalid.
+
+### Hide models from the list
+
+To hide all Anthropic API models from the `models` list, add `excludeModels` to `~/.tau/config.json`:
+
+```json
+{"excludeModels": ["anthropic/*"]}
+```
+
+Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. You can still select hidden models with `create` and `setModel`. Restart Tau to apply changes.
+
+### Launch the server from code
+
+`startServer` from `tau/server` takes a `MutableModels` registry in `ServerOptions.models`. The host uses one mutable registry to install extension providers. `ServerOptions.models` no longer accepts a function that returns `Models`.
 
 ## Data and backup
 
 An ordinary file-copy backup requires Tau to be stopped. SQLite uses WAL, so a copy of only the live database file is unsafe. A backup needs `~/.tau/projects/`, `~/.tau/devices.json`, `~/.tau/config.json` if present, extension code and dependencies or recoverable snapshot targets, provider credentials, and working repositories and worktrees. Extension links alone do not preserve their targets. Stores, telemetry, and credentials can contain sensitive data, so protect the backup.
 
-While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` without losing work.
+While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` without losing work. Keep each project's `attachments/` directory with its store.
 
 ## Restart
 
@@ -43,12 +59,12 @@ All projects run in one server process, so an interruption affects them together
 
 A project has a name, an absolute working directory on the server, and an ordered list of extension names. The name matches `^[a-z0-9][a-z0-9-]{0,62}$`. Each project has its own store, harness, and registry. Its SQLite store is `~/.tau/projects/<project>/store.sqlite`, with a lock beside it.
 
-`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions.
+`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
 
-The server starts in this order:
+The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
 1. It loads extensions and prepares the Tau home.
-2. It loads devices and scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
+2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
 3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
 4. It finds the event log, installs the built-in `coding-tools` and `codemode` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
 5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
@@ -60,10 +76,13 @@ A repeated `bind` can finish opening a store that has no project record. A proje
 An extension can give the host this contract, from `core/src/host/index.ts`.
 
 ```ts
+export type ModelCatalog = Pick<Models, "getModels">;
+
 export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
 	readonly entry?: AgentChange | ((tx: Tx) => Promise<AgentChange>);
+	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
 		get(tx: Tx): Promise<JsonObject>;
@@ -74,7 +93,13 @@ export type ExtensionModule = {
 
 `options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults and ignores required-field errors for a patch. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
 
-The `model` format checks `provider/modelId` against the server's models. For secret storage and masking, see [extension options](extensions.md#imports-and-helpers).
+The `model` format accepts `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level. The host removes a recognized level after the last colon and checks the remaining model against the server's models. An unrecognized suffix stays part of the model ID. For secret storage and masking, see [extension options](extensions.md#imports-and-helpers).
+
+The host calls the `providers` function when it loads the extension. `catalog.getModels` reads the current chat catalog on each call. The host reports a non-function export, a thrown error, or an invalid result at the `providers` stage.
+
+The returned providers register models server-wide, regardless of a conversation's extension selection. Provider IDs must be non-empty, contain no `/`, and be unique across all exports. Extensions cannot replace providers registered by the launcher. An applied reload installs the new extension providers and removes those no longer exported. A refused reload leaves the registry unchanged. When the server closes, it removes only the provider objects it installed.
+
+The loader validates and installs only the fields in the [extension chat provider contract](extensions.md#add-a-model-provider). Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
 
 ## Calls
 
@@ -83,17 +108,20 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | Call | Body | Result | Additional refusals |
 | --- | --- | --- | --- |
 | `extensions` | `{}` | `items: { name, workflow, schema? }[]` | none |
-| `models` | `{}` | `items: { model, name }[]` | none |
+| `models` | `{ refresh?: boolean }` | `items: { model, name, imageInput?: true }[]` | `model_refresh_failed` |
 | `projects` | `{}` | `items: ProjectView[]` | none |
 | `bind` | `project, workdir, extensions` | `project, repeated` | `conflict`, `busy` |
 | `addExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
+| `removeExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
 | `options` | `project` | `items: { extension, schema, value, errors }[]` | `unknown_project`, `busy` |
 | `setOptions` | `project, extension, patch` | `value` | `unknown_project`, `extension_not_loaded`, `bad_options`, `busy` |
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
 | `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state }` | `unknown_project`, `bad_cursor` |
 | `open` | `project, conversation, after?` | stream | `unknown_project`, `unknown_conversation` |
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
-| `input` | `project, conversation, text, requestId, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `idle` |
+| `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
+| `getAttachment` | `project, id` | `mimeType, data` | `unknown_project` |
+| `input` | `project, conversation, text, requestId, attachments?, image?, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `image_unsupported`, `idle` |
 | `continue` | `project, conversation, requestId` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `busy` |
 | `stop` | `project, conversation` | `{}` | `unknown_project`, `unknown_conversation`, `event_log` |
 | `setModel` | `project, conversation, model, thinkingLevel?` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `unknown_model` |
@@ -107,9 +135,15 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `trace` | `project, traceId` | `trace: StoredTrace` | `unknown_project`, `telemetry_unavailable`, `unknown_trace` |
 | `telemetry` | `{}` | `items: { source: string, schema: TelemetrySchemaDefinition }[]` | none |
 
-`ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`.
+`ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`. A decision that advertises `annotationImages: true` also accepts PNG [attachment references](protocol.md#project-attachments) in a note's `attachments` array.
 
-The `extensions` field is an array of strings, `patch` is a JSON object, and `basis` is a positive entry ID. Telemetry filters are described below. Other body fields are strings. `workflow` and `model` are mutually exclusive. The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
+The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. The [protocol reference](protocol.md#png-input) defines the `image` object. The [project attachments reference](protocol.md#project-attachments) defines ordered file references and upload types. `workflow` and `model` are mutually exclusive. The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
+
+### Model list
+
+`models` omits [excluded models](#hide-models-from-the-list). With `{}` or `{ "refresh": false }`, it lists locally known available chat models. An entry has `imageInput: true` only when the server supports PNG input and the model accepts image input. The field is absent otherwise. The list call itself does not request a refresh. With `{ "refresh": true }`, Tau requests fresh catalogs from configured providers that support refresh and waits before listing models. New entries can then be used with `create` or `setModel`.
+
+If a provider refresh fails, that provider keeps its last known catalog. The refresh call returns `model_refresh_failed` rather than a partial success. You can retry the refresh or make a plain list call.
 
 ## Conversations
 
@@ -117,7 +151,13 @@ The `extensions` field is an array of strings, `patch` is a JSON object, and `ba
 
 A conversation can use the [default or an explicit extension selection](extensions.md#agent-selection).
 
-`conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
+`conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
+
+For a new image submission, Tau checks the conversation's configured model against the current registry at admission. This check does not pin the model for later requests. Repeating an accepted image submission with the same body returns the first submission even if the model has changed.
+
+`putAttachment` stores immutable files in `~/.tau/projects/<project>/attachments/` under their content IDs. For an inline PNG, Tau writes `<sha256>.png` there before committing the submission. Equal PNG bytes in a project share one file. Tau never writes the attachment into the working directory. The store also keeps the original base64 as model content so `open` and `history` can replay it without a file request.
+
+A file write failure prevents the submission from committing. An interruption or store failure after file publication can leave an unreferenced file. Stopping a queued image input before it reaches history can also leave its file. Tau does not collect these files. A process crash during the file write can leave a hidden temporary file.
 
 `stop` withdraws queued inputs and aborts ordinary work. Open decisions and background tasks remain. A repeated stop can abort a newer run. `setModel` changes the model and optional `thinkingLevel`, one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. The change affects the next model request, including one in a running conversation.
 
@@ -156,6 +196,6 @@ Recording does not wait for SQLite. If the telemetry database fails to open, Tau
 
 ## Structural calls and reload
 
-`bind`, `addExtensions`, `options`, `setOptions`, `create`, and reload share a queue. They run one at a time. When the server is stopping, queued or new structural calls return `busy`.
+`bind`, `addExtensions`, `removeExtensions`, `options`, `setOptions`, `create`, and reload share a queue. They run one at a time. When the server is stopping, queued or new structural calls return `busy`.
 
 See [extension loading and reload](extensions.md#load-and-reload) for validation and publication failures.

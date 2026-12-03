@@ -80,7 +80,7 @@ export const KEEL_TELEMETRY_SCHEMA = defineTelemetrySchema({
 				model: {
 					type: "string",
 					required: true,
-					description: "Pinned provider/modelId.",
+					description: "Pinned model choice in provider/modelId[:level] form.",
 				},
 				outcome: dimension("Seat result.", "ok", "error"),
 			},

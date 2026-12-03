@@ -67,6 +67,7 @@ test("an open decision reaches the inbox, and answer maps every row of the store
 		assert.equal(shown.body.result.text, TEXT);
 		assert.equal(shown.body.result.decision.status, "open");
 		assert.equal(shown.body.result.then, undefined);
+		assert.equal(shown.body.result.decision.annotationImages, undefined);
 		const basis: number = shown.body.result.decision.basis;
 		const unknown = await s.call("decision", {
 			project: "p",
@@ -78,6 +79,20 @@ test("an open decision reaches the inbox, and answer maps every row of the store
 		for (const [fields, code] of [
 			[{ basis: basis + 1 }, "stale_basis"],
 			[{ basis, choice: "maybe" }, "unknown_choice"],
+			[
+				{
+					basis,
+					annotations: [
+						{
+							text: "look",
+							attachments: [
+								{ id: `${"0".repeat(64)}.png`, name: "capture.png" },
+							],
+						},
+					],
+				},
+				"bad_annotation",
+			],
 			[
 				{ basis, annotations: [{ text: "x", range: { start: 0, end: 999 } }] },
 				"bad_annotation",

@@ -21,10 +21,12 @@ export const statusOf = {
 	options_invalid: 409,
 	not_a_workflow: 409,
 	unknown_model: 409,
+	image_unsupported: 409,
 	busy: 409,
 	idle: 409,
 	event_log: 409,
 	telemetry_unavailable: 409,
+	model_refresh_failed: 503,
 } as const;
 
 export type Code = keyof typeof statusOf;

@@ -8,7 +8,9 @@ Write the tests before the helpers.
 | Defaults are stored, explicit keys are merged rather than replaced, or returned values mutate storage. | options.test.ts |
 | Missing, invalid, unknown, or newly required options pass read. | options.test.ts |
 | A failed caller commit leaves options behind. | options.test.ts |
-| A model ID loses a slash after the first one. | model-ref.test.ts |
+| A recognized suffix loses its level, or a plain model choice sets a level instead of clearing it. | model-choice.test.ts |
+| A colon in an Ollama or Bedrock model ID is mistaken for a level. | model-choice.test.ts |
+| A model ID loses a slash after the first one when a level is present. | model-choice.test.ts |
 | A role loses settings, ownership, inherited fields, or atomicity. | role.test.ts |
 | A role submits input itself or allows input in the creating commit. | role.test.ts |
 | Open roles lose project defaults or closed roles gain later extensions. | role.test.ts |

@@ -9,7 +9,9 @@ The store defines these types in `core/src/store/types.ts`:
 ```ts
 export type DecisionId = `${string}#${number}`;
 export type DeviceId = string;
+export type AttachmentRef = { id: string; name: string };
 export type Annotation = {
+	attachments?: AttachmentRef[];
 	text: string;
 	range?: { start: number; end: number };
 };
@@ -18,6 +20,7 @@ export type Decision<C extends string = string> = {
 	subject: string;
 	title: string;
 	basis: EntryId;
+	annotationImages?: true;
 	choices: readonly [C, ...C[]];
 	conversation: ConversationId;
 	then: { task: string };
@@ -61,6 +64,7 @@ export type RequestDraft<
 	subject: string;
 	title: string;
 	basis: TypedEntry<{ text: string }>;
+	annotationImages?: true;
 	choices: readonly [C, ...C[]];
 	conversation: Decision["conversation"];
 	then: Task<DecisionInput<NoInfer<C>>, S, R, H>;
@@ -97,10 +101,11 @@ The store checks the rows in this order:
 | Open | Basis differs | Refuses with `stale_basis`. |
 | Open | Choice is not offered | Refuses with `unknown_choice`. |
 | Open | An annotation range does not fit the basis text | Refuses with `bad_annotation`. |
+| Open | An image references a missing or non-PNG snapshot, the decision has not opted in, or the answer exceeds 128 images or 16 MiB total | Refuses with `bad_annotation`. |
 | Open | The task is unavailable | Refuses with `extension_not_loaded`. The decision stays open. |
 | Open | All checks pass | Records the answer, creates the task, clears the open slot, and returns `repeated: false`. |
 
-A resend matches only if its annotations have the same text and ranges in the same order. The stored answer keeps the original device and time. A replacement is created only for a `faulted` continuation and starts the task again with the same input.
+A resend matches only if its annotations have the same text, ranges and ordered attachment references (both ID and display name) in the same order. The stored answer keeps the original device and time. A replacement is created only for a `faulted` continuation and starts the task again with the same input.
 
 The store commits the answer and its continuation task together. It stores the task name in the decision and looks up the installed task when the answer arrives. The task belongs to the decision's conversation and runs in the background, so stopping that conversation's agent does not abort it. The task input is `{ decision, choice }`. The `request` type checks the task against the decision's choice type.
 

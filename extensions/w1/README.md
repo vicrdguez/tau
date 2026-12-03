@@ -4,12 +4,14 @@ W1 is a sample workflow for testing Tau's core, not a product. It uses designer,
 
 | Option | Meaning |
 | --- | --- |
-| `designer` | Designer model |
-| `implementer` | Implementer model |
-| `reviewer` | Reviewer model |
+| `designer` | Designer model choice |
+| `implementer` | Implementer model choice |
+| `reviewer` | Reviewer model choice |
 | `base` | Git base branch, default `main` |
 
-Models use `provider/modelId` form. The designer is an open role that follows the project default with a tool filter. The implementer and reviewer are closed roles with exact extension and tool lists.
+Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level.
+
+The designer is an open role that follows the project default with a tool filter. The implementer and reviewer are closed roles with exact extension and tool lists.
 
 | Kind | Name | Purpose |
 | --- | --- | --- |
@@ -28,4 +30,10 @@ Models use `provider/modelId` form. The designer is an open role that follows th
 3. The implementer publishes a build. A reviewer inspects it and can send it back for fixes.
 4. A passing review leads to a human merge decision. W1 hands over the work rather than merging it.
 
-To try it, install `w1` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project bound to a Git repository. Set the three models through a client, create a W1 conversation, and give the designer work. See [Host](../../docs/host.md) for project calls.
+### Design figures and review screenshots
+
+Call `publish_design` with `{text: "Before\n\n{{figure:1}}\n\nAfter", figures: [{path: "docs/flow.png", alt: "Flow"}]}` to place a figure between passages. Figure numbers start at 1. Figures without a placeholder follow the text in array order. Every figure must be a static PNG under the designer's working directory. Missing files, symlinks, invalid images and unresolved placeholders refuse publication without opening a decision. Each revision stores immutable image references; it never rereads a figure to display an old design.
+
+The design decision accepts a screenshot on any passage or whole-document note. **Revise** sends notes and their actual PNGs to the designer. **Approve** sends them to the implementer. W1 checks that the selected recipient accepts image input. If not, the answer is saved but its continuation faults without starting a turn. Change the role's model and resend the same answer. **Abort** records the notes as not pursued and sends no screenshot to a model. Merge and stuck decisions do not accept screenshots.
+
+To try it, install `w1` with the [installer](../../docs/extensions.md#install-an-extension), start a local server, and add it to a project bound to a Git repository. Set the three model choices through a client, create a W1 conversation, and give the designer work. See [Host](../../docs/host.md) for project calls.

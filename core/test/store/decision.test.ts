@@ -110,6 +110,10 @@ test("a draft that differs from the open decision in one field supersedes it and
 			[Partial<Awaited<ReturnType<typeof s.draft>>>, Partial<Decision>]
 		>
 	> = {
+		annotationImages: async () => [
+			{ annotationImages: true },
+			{ annotationImages: true },
+		],
 		title: async () => [
 			{ title: "Review the second design" },
 			{ title: "Review the second design" },

@@ -4,7 +4,7 @@ Tau exposes its [host calls](host.md) over HTTP. A client sends JSON calls and r
 
 ## HTTP calls
 
-By default, the server listens on `127.0.0.1` at port `6283`. A call uses `POST /v1/<call>` with a JSON object of at most 1 MiB and `Content-Type: application/json`. Calls authenticate with `Authorization: Bearer <token>` using a device token. Pairing is the exception and needs no token.
+By default, the server listens on `127.0.0.1` at port `6283`. A call uses `POST /v1/<call>` with a JSON object and `Content-Type: application/json`. The request body limit is 1 MiB except for `putAttachment`, which accepts up to 24 MiB after authentication. Calls authenticate with `Authorization: Bearer <token>` using a device token. Pairing is the exception and needs no token.
 
 The server accepts loopback Host names and configured additional Host names. If an `Origin` header is present, its hostname must also be allowed. The server sends no CORS headers. A device on another machine needs an encrypted proxy or tunnel to the loopback listener. The proxy's Host name must be allowed when needed. See [server options](host.md#run-the-server).
 
@@ -13,7 +13,7 @@ JSON replies have `Content-Type: application/json`, `Cache-Control: no-store`, a
 | Body | HTTP status | Meaning |
 | --- | --- | --- |
 | `{ "result": ... }` | 200 | The call returned a result. |
-| `{ "refused": { "code": ..., "message": ..., ... } }` | 400, 401, 404, 409, or 413 | The call was refused. Other fields can give details. |
+| `{ "refused": { "code": ..., "message": ..., ... } }` | 400, 401, 404, 409, 413, or 503 | The call was refused. Other fields can give details. |
 | `{ "unknown": { "code": "storage_failed", "message": ... } }` | 500 | The outcome is unknown. |
 
 The body determines the outcome. A missing, unreadable, or unrecognized body leaves the outcome unknown regardless of HTTP status. The `code` field identifies a refusal, while `message` is for a person. A retry needs care because `create` can create a second conversation and `stop` can stop a newer run.
@@ -40,11 +40,13 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `options_invalid` | 409 | Workflow options are incomplete or invalid. `errors` gives validation details. |
 | `not_a_workflow` | 409 | The project has no extension by that name, or the extension is not a workflow. |
 | `unknown_model` | 409 | The server has no such model. |
+| `image_unsupported` | 409 | The conversation's current model does not accept image input or is not in the server's catalog. |
 | `busy` | 409 | The conversation is busy or the server is stopping. |
 | `idle` | 409 | Input requiring a running conversation found none. |
 | `event_log` | 409 | A call tried to run work in the event log. |
 | `telemetry_unavailable` | 409 | The project opened without telemetry. |
-| `too_large` | 413 | The request body exceeds 1 MiB. |
+| `too_large` | 413 | The request body or the decoded attachment bytes exceed the call's limit. |
+| `model_refresh_failed` | 503 | `models` with `refresh: true` could not complete. Clients can retry. The refusal omits provider error details. |
 
 ## Transcript
 
@@ -74,6 +76,40 @@ Repeating that request returns the same project with `repeated` set to `true`. A
 `input` and `continue` require a nonempty `requestId`. The host prefixes it with `client:<device>:` before submission. A resend in the same conversation from the same device with the same ID returns the first submission. A retry uses the same body. Each device has its own ID namespace.
 
 A page's `next` is an opaque cursor. The client supplies it as `cursor` to the same call and project. A history cursor also carries its conversation and query bounds. A traces cursor carries its filters. Any supplied filters or bounds must match the saved ones. A cursor records its position rather than naming server memory, so it remains usable after a restart. History defaults to descending order. `minEntryId` and `maxEntryId` are inclusive.
+
+## Project attachments
+
+A client discovers `putAttachment` and `getAttachment` in `refused.calls` on an authenticated `unknown_call` response. An upload sends `{project,mimeType,data}`. The host checks the canonical standard base64 and returns `{id}`. Each decoded file can contain at most 16 MiB. Repeating the upload in the same project returns the same ID.
+
+An ID is the lowercase SHA-256 digest of the original bytes followed by one of these suffixes:
+
+| Suffix | Media type | Content |
+| --- | --- | --- |
+| `.png` | `image/png` | A static PNG of at most 16,777,216 pixels. |
+| `.txt` | `text/plain` | UTF-8 without NUL bytes. |
+| `.bin` | `application/octet-stream` | Other bytes. |
+
+A file with the PNG signature must decode as a static PNG. Its client cannot relabel it as binary. `getAttachment {project,id}` returns `{mimeType,data}` from that project only. A malformed ID or a missing file returns `bad_request`.
+
+An `input` can include an ordered `attachments: [{id,name}, ...]` array. The display name may include folder components separated by slashes. Absolute paths, drive prefixes, empty components, `.`, `..`, backslashes, and control characters are invalid. Tau never opens a path supplied as a display name. A submission accepts at most 128 files and 16 MiB of decoded bytes in total, including any inline image. Repeated references count each time. A missing reference or an unsupported image prevents the entire submission.
+
+Tau sends the prompt first, followed by the inline image if present, then the named attachments in order. The model receives original PNG bytes in image blocks, UTF-8 text in text blocks, and the immutable host file location for binary attachments. Each attachment includes its display name. An input retry uses the original conversation, request ID, and references.
+
+A decision with `annotationImages: true` accepts PNG references in each note's `annotations[].attachments`. The ordered `{id,name}` references stay with that note. The 128-file and 16 MiB limits apply across all notes in one answer. A document uses `![alt](attachment:<id>)` for captured images. Clients resolve only the `attachment:` scheme against the current project. Other Markdown destinations do not trigger file or network reads.
+
+## PNG input
+
+A client can include one optional `image` object on an `input` call. The object has exactly two fields:
+
+```ts
+type InputImage = { mimeType: "image/png"; data: string };
+```
+
+Send the original PNG bytes as standard base64 with padding where required. Do not send a data URL or a path. Tau accepts static PNGs up to 16,777,216 pixels. The entire JSON body, including text and base64, must still fit the 1 MiB request limit. An invalid image returns `bad_request`.
+
+The `models` reply omits `imageInput` if the model or server does not support image input. Use `imageInput: true` to discover support. Tau checks the conversation's current model again at admission and refuses unsupported image input rather than submitting the text alone. The existing `text`, `requestId`, `whenBusy`, and `whenIdle` fields keep their meanings.
+
+Once placed, the `pi.user` entry's `model` array contains a user message with a text block followed by an image block. The image block has `type: "image"`, `mimeType: "image/png"`, and the original base64 `data`. Both `open` and `history` return that entry to paired devices. A text-only input still has string content.
 
 ## Streams
 

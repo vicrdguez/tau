@@ -2,9 +2,10 @@ import {
 	type DecisionInput,
 	decision,
 	emit,
-	modelRef,
+	modelChoice,
 	request,
 	role,
+	withAnnotationImages,
 	withdraw,
 } from "tau";
 import type { Context } from "tau/chord";
@@ -174,15 +175,34 @@ export const designAnswer = single<
 		if (design === undefined)
 			throw new Error(`No design entry ${answered.basis}`);
 		const o = await W1Options.read(tx);
+		const hasImages = answered.annotations.some(
+			(note) => note.attachments?.length,
+		);
+		if (hasImages) {
+			const role = task.input.choice === "revise" ? "designer" : "implementer";
+			const { model } = modelChoice(o[role]);
+			if (
+				!runtime.models
+					.getModel(model.provider, model.modelId)
+					?.input.includes("image")
+			)
+				throw new Error(
+					`The ${role} model ${o[role]} does not accept image feedback. Set an image-capable ${role} model and resend the same answer. No images were sent.`,
+				);
+		}
 		if (task.input.choice === "revise") {
-			await configure(tx, k, { model: modelRef(o.designer) });
+			await configure(tx, k, modelChoice(o.designer));
 			await designer?.submit(tx, {
 				type: "input",
-				content: reviseInput({
-					decision: id,
-					design: design.data.text,
-					annotations: listed(answered.annotations, design.data.text),
-				}),
+				content: await withAnnotationImages(
+					tx,
+					reviseInput({
+						decision: id,
+						design: design.data.text,
+						annotations: listed(answered.annotations, design.data.text),
+					}),
+					answered.annotations,
+				),
 				requestId: id,
 			});
 			work.stage = "designing";
@@ -206,7 +226,11 @@ export const designAnswer = single<
 			base: o.base,
 			baseSha: await commitOf(repo, o.base),
 		};
-		work.accepted = { design: design.id, decision: id };
+		work.accepted = {
+			design: design.id,
+			decision: id,
+			...(hasImages && { imageRecipient: o.implementer }),
+		};
 		work.owes = id;
 		work.stage = "preparing";
 		settle(work, "design", id);
@@ -260,7 +284,10 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 				const o = await W1Options.read(tx);
 				const id = await role(
 					tx,
-					implementer(modelRef(o.implementer), plan.path),
+					implementer(
+						modelChoice(work.accepted?.imageRecipient ?? o.implementer),
+						plan.path,
+					),
 					{ kind: "ownerless" },
 				);
 				(await tx.doc(Owner, id)).work = k;
@@ -283,18 +310,20 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 				const design = await tx.entry(Design, accepted.design);
 				if (design === undefined)
 					throw new Error(`No design entry ${accepted.design}`);
+				const notes = await annotationsOf(tx, accepted.decision);
 				await handle?.submit(tx, {
 					type: "input",
-					content: buildInput({
-						decision: accepted.decision,
-						path: plan.path,
-						branch: plan.branch,
-						design: design.data.text,
-						annotations: listed(
-							await annotationsOf(tx, accepted.decision),
-							design.data.text,
-						),
-					}),
+					content: await withAnnotationImages(
+						tx,
+						buildInput({
+							decision: accepted.decision,
+							path: plan.path,
+							branch: plan.branch,
+							design: design.data.text,
+							annotations: listed(notes, design.data.text),
+						}),
+						notes,
+					),
 					requestId: accepted.decision,
 				});
 				work.stage = "building";
@@ -334,7 +363,7 @@ export const reviewStart = single<{ build: EntryId; reviewer: ConversationId }>(
 			if (build === undefined || design === undefined)
 				throw new Error("The build or its design entry is missing.");
 			const o = await W1Options.read(tx);
-			await configure(tx, R, { model: modelRef(o.reviewer) });
+			await configure(tx, R, modelChoice(o.reviewer));
 			await handle?.submit(tx, {
 				type: "input",
 				content: reviewInput({
@@ -378,7 +407,7 @@ export const fixStart = single<{
 		if (review === undefined)
 			throw new Error(`No review entry ${task.input.review}`);
 		const o = await W1Options.read(tx);
-		await configure(tx, I, { model: modelRef(o.implementer) });
+		await configure(tx, I, modelChoice(o.implementer));
 		await handle?.submit(tx, {
 			type: "input",
 			content: fixInput({
@@ -496,7 +525,7 @@ export const retry = single<DecisionInput<"retry" | "abort">>(
 					: target === work.implementer
 						? o.implementer
 						: o.reviewer;
-			await configure(tx, target, { model: modelRef(model) });
+			await configure(tx, target, modelChoice(model));
 			const notes = (await annotationsOf(tx, id))
 				.map((a) => `- ${a.text}`)
 				.join("\n");

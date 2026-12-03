@@ -153,7 +153,11 @@ test("role settings retain lane defaults, independent overrides and tool authori
 	const worker = {
 		role: "worker",
 		cwd: null,
-		options: chosen,
+		options: {
+			...chosen,
+			build: "building/build:low",
+			build_explorer: "custom/build_explorer:high",
+		},
 		view: () => null,
 		priorWorks: [],
 	} as const;
@@ -161,6 +165,7 @@ test("role settings retain lane defaults, independent overrides and tool authori
 		seat: "build_explorer",
 		question: "Check the inputs",
 	});
+	assert.equal(seat?.thinkingLevel, "high");
 	assert.deepEqual(seat?.model, {
 		provider: "custom",
 		modelId: "build_explorer",

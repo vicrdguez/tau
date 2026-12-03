@@ -1,3 +1,4 @@
+import type { MutableModels, Provider } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { Extension } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -11,23 +12,21 @@ export const Codemode = createCodemodeExtension({
 
 export const builtInExtensions: readonly Extension[] = [CodingTools, Codemode];
 
-type Loaded = {
+export type Loaded = {
 	readonly module: ExtensionModule;
 	readonly options: Options | undefined;
+	readonly providers: readonly Provider[];
 };
 
 export class Catalogue {
 	readonly #entries: Readonly<Record<string, Loaded>>;
 
-	constructor(
-		modules: Readonly<Record<string, ExtensionModule>>,
-		options: ReadonlyMap<string, Options>,
-	) {
+	constructor(entries: Readonly<Record<string, Loaded>>) {
 		this.#entries = Object.freeze(
 			Object.fromEntries(
-				Object.entries(modules).map(([name, module]) => [
+				Object.entries(entries).map(([name, loaded]) => [
 					name,
-					Object.freeze({ module, options: options.get(name) }),
+					Object.freeze(loaded),
 				]),
 			),
 		);
@@ -40,6 +39,10 @@ export class Catalogue {
 
 	entries(): readonly (readonly [string, Loaded])[] {
 		return Object.entries(this.#entries);
+	}
+
+	providers(): readonly Provider[] {
+		return this.entries().flatMap(([, { providers }]) => providers);
 	}
 
 	selected(names: readonly string[]): readonly Loaded[] {
@@ -56,5 +59,28 @@ export class Catalogue {
 				.filter(({ module }) => module.entry === undefined)
 				.map(({ module }) => module.extension),
 		];
+	}
+}
+
+export function reconcileProviders(
+	models: MutableModels,
+	previous: readonly Provider[],
+	next: readonly Provider[],
+): void {
+	const nextIds = new Set(next.map(({ id }) => id));
+	for (const provider of previous)
+		if (
+			!nextIds.has(provider.id) &&
+			models.getProvider(provider.id) === provider
+		)
+			models.deleteProvider(provider.id);
+	const owned = new Set(previous);
+	for (const provider of next) {
+		const registered = models.getProvider(provider.id);
+		if (
+			registered !== provider &&
+			(registered === undefined || owned.has(registered))
+		)
+			models.setProvider(provider);
 	}
 }

@@ -13,6 +13,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { arr, compile, obj, str } from "@earendil-works/pi-schema";
 import { openStore, type Store } from "../store/host.js";
 import { eventLog } from "../store/index.js";
+import { SnapshotLocation } from "../store/project-snapshots.js";
 import { builtInExtensions, type Catalogue } from "./catalogue.js";
 import type { ServerOptions } from "./index.js";
 import { acquireLock } from "./lock.js";
@@ -31,6 +32,7 @@ export type Project = {
 export type ProjectView = Project & { readonly missing: readonly string[] };
 export type OpenProject = {
 	readonly name: string;
+	readonly directory: string;
 	readonly store: Store;
 	readonly registry: Registry;
 	readonly log: ConversationId;
@@ -39,6 +41,7 @@ export type OpenProject = {
 };
 type Opened = {
 	readonly name: string;
+	readonly directory: string;
 	readonly store: Store;
 	readonly registry: Registry;
 	readonly telemetry: Telemetry | undefined;
@@ -210,6 +213,34 @@ export class Projects {
 		});
 	}
 
+	removeExtensions(
+		name: string,
+		names: readonly string[],
+		catalogue: Catalogue,
+	): Promise<ProjectView> {
+		return this.#serial(name, async () => {
+			const open = this.#open.get(name);
+			if (open === undefined) throw new Error(`${name} is not open`);
+			const previous = open.record.extensions;
+			const requested = new Set(names);
+			const extensions = previous.filter((n) => !requested.has(n));
+			if (extensions.length < previous.length) {
+				await open.store.harness.commit(async (tx) => {
+					(await tx.doc(ProjectDoc)).extensions = [...extensions];
+				}, context);
+				open.record = { ...open.record, extensions };
+				for (const n of previous) {
+					if (!requested.has(n) || builtInExtensions.some((e) => e.name === n))
+						continue;
+					const extension = open.registry.snapshot().extension(n);
+					if (extension !== undefined) open.registry.uninstall(extension);
+				}
+				open.selection.defaults = catalogue.defaults(open.record.extensions);
+			}
+			return this.view(open.record, catalogue);
+		});
+	}
+
 	/** Calls `join` for each project that a later `bind` opens, until the returned function is called. */
 	onBind(join: (project: OpenProject) => void): () => void {
 		this.#joined.add(join);
@@ -302,7 +333,7 @@ export class Projects {
 				},
 				context,
 			);
-			return { name, store, registry, selection, lock, telemetry };
+			return { name, directory, store, registry, selection, lock, telemetry };
 		} catch (error) {
 			await telemetry?.close();
 			lock.release();
@@ -311,10 +342,12 @@ export class Projects {
 	}
 
 	async #finish(opened: Opened, record: Project, catalogue: Catalogue) {
-		const log = await opened.store.harness.commit(
-			(tx) => eventLog(tx),
-			context,
-		);
+		const log = await opened.store.harness.commit(async (tx) => {
+			const location = await tx.doc(SnapshotLocation);
+			if (location.directory !== opened.directory)
+				location.directory = opened.directory;
+			return eventLog(tx);
+		}, context);
 		const open = { ...opened, log, record };
 		for (const extension of builtInExtensions)
 			opened.registry.install(extension);

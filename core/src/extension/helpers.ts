@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
 	type AgentChange,
 	type ConversationId,
@@ -11,6 +12,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { compile, type Schema } from "@earendil-works/pi-schema";
+import { parseModelChoice } from "../host/model-choice.js";
 
 export type RoleSettings = AgentChange & {
 	readonly model: ModelRef;
@@ -72,9 +74,13 @@ export function options<T extends JsonObject>(
 	};
 }
 
-export function modelRef(value: string): ModelRef {
-	const cut = value.indexOf("/");
-	return { provider: value.slice(0, cut), modelId: value.slice(cut + 1) };
+export function modelChoice(value: string): {
+	model: ModelRef;
+	thinkingLevel: ModelThinkingLevel | null;
+} {
+	const choice = parseModelChoice(value);
+	if (choice === undefined) throw new Error(`Invalid model choice: ${value}`);
+	return choice;
 }
 
 export function prose<const S extends readonly string[]>(

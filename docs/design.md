@@ -15,7 +15,7 @@ Each core layer has a distinct job. The table also shows which of the other name
 | `core/src/command` | Starts and administers the server. | Store and host. |
 | `core/src/extension` | Exports the extension author API, including functions, helpers, and pi types. See the [extension guide](extensions.md). | Store, host, and command. |
 
-Core code stays independent of extension packages. Extensions import the extension author API through `tau`, `tau/durable`, `tau/schema`, `tau/chord`, and `tau/telemetry`. Their tests may also import `tau/testing`. The workspace [import policy](../boundaries.json) and [boundary checker](../tools/check-boundaries.mjs) enforce these rules as part of `lint` and the build checks.
+Core code stays independent of extension packages. Extensions import the extension author API through `tau`, `tau/ai`, `tau/durable`, `tau/schema`, `tau/chord`, and `tau/telemetry`. Their tests may also import `tau/testing`. The workspace [import policy](../boundaries.json) and [boundary checker](../tools/check-boundaries.mjs) enforce these rules as part of `lint` and the build checks.
 
 Arrows show permitted imports between the core layers and the extension author API, not runtime calls.
 
@@ -41,6 +41,12 @@ The core stays small so that workflows can change independently. The bare agent 
 5. **Keep the feature small and workflow-independent.** Express it as a type and a few functions over a `Tx` or the host, with no scheduler, loop, background process, or storage engine. A specific role such as "the designer", a phase, and an artifact type are workflow concepts. A way to define roles is not. Apply the first four checks to the proposed shape.
 
 When pi-durable gains a feature that the core provides, remove the core's copy. Remove a core feature with fewer than two users, subject to the client and safety exceptions above.
+
+### Exception for installed chat providers
+
+A bare conversation must be able to select an installed Claude Code model on the stock server, without a custom launcher or project-specific tool. pi-durable's `Extension` registers tools and tasks, not model providers. Its harness receives models from the host. Only the host can register the provider before projects resume and validate a reload before changing the shared registry.
+
+Admit the [chat provider export](extensions.md#add-a-model-provider) for this requirement even with Claude Code as its only user. Model selection uses the existing client protocol. The extension owns authentication, inference, and model mapping. This exception does not cover other provider operations or change the rules for other additions.
 
 ## Admission of a helper
 
@@ -71,4 +77,4 @@ On restart, Tau has no old task definitions to compare with the installed code. 
 
 When selected extensions provide tools with the same name, the last selected definition wins without a warning. Use distinct names to avoid running the wrong tool. Annotations travel with an answer, while an unsent review stays on the device where it was written.
 
-A repeated request to create a conversation can create another conversation. Tau has no call to delete a conversation, unbind a project, or remove an extension from a project. See the [host reference](host.md) for client calls.
+A repeated request to create a conversation can create another conversation. Tau has no call to delete a conversation or unbind a project. See the [host reference](host.md) for client calls.

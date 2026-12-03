@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { AgentChange, Extension, JsonObject, Tx } from "tau/durable";
 import type { JsonSchema } from "tau/schema";
 import * as W1 from "../src/index.ts";
+import { answered, call, subjects, world } from "./setup.ts";
 
 type ExtensionModule = {
 	readonly extension: Extension;
@@ -47,4 +48,33 @@ test("tool names carry no prefix; every publish is replay-safe, sequential, and 
 		),
 	);
 	assert.equal(W1.extension.hooks?.length, 1);
+});
+
+// Failure cases: the designer loses the chosen level on revise or retains it
+// after the suffix is removed on a later revise.
+test("revising a design applies the current model choice, including turning thinking off", async (t) => {
+	const w = await world();
+	t.after(() => w.close());
+	await w.setOptions({
+		designer: "faux/faux-a",
+		implementer: "faux/faux-a",
+		reviewer: "faux/faux-b",
+	});
+	const designer = await w.create();
+	const design = subjects(designer).design;
+	w.script("designer", call("publish_design", { text: "First draft." }));
+	await w.submit(designer, "Add a --json flag.");
+	await w.settle();
+	for (const [pass, choice, level] of [
+		[1, "faux/faux-b:high", "high"],
+		[2, "faux/faux-b", "off"],
+	] as const) {
+		await w.setOptions({ designer: choice });
+		w.script("designer", call("publish_design", { text: `Revision ${pass}.` }));
+		answered(await w.reply(design(pass), "revise"));
+		await w.settle();
+		const agent = await w.agent(designer);
+		assert.equal(agent.thinkingLevel, level);
+		assert.deepEqual(agent.model, { provider: "faux", modelId: "faux-b" });
+	}
 });

@@ -9,7 +9,9 @@ import {
 	type TypedEntry,
 	type WatchHandle,
 } from "@earendil-works/pi-durable";
+import { InvalidSnapshot, MAX_SNAPSHOT_BYTES } from "../attachments.js";
 import type { Store } from "./host.js";
+import { readProjectSnapshot } from "./project-snapshots.js";
 import type {
 	Annotation,
 	AnsweredDecision,
@@ -39,6 +41,7 @@ export type RequestDraft<
 	conversation: Decision["conversation"];
 	then: Task<DecisionInput<NoInfer<C>>, S, R, H>;
 	requestedAt: number;
+	annotationImages?: true;
 };
 
 // The stored form of Decision. pi's JSON arrays are mutable, so the public readonly arrays are copied at this seam.
@@ -118,6 +121,7 @@ export async function request<
 		title: draft.title,
 		basis: draft.basis.id,
 		choices: copy(draft.choices),
+		...(draft.annotationImages && { annotationImages: true }),
 		conversation: draft.conversation,
 		then: { task: draft.then.definition.name },
 		requestedAt,
@@ -127,6 +131,7 @@ export async function request<
 		const { record } = current;
 		if (
 			record.title === draft.title &&
+			record.annotationImages === draft.annotationImages &&
 			record.basis === draft.basis.id &&
 			record.conversation === draft.conversation &&
 			record.then.task === draft.then.definition.name &&
@@ -279,6 +284,40 @@ export function answer(
 							message: message("has a range outside its basis text."),
 						});
 				}
+				const images = input.annotations.flatMap((a) => a.attachments ?? []);
+				if (images.length) {
+					if (!record.annotationImages || images.length > 128)
+						return refused({
+							code: "bad_annotation",
+							message: message("does not accept these annotation images."),
+						});
+					let bytes = 0;
+					for (const ref of images) {
+						if (!ref.id.endsWith(".png"))
+							return refused({
+								code: "bad_annotation",
+								message: message("only accepts PNG annotation images."),
+							});
+						try {
+							bytes += (await readProjectSnapshot(tx, ref.id)).bytes.length;
+						} catch (error) {
+							if (
+								!(error instanceof InvalidSnapshot) &&
+								(error as NodeJS.ErrnoException).code !== "ENOENT"
+							)
+								throw error;
+							return refused({
+								code: "bad_annotation",
+								message: message("references an unknown project image."),
+							});
+						}
+						if (bytes > MAX_SNAPSHOT_BYTES)
+							return refused({
+								code: "bad_annotation",
+								message: message("exceeds the annotation image byte limit."),
+							});
+					}
+				}
 				const continuation = await start(input.choice);
 				if (continuation === undefined) return notLoaded;
 				const answered: StoredAnswer = {
@@ -336,10 +375,14 @@ function same(a: readonly string[], b: readonly string[]) {
 	return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-function copyAnnotation({ text, range }: Annotation): Annotation {
-	return range
-		? { text, range: { start: range.start, end: range.end } }
-		: { text };
+function copyAnnotation({ text, range, attachments }: Annotation): Annotation {
+	return {
+		text,
+		...(range && { range: { ...range } }),
+		...(attachments && {
+			attachments: attachments.map(({ id, name }) => ({ id, name })),
+		}),
+	};
 }
 
 function sameAnnotations(a: readonly Annotation[], b: readonly Annotation[]) {
@@ -350,7 +393,14 @@ function sameAnnotations(a: readonly Annotation[], b: readonly Annotation[]) {
 			return (
 				annotation.text === other?.text &&
 				annotation.range?.start === other.range?.start &&
-				annotation.range?.end === other.range?.end
+				annotation.range?.end === other.range?.end &&
+				(annotation.attachments?.length ?? 0) ===
+					(other.attachments?.length ?? 0) &&
+				(annotation.attachments ?? []).every(
+					({ id, name }, i) =>
+						id === other.attachments?.[i]?.id &&
+						name === other.attachments[i]?.name,
+				)
 			);
 		})
 	);
@@ -383,6 +433,7 @@ function common(record: Stored): Common {
 		title: record.title,
 		basis: record.basis,
 		choices: copy(record.choices),
+		...(record.annotationImages && { annotationImages: true }),
 		conversation: record.conversation,
 		then: { task: record.then.task },
 		requestedAt: record.requestedAt,
