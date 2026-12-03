@@ -15,6 +15,7 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "tau/durable";
+import { describeRunFailure, submissionFailure } from "../dispatch/failure.ts";
 import {
 	type DispatchAdmission,
 	type DispatchJob,
@@ -177,8 +178,17 @@ export function makeTasks(hooks: Hooks) {
 		now: number,
 		reason: string,
 	) {
+		const fact =
+			event.kind === "agent_stalled"
+				? {
+						kind: event.kind,
+						agent: event.agent,
+						token: event.token,
+						cause: event.cause,
+					}
+				: event;
 		await emit(tx, refusedFact, {
-			text: `Could not route a follow-up to ${lane} fact ${JSON.stringify(event)}: ${reason}`,
+			text: `Could not route a follow-up to ${lane} fact ${JSON.stringify(fact)}: ${reason}`,
 			at: now,
 			...(work !== null && { conversation: work }),
 		});
@@ -474,6 +484,7 @@ export function makeTasks(hooks: Hooks) {
 				const submission = await handle.submit(draft(input, attempt), ctx);
 				// A failed run can leave follow-ups queued forever. Wait for the
 				// blocking generation, not merely for placement of the follow-up.
+				let observedBlocker: TaskId | undefined;
 				while ((await submission.status(ctx)).status === "queued") {
 					let blocker: TaskId | undefined;
 					let stranded = false;
@@ -482,7 +493,8 @@ export function makeTasks(hooks: Hooks) {
 						async (tx, apply) => {
 							if ((await tx.submission(submission.id))?.status !== "queued")
 								return;
-							blocker = (await tx.doc(LiveDoc, input.conversation)).run?.taskId;
+							const live = await tx.doc(LiveDoc, input.conversation);
+							blocker = live.run?.taskId;
 							if (blocker !== undefined) return;
 							stranded = true;
 							if (!(await openAgent(tx, input))) return completed;
@@ -493,6 +505,7 @@ export function makeTasks(hooks: Hooks) {
 									checkpoint: { phase: "watch", attempt: "continue" },
 								};
 							}
+							const failure = live.runFailure;
 							await apply(
 								tx,
 								input,
@@ -501,6 +514,10 @@ export function makeTasks(hooks: Hooks) {
 									agent: input.key,
 									token: input.token,
 									cause: "failed",
+									failure:
+										failure && failure.taskId === observedBlocker
+											? `The input stayed queued after its blocking run ended. ${describeRunFailure(failure)}`
+											: "The input stayed queued after the conversation became idle.",
 									lastWords: "",
 								},
 								runtime.now(),
@@ -510,7 +527,10 @@ export function makeTasks(hooks: Hooks) {
 						ctx,
 					);
 					if (stranded) return;
-					if (blocker !== undefined) await runtime.waitForTask(blocker, ctx);
+					if (blocker !== undefined) {
+						observedBlocker = blocker;
+						await runtime.waitForTask(blocker, ctx);
+					}
 				}
 				const settled = await submission.wait(ctx);
 				await commitFact(
@@ -551,6 +571,9 @@ export function makeTasks(hooks: Hooks) {
 								agent: input.key,
 								token: input.token,
 								...(refusal && { refusal }),
+								...(settled.status === "unanswered" && {
+									failure: await submissionFailure(tx, settled),
+								}),
 								cause:
 									settled.reason === "aborted"
 										? "stopped"

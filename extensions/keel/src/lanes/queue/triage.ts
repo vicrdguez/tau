@@ -1,3 +1,4 @@
+import { stallCause } from "../../holding.ts";
 import { agentKey, subject, token, type WorkId } from "../../kernel/ids.ts";
 import {
 	type Accepted,
@@ -516,7 +517,7 @@ export function onFact(
 			return {
 				state: {
 					...q,
-					stall: { cause: fact.cause, lastWords: fact.lastWords },
+					stall: { cause: stallCause(fact), lastWords: fact.lastWords },
 				},
 			};
 		return { state: q };

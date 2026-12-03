@@ -85,7 +85,11 @@ const evidence = prose(dir, "documents/arena-evidence.md", [
 	"candidates",
 	"judge",
 ]);
-const blocked = prose(dir, "documents/arena-blocked.md", ["error", "seats"]);
+const blocked = prose(dir, "documents/arena-blocked.md", [
+	"error",
+	"question",
+	"seats",
+]);
 
 const modelFor = (seat: Seat, options: StaticFacts["options"]) =>
 	options[seat] ?? options.design;
@@ -123,8 +127,8 @@ function familyError(
 		);
 	return problems.length
 		? [
-				"Keel treats the provider in `provider/modelId` as the model family.",
 				...problems,
+				"Keel treats the provider in `provider/modelId` as the model family.",
 			].join("\n\n")
 		: null;
 }
@@ -204,16 +208,31 @@ export function retryArena(
 }
 export function blockedAsk(arena: Arena, seq: number): Ask {
 	const run = arena.runs.at(-1);
+	const cause = arena.refusal ?? run!.outcome!.error!;
+	const stage = arena.refusal ? "setup" : run!.stage;
+	const firstLine = cause.trim().split(/\r?\n/, 1)[0]!;
+	const summary =
+		firstLine.length > 120 ? firstLine.slice(0, 119) + "…" : firstLine;
+	const failures = run?.outcome?.results.flatMap((row, i) =>
+		row.error === null
+			? []
+			: [
+					`**${row.seat}** (${run.jobs[i]!.model}, conversation ${row.conversation})\n\n${quote(row.error)}`,
+				],
+	);
 	return {
 		subject: subject(`arena/failure/${seq}`),
-		title: "Retry the arena or decline the work?",
+		title: `Arena ${stage} blocked · ${summary}`,
 		basis: blocked({
-			error: arena.refusal ?? run!.outcome!.error!,
+			error:
+				arena.refusal ??
+				(failures?.length ? failures.join("\n\n") : quote(cause)),
+			question: arena.frame.question,
 			seats: run
 				? failedJobs(run)
 						.map(({ seat }) => `\`${seat}\``)
 						.join(", ")
-				: "all configured seats",
+				: "the configured candidates",
 		}),
 		choices: ["retry", "decline"],
 	};

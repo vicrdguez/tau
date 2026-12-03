@@ -4,6 +4,7 @@ import {
 	holdingScope,
 	holdingSubject,
 	resumption,
+	stallEvidence,
 } from "../../holding.ts";
 import { effectKey, token } from "../../kernel/ids.ts";
 import {
@@ -405,7 +406,7 @@ function transition(prev: State, world: World) {
 						hold(
 							c.item,
 							e.cause,
-							`${e.agent}: ${e.cause}. ${e.lastWords}`,
+							`${e.agent}: ${stallEvidence(e)}`,
 							resumption.stalled({ agent: e.agent }).trim(),
 						);
 					}

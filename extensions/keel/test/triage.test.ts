@@ -1014,14 +1014,16 @@ for (const choice of ["resume", "cancel"])
 		const tok = a.expect!.token;
 		q.send({
 			kind: "agent_stalled",
-			cause: "stopped",
+			cause: "failed",
+			failure: "Check investigator credentials. (model_error)",
 			agent: a.key,
 			token: tok,
 			lastWords: "waiting for evidence",
 		});
 		assert.equal(q.agents().filter((a) => a.expect).length, 0);
-		assert.match(q.ask()[0]!.basis, /waiting for evidence/);
 		const basis = q.ask()[0]!.basis;
+		assert.match(basis, /Check investigator credentials\./);
+		assert.match(basis, /waiting for evidence/);
 		assert.deepEqual(q.ask()[0]!.choices, ["resume", "cancel"]);
 		assert.match(basis, /Cancel drops the finding/);
 		q.file({ text: "Independently check the decimal parser" });

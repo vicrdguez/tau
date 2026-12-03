@@ -334,16 +334,15 @@ for (const stop of ["coordinator", "worker", "verifier", "checkout"] as const) {
 					k.endsWith(`:${key}`),
 				)?.[1].open;
 				assert.ok(turn);
-				await x.fact(
-					{
-						kind: "agent_stalled",
-						agent: agentKey(key),
-						token: turn.token,
-						cause: "stopped",
-						lastWords: "Need owner direction.",
-					},
-					stop === "verifier" ? "verify" : "build",
-				);
+				const failure = {
+					kind: "agent_stalled",
+					agent: agentKey(key),
+					token: turn.token,
+					cause: "failed",
+					failure: "Model access revoked. (model_error)",
+					lastWords: "Need owner direction.",
+				} as const;
+				await x.fact(failure, stop === "verifier" ? "verify" : "build");
 			}
 			const { d, text } = await x.readAsk("finding/");
 			assert.deepEqual(d.choices, ["resume", "cancel"]);
@@ -355,7 +354,7 @@ for (const stop of ["coordinator", "worker", "verifier", "checkout"] as const) {
 				text,
 				stop === "checkout"
 					? /verify\/writer reports:\n[\s\S]*conflicting-checkout/
-					: /reports:\n.*stopped.*Need owner direction\./,
+					: /reports:\n.*failed.*Model access revoked\.[\s\S]*Need owner direction\./,
 			);
 			await x.answer("finding/", choice, "Inspect trailing lines.");
 			assert.deepEqual(await x.asks(), []);
@@ -511,11 +510,49 @@ test("A-n1: approval without notes releases an already-settled cause without a p
 	assert.deepEqual(await x.asks(), []);
 });
 
+test("a failed designer turn shows the final run's reason and error to the owner", async (t) => {
+	const { root } = await tempRepo(t);
+	const s = await openScriptedWorkflow(root, new MemoryStorage(), true);
+	t.after(s.close);
+	s.provider.setResponses([
+		fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "The first request failed.",
+		}),
+		fauxAssistantMessage(
+			[{ type: "thinking", thinking: "private reasoning" }],
+			{
+				stopReason: "error",
+				errorMessage: "Update the model credentials.",
+				responseId: "private metadata",
+			},
+		),
+	]);
+	const seeded = await s.send("design", {
+		kind: "queue_seed",
+		text: "Fix settled rounding",
+		route: "precedent",
+		reference: null,
+	});
+	assert.ok(!("reject" in seeded));
+	await s.settle();
+	const { d, text } = await s.openAsk((a) => a.lane === "design");
+	assert.deepEqual(d.choices, ["resume", "cancel"]);
+	assert.match(
+		text,
+		/design reports:\n.*Update the model credentials\. \(model_error\)/,
+	);
+	assert.doesNotMatch(text, /first request failed|private/);
+	assert.equal(s.provider.state.callCount, 2);
+});
+
 test("a coordinator stall after resume shows the refused plan's error, not a prior turn's error", async (t) => {
 	const { root } = await tempRepo(t);
 	const s = await openScriptedWorkflow(root, new MemoryStorage(), true);
 	t.after(s.close);
-	const noPlan = fauxAssistantMessage("I could not publish a plan.");
+	const noPlan = fauxAssistantMessage(
+		`I could not publish a plan. ${"Working notes. ".repeat(50)} Check the writer dependency.`,
+	);
 	s.provider.setResponses([
 		s.turn("designer", "ground", {
 			route: "follow",
@@ -547,7 +584,10 @@ test("a coordinator stall after resume shows the refused plan's error, not a pri
 	]);
 	await resume(first.d);
 	const stalled = await openHolding();
-	assert.match(stalled.text, /I could not publish a plan/);
+	assert.match(
+		stalled.text,
+		/I could not publish a plan[\s\S]*Check the writer dependency\./,
+	);
 	assert.match(stalled.text, /A dependency is missing from the plan\./);
 
 	s.provider.setResponses([noPlan, noPlan]);
