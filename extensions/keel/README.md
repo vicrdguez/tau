@@ -34,7 +34,7 @@ The judge sees seat labels, not model names, and lists each candidate's unasked 
 
 For an observable question, write the protocol before prototyping: one named node, a question, the decision rule, shared controls and variants along one axis. Keel asks each prototype to work in a separate temporary directory. These are working directories, not sandboxes. They remain for inspection. The designer compares the results against the rule and records inconclusive evidence when the results do not establish a winner.
 
-Dispatch lives in `src/dispatch/`. A tool or effect task owns its children and pins job order, child IDs and the batch deadline. Restart rejoins the original submissions. A settled answer is not requested again. After the deadline Keel preserves completed answers and treats unfinished seats as timed out. Time while the server is down counts. An in-flight provider request and interrupted tool side effects are not exactly-once. The limits depend on the provider and tools honouring Tau's abort signal. Keel stops a withdrawn dispatch stage and its children before reporting cancellation cleanup. A platform-faulted effect reports a failure to its lane. If the fault leaves no receipts, retry runs the whole stage again. A child that ignores abort can delay cancellation cleanup until restart. Children do not compact and may exhaust their context before the round limit.
+Dispatch lives in `src/dispatch/`. A tool or effect task owns its children and pins job order and child IDs. Keel sets no tool-round limit or elapsed-time deadline for dispatch. Restart rejoins the original submissions, even after a long outage. A settled answer is not requested again. An in-flight provider request and interrupted tool side effects are not exactly-once. Keel stops a withdrawn dispatch stage and its children before reporting cancellation cleanup. A platform-faulted effect reports a failure to its lane. If the fault leaves no receipts, retry runs the whole stage again. A child that ignores abort can delay cancellation cleanup until restart. Children do not compact and may exhaust their model's context window.
 
 ## Review a Mandate
 
@@ -131,9 +131,9 @@ To run a precedent-setting arena, configure distinct providers as described in [
 | `verify` | `verifier`, `diagnoser` |
 | `queue` | `investigator`, `queue_explorer`, `sweeper` |
 
-`base` defaults to `main`; `trunk` defaults to `trunk`. Use distinct short branch names outside Keel's namespace. `trunk` cannot be `main`. `max_workers` is a positive integer (default `3`); it bounds concurrent items in a build. `dispatch_rounds` limits tool rounds per child (default `64`), and `dispatch_minutes` sets the shared deadline per batch (default `20`). Both are positive integers. `dispatch_minutes` and `sweep_minutes` each have a maximum of 35,791 minutes.
+`base` defaults to `main`; `trunk` defaults to `trunk`. Use distinct short branch names outside Keel's namespace. `trunk` cannot be `main`. `max_workers` is a positive integer (default `3`); it bounds concurrent items in a build.
 
-`sweep_minutes` is optional; clear it to turn the sweep off. `sweeper` overrides the `queue` model choice independently of `investigator`.
+`sweep_minutes` sets the interval between sweeps from 1 to 35,791 minutes. Clear it to turn the sweep off. `sweeper` overrides the `queue` model choice independently of `investigator`.
 
 ## Project metrics
 

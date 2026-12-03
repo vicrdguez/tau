@@ -8,32 +8,38 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import { openNodeSqliteStorage } from "tau/durable";
-import { type FauxResponseStep, fauxAssistantMessage } from "tau/testing";
+import {
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxToolCall,
+} from "tau/testing";
 import type { DispatchResult } from "../src/dispatch/index.ts";
-import { probeStore, started } from "./fixtures/dispatch-probe.ts";
+import { probeJobs, probeStore, started } from "./fixtures/dispatch-probe.ts";
 import { dispatchPlanV1 } from "./state/dispatch.plan.ts";
 
 const child = fileURLToPath(
 	new URL("./fixtures/dispatch-probe.ts", import.meta.url),
 );
 const answers = ["first answer", "second answer"];
-for (const expired of [false, true])
-	test(expired
-		? "after a crash past the deadline, unstarted seats time out without a new model call"
-		: "dispatch: a killed toy tool joins its original children and reuses admitted submissions", {
+for (const format of ["current", "legacy"] as const)
+	test(format === "legacy"
+		? "restart ignores a v1 plan's deadline and clears the admitted child's stored round cap"
+		: "restart rejoins the current dispatcher's children after a two-hour clock jump", {
 		timeout: 20_000,
 	}, async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "keel-dispatch-probe-"));
 		t.after(() => rm(dir, { recursive: true, force: true }));
 		const file = join(dir, "store.sqlite");
 		await assert.rejects(
-			promisify(execFile)(process.execPath, [child, file], { timeout: 10_000 }),
+			promisify(execFile)(process.execPath, [child, file, format], {
+				timeout: 10_000,
+			}),
 			{ signal: "SIGKILL", stdout: "committed:submission\n" },
 		);
 		const storage = await openNodeSqliteStorage(file);
 		const { harness, provider } = await probeStore(
 			storage,
-			() => started + (expired ? 2 * 60 * 60_000 : 0),
+			() => started + 2 * 60 * 60_000,
 		);
 		t.after(() => harness.close(ctx));
 		const commit = harness.commit.bind(harness);
@@ -58,11 +64,18 @@ for (const expired of [false, true])
 		);
 		assert.ok(plan);
 		const saved = await storage.document(plan.id, "current", ctx);
-		assert.equal(saved?.version, 1);
-		assert.deepEqual(
-			saved?.value,
-			dispatchPlanV1(started + 20 * 60_000, before),
-		);
+		if (format === "legacy") {
+			assert.equal(saved?.version, 1);
+			assert.deepEqual(
+				saved?.value,
+				dispatchPlanV1(started + 20 * 60_000, before),
+			);
+		} else {
+			assert.equal(saved?.version, 2);
+			assert.deepEqual(saved?.value, {
+				jobs: probeJobs.map((job, i) => ({ ...job, conversation: before[i] })),
+			});
+		}
 		const submissions = async () =>
 			(
 				await Promise.all(
@@ -85,39 +98,30 @@ for (const expired of [false, true])
 			1,
 			"the kill persisted only the first admission",
 		);
+		const [first] = admitted;
 		assert.ok(
-			admitted.every(
-				({ status }) => status !== "done" && status !== "unanswered",
-			),
+			first && first.status !== "done" && first.status !== "unanswered",
 		);
 
-		const called: number[] = [];
-		const response: FauxResponseStep = ({ messages }, options) => {
+		const response: FauxResponseStep = ({ messages }) => {
 			const prompt = JSON.stringify(
 				messages.filter((m) => m.role === "user").at(-1),
 			);
-			const index = ["first question", "second question"].findIndex(
-				(question) => prompt.includes(question),
+			const index = probeJobs.findIndex(({ question }) =>
+				prompt.includes(question),
 			);
-			if (index < 0) return fauxAssistantMessage("parent done");
-			called.push(index);
-			if (!expired) return fauxAssistantMessage(answers[index]!);
-			const signal = options?.signal;
-			assert.ok(signal);
-			signal.throwIfAborted();
-			return new Promise<never>((_, reject) =>
-				signal.addEventListener("abort", () => reject(signal.reason), {
-					once: true,
-				}),
-			);
+			const answer = answers[index];
+			if (answer === undefined) return fauxAssistantMessage("parent done");
+			if (index === 0 && !messages.some((m) => m.role === "toolResult"))
+				return fauxAssistantMessage([fauxToolCall("round_probe", {})], {
+					stopReason: "toolUse",
+				});
+			return fauxAssistantMessage(answer);
 		};
-		provider.setResponses(Array.from({ length: 3 }, () => response));
+		provider.setResponses(Array.from({ length: 4 }, () => response));
 		harness.resume();
 		await harness.waitForTask(tool.id, ctx);
 		assert.deepEqual(await children(), before);
-		const after = await submissions();
-		assert.equal(after.length, expired ? 1 : 2);
-		assert.ok(after.some((s) => s.id === admitted[0]!.id));
 		const root = await harness.conversation(tool.conversationId, ctx);
 		assert.ok(root);
 		await root.waitForIdle(ctx);
@@ -135,15 +139,9 @@ for (const expired of [false, true])
 				answer,
 				error,
 			]),
-			before.map((id, i) =>
-				expired
-					? [id, null, "Dispatch child timed out."]
-					: [id, answers[i], null],
-			),
+			before.map((id, i) => [id, answers[i], null]),
 		);
-		if (expired)
-			assert.ok(
-				called.every((i) => before[i] === admitted[0]!.conversationId),
-				"no request for the unadmitted child",
-			);
+		const after = await submissions();
+		assert.equal(after.length, 2);
+		assert.ok(after.some((s) => s.id === first.id));
 	});

@@ -9,7 +9,8 @@ The installed-API probe was committed before the dispatcher (`00e32e8`). The sam
 - A Keel dispatch seat drops the role's level or uses the lane's choice instead.
 - A Keel role conversation loses the configured level, or thinking is on when the role choice has no level.
 - A provider error is joined as one child's failure; the sibling's answer still returns.
-- A non-answer times out and is joined as one child's failure; the sibling still returns.
+- A child returns its answer after 65 tool rounds even when its parent has a lower cap.
+- Restart after a long outage rejoins the original submissions without enforcing the old batch deadline.
 - Aborting the calling conversation leaves its child idle with no live tasks.
 - An owned child cannot use fan-out even through another registered tool.
 - An empty job list is refused before creating any children.
@@ -24,7 +25,7 @@ The installed-API probe was committed before the dispatcher (`00e32e8`). The sam
 - Ground opens framing; unframed work cannot publish a synthesis, and candidate plans share one prompt.
 - Same-provider candidates or a judge on the designer's provider refuse all dispatch and name which options to change.
 - The optional third candidate joins in order; the judge sees every full candidate and the rubric.
-- A timed-out candidate or missing unasked decisions blocks judging; retry keeps the attempt and ignores stale facts.
+- A failed candidate or missing unasked decisions blocks judging; retry keeps the attempt and ignores stale facts.
 - Failed effects, mismatched seat results and incomplete judge reports cannot advance the arena.
 - Invalid base and graft sources, malformed objections and missing or duplicate replies cannot open review.
 - Taking a named candidate pins the new base and opens another review without binding it.

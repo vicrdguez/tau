@@ -338,7 +338,6 @@ export function makeTasks(hooks: Hooks) {
 									{
 										taskId: id,
 										conversationId: runtime.conversationId,
-										now: () => runtime.now(),
 										commit: readOrCreate,
 										conversation: (child, context) =>
 											runtime.conversation(child, context),
