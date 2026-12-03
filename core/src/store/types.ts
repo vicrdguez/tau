@@ -7,7 +7,9 @@ import type {
 // IDs are local to one store.
 export type DecisionId = `${string}#${number}`;
 export type DeviceId = string;
+export type AttachmentRef = { id: string; name: string };
 export type Annotation = {
+	attachments?: AttachmentRef[];
 	text: string;
 	range?: { start: number; end: number };
 };
@@ -17,6 +19,7 @@ export type Decision<C extends string = string> = {
 	title: string;
 	basis: EntryId;
 	choices: readonly [C, ...C[]];
+	annotationImages?: true;
 	conversation: ConversationId;
 	then: { task: string };
 	requestedAt: number;

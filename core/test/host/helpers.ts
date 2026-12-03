@@ -288,6 +288,8 @@ export const CALLS = [
 	"conversations",
 	"open",
 	"history",
+	"putAttachment",
+	"getAttachment",
 	"input",
 	"continue",
 	"stop",

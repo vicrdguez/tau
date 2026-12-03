@@ -14,6 +14,8 @@ const bodies: Record<(typeof CALLS)[number], object> = {
 	conversations: { project: "nope" },
 	open: { project: "nope", conversation: 1 },
 	history: { project: "nope", conversation: 1 },
+	putAttachment: { project: "nope", mimeType: "text/plain", data: "YQ==" },
+	getAttachment: { project: "nope", id: `${"a".repeat(64)}.txt` },
 	input: { project: "nope", conversation: 1, text: "hi", requestId: "r1" },
 	continue: { project: "nope", conversation: 1, requestId: "r1" },
 	stop: { project: "nope", conversation: 1 },

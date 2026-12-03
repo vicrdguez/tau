@@ -111,6 +111,14 @@ Declare `callers: ["model"]`, `executionMode: "sequential"`, and `replay: "safe"
 
 Validate workflow state inside tools because prompts and role tool lists are not a sandbox. Read external state inside the publishing tool because the model can name stale state. Persist a plan before an external effect, inspect the state, and stop on mismatch. A rerun must neither repeat an effect nor destroy work it cannot prove is its own. Review published immutable state rather than working files so the review covers what will be handed over.
 
+### Publish figures and accept image feedback
+
+Capture each source before appending the entry that requests review. For an explicit workspace-relative file, call `saveWorkspaceSnapshot(tx, conversationId, "figures/chart.png", "image/png")` from `tau`. It reads from the conversation's configured working directory without following symlinks and returns `{id,size}`. For bytes your extension already owns, use `saveProjectSnapshot(tx, "image/png", bytes)`, which returns the ID. Put `![Chart](attachment:<id>)` in the entry's text. Clients resolve the ID in this project. A later revision may capture new bytes; reading an old revision never needs the source file. Do not publish an entry if a requested capture fails.
+
+A workflow that handles screenshots may set `annotationImages: true` on its `request(tx, draft)`. Leave it absent for decisions that only consume text. Each answered annotation carries its own ordered `attachments?: {id,name}[]`. The name is a display label, not a host path. An ending choice may retain notes without starting another model turn; tell the reviewer which choices send them.
+
+Use `await withAnnotationImages(tx, prompt, answered.annotations)` as the next submission's `content`. Include the numbered notes and any quoted passages in `prompt`. The helper preserves text-only input or adds a caption and real PNG image block for every reference. To handle bytes yourself, `await readProjectSnapshot(tx, id)` returns `{mimeType,bytes}`. Before dispatch, check the actual recipient with `runtime.models.getModel(provider, modelId)?.input.includes("image")`; `annotationImages` declares workflow support, not provider support. W1 reports an incompatible or unknown recipient in the decision's continuation fault. Select a vision-capable role model and resend the same answer. Catalog metadata cannot guarantee a provider accepts the request at generation time.
+
 ### Make decisions and tasks recoverable
 
 Offer an ending choice on every decision because stopping a conversation leaves its open decisions in place. Deduplicate continuation effects by decision ID and check that the workflow still expects that decision. A replacement `then` task has a new task ID. Commit cancellation before stopping agents because a crash between stops can leave work partly cancelled.

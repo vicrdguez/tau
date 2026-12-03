@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type TestContext, test } from "node:test";
+import { crc32 } from "node:zlib";
 import {
 	createModels,
 	fauxAssistantMessage,
@@ -90,6 +91,172 @@ const idle = (s: Running) =>
 			(await s.call("conversations", { project: "p" })).body.result.items[0]
 				.state === "idle",
 	);
+
+async function upload(s: Running, mimeType: string, bytes: Buffer) {
+	const data = bytes.toString("base64");
+	const reply = await s.call("putAttachment", { project: "p", mimeType, data });
+	assert.equal(reply.status, 200, JSON.stringify(reply.body));
+	return reply.body.result.id as string;
+}
+
+function largePng() {
+	const original = Buffer.from(png, "base64");
+	const chunk = Buffer.alloc(1024 * 1024 + 12, 97);
+	chunk.writeUInt32BE(chunk.length - 12, 0);
+	chunk.write("tEXtcaption\0", 4, "latin1");
+	chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+	return Buffer.concat([
+		original.subarray(0, -12),
+		chunk,
+		original.subarray(-12),
+	]);
+}
+
+test("an existing chat gets named snapshots in selection order and retries once after a model change", async (t) => {
+	const { s, chat, attachments: directory, restart } = await project(t);
+	const bytes = largePng();
+	const figure = await upload(s, "image/png", bytes);
+	assert.equal(
+		figure,
+		`${createHash("sha256").update(bytes).digest("hex")}.png`,
+	);
+	assert.equal(await upload(s, "image/png", bytes), figure);
+	const notes = "Original draft.\n日本語\n";
+	const doc = await upload(s, "text/plain", Buffer.from(notes));
+	const binary = Buffer.from([0, 255, 0, 11]);
+	const blob = await upload(s, "application/octet-stream", binary);
+	const snap = {
+		...chat,
+		text,
+		requestId: "selection",
+		attachments: [
+			{ id: figure, name: "ui/before.png" },
+			{ id: doc, name: "notes.txt" },
+			{ id: blob, name: "raw/file.dat" },
+		],
+	};
+	let seen: UserMessage["content"] | undefined;
+	s.faux.setResponses([
+		({ messages }) => {
+			seen = messages.findLast((m) => m.role === "user")?.content;
+			return fauxAssistantMessage("Done.");
+		},
+	]);
+	const first = await s.call("input", snap);
+	assert.equal(first.status, 200, JSON.stringify(first.body));
+	await idle(s);
+	assert.ok(Array.isArray(seen));
+	const parts = seen.map((p) => (p.type === "text" ? p.text : p));
+	const imageIndex = parts.findIndex((p) => typeof p !== "string");
+	assert.match(parts.slice(0, imageIndex).join("\n"), /ui\/before\.png/);
+	assert.deepEqual(parts[imageIndex], {
+		type: "image",
+		mimeType: "image/png",
+		data: bytes.toString("base64"),
+	});
+	const rest = parts.slice(imageIndex + 1).join("\n");
+	assert.ok(rest.includes(notes) && rest.includes("notes.txt"));
+	assert.ok(rest.indexOf("raw/file.dat") > rest.indexOf(notes));
+	assert.ok(rest.includes(path.join(directory, blob)));
+	assert.deepEqual(await readFile(path.join(directory, blob)), binary);
+	const reopened = await restart();
+	const phone = await reopened.pair("second");
+	assert.deepEqual(
+		(await reopened.call("getAttachment", { project: "p", id: figure }, phone))
+			.body.result,
+		{ mimeType: "image/png", data: bytes.toString("base64") },
+	);
+	assert.equal(
+		(await reopened.call("setModel", { ...chat, model: "faux/text" })).status,
+		200,
+	);
+	const retry = await reopened.call("input", snap);
+	assert.equal(
+		retry.body.result?.submission.id,
+		first.body.result.submission.id,
+	);
+	assert.equal(
+		(await reopened.call("input", { ...snap, requestId: "new" })).body.refused
+			?.code,
+		"image_unsupported",
+	);
+	assert.equal((await users(reopened, chat)).length, 1);
+});
+
+test("snapshot boundaries reject invalid content, names, absent or foreign files and oversized selections", async (t) => {
+	const { s, chat, workdir } = await project(t);
+	for (const [mimeType, data] of [
+		["image/png", "YQ=="],
+		["text/plain", "/w=="],
+		["text/plain", "YR=="],
+		["text/html", "YQ=="],
+		["text/plain", "AA=="],
+		["application/octet-stream", "YQ=="],
+		["application/octet-stream", png],
+	]) {
+		assert.equal(
+			(await s.call("putAttachment", { project: "p", mimeType, data })).status,
+			400,
+		);
+	}
+	const ref = {
+		id: await upload(
+			s,
+			"application/octet-stream",
+			Buffer.alloc(1024 * 1024 + 1, 255),
+		),
+		name: "folder/item",
+	};
+	const input = (attachments: unknown[]) =>
+		s.call("input", { ...chat, text, requestId: "invalid", attachments });
+	for (const name of [
+		"",
+		"a//b",
+		"a/./b",
+		"../front",
+		"/host/file",
+		"C:/file",
+		"a\\b",
+		"a\nb",
+	]) {
+		assert.equal((await input([{ ...ref, name }])).status, 400, name);
+	}
+	const other = path.join(workdir, "other");
+	await mkdir(other);
+	assert.equal(
+		(await s.call("bind", { project: "other", workdir: other, extensions: [] }))
+			.status,
+		200,
+	);
+	assert.equal(
+		(await s.call("getAttachment", { project: "other", id: ref.id })).status,
+		400,
+	);
+	for (const id of [
+		`../${ref.id}`,
+		ref.id.toUpperCase(),
+		`${"0".repeat(64)}.bin`,
+	]) {
+		assert.equal((await input([{ ...ref, id }])).status, 400);
+	}
+	assert.equal((await input(Array(129).fill(ref))).status, 400);
+	assert.equal((await input(Array(16).fill(ref))).status, 413);
+	assert.equal(
+		(
+			await s.call("putAttachment", {
+				project: "p",
+				mimeType: "application/octet-stream",
+				data: Buffer.alloc(16 * 1024 * 1024 + 1).toString("base64"),
+			})
+		).status,
+		413,
+	);
+	const over = { data: "A".repeat(24 * 1024 * 1024) };
+	assert.equal((await s.call("putAttachment", over, "")).status, 401);
+	assert.equal((await s.call("putAttachment", over)).status, 413);
+	assert.deepEqual(await users(s, chat), []);
+	assert.equal(s.faux.state.callCount, 0);
+});
 
 test("models lists imageInput only for models that accept images", async (t) => {
 	const { s } = await project(t);
