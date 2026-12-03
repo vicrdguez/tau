@@ -142,7 +142,7 @@ test("tau starts on ~/.tau at an ephemeral port, and the device commands reach i
 	}
 });
 
-test("the persisted allowlist keeps a paired client connected after its launch flags are removed", async () => {
+test("an allowedHosts-only config keeps a paired client connected after its launch flags are removed", async () => {
 	const env = await home();
 	const tauHome = path.join(env.HOME, ".tau");
 	await mkdir(tauHome);
@@ -187,16 +187,22 @@ test("the persisted allowlist keeps a paired client connected after its launch f
 	}
 });
 
-test("tau refuses to start with an invalid allowlist and names the config file", async () => {
+test("tau refuses to start with invalid config and names the file and invalid key", async () => {
 	const env = await home();
 	const tauHome = path.join(env.HOME, ".tau");
 	await mkdir(tauHome);
 	const config = path.join(tauHome, "config.json");
-	for (const contents of ["{", '{"allowedHosts":[42]}']) {
+	for (const [contents, problem] of [
+		["{", /Invalid JSON/],
+		['{"allowedHosts":[42]}', /allowedHosts.*array of strings/],
+		['{"excludeModels":"anthropic/*"}', /excludeModels.*array of strings/],
+		['{"excludeModels":["anthropic/*",42]}', /excludeModels.*array of strings/],
+	] as const) {
 		await writeFile(config, contents);
 		const result = await run(env, ["--port", "0"]);
 		assert.equal(result.code, 1, result.stderr);
 		assert.ok(result.stderr.includes(config), result.stderr);
+		assert.match(result.stderr, problem);
 		assert.doesNotMatch(result.stdout, /listening/);
 	}
 });
@@ -215,6 +221,48 @@ test("the command's real model source answers models over HTTP with isolated pi 
 		server.child.kill("SIGTERM");
 		const [code] = await once(server.child, "exit");
 		assert.equal(code, 0, server.output().stderr);
+	}
+});
+
+test("an excludeModels-only config hides models from the command's HTTP list", async () => {
+	const env = await home();
+	await mkdir(env.PI_CODING_AGENT_DIR);
+	await writeFile(
+		path.join(env.PI_CODING_AGENT_DIR, "auth.json"),
+		JSON.stringify({ anthropic: { type: "api_key", key: "fixture-key" } }),
+	);
+	const first = await serve(env);
+	let token: string;
+	try {
+		token = await pair(env, first.url, "phone");
+		const reply = await post(first.url, "models", {}, token);
+		assert.equal(reply.status, 200);
+		assert.ok(
+			reply.body.result.items.some(({ model }: { model: string }) =>
+				model.startsWith("anthropic/"),
+			),
+		);
+	} finally {
+		first.child.kill("SIGTERM");
+		await once(first.child, "exit");
+	}
+
+	await writeFile(
+		path.join(env.HOME, ".tau", "config.json"),
+		JSON.stringify({ excludeModels: ["anthropic/*"] }),
+	);
+	const second = await serve(env);
+	try {
+		const reply = await post(second.url, "models", {}, token);
+		assert.equal(reply.status, 200);
+		assert.ok(
+			reply.body.result.items.every(
+				({ model }: { model: string }) => !model.startsWith("anthropic/"),
+			),
+		);
+	} finally {
+		second.child.kill("SIGTERM");
+		await once(second.child, "exit");
 	}
 });
 

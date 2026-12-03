@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import { faux, type Reply, start } from "./helpers.js";
 
@@ -79,6 +80,52 @@ test("only an explicit model refresh fetches upstream and makes an unknown model
 		modelId: id,
 	});
 	w.close();
+});
+
+test("model exclusions hide list entries without blocking model selection", async (t) => {
+	const models = faux([
+		"exact.v1",
+		"exact-v1",
+		"exact.v1-extra",
+		"vendor/team/chat-preview",
+		"vendor/team/chat-preview-stable",
+	]);
+	models.models.setProvider(
+		fauxProvider({
+			provider: "hidden",
+			models: [{ id: "one" }, { id: "two" }],
+		}).provider,
+	);
+	const options = {
+		models,
+		excludeModels: ["hidden/*", "faux/exact.v1", "*-preview"],
+	};
+	const s = await start(options);
+	t.after(() => s.close());
+
+	const { status, body } = await s.call("models", {});
+	assert.equal(status, 200);
+	assert.deepEqual(
+		body.result.items.map(({ model }: { model: string }) => model).sort(),
+		[
+			"faux/exact-v1",
+			"faux/exact.v1-extra",
+			"faux/vendor/team/chat-preview-stable",
+		],
+	);
+	assert.equal(
+		(await s.call("bind", { project: "p", workdir: "/p", extensions: [] }))
+			.status,
+		200,
+	);
+	const created = await s.call("create", { project: "p", model: "hidden/one" });
+	assert.equal(created.status, 200, JSON.stringify(created.body));
+	const set = await s.call("setModel", {
+		project: "p",
+		conversation: created.body.result.conversation,
+		model: "faux/exact.v1",
+	});
+	assert.equal(set.status, 200, JSON.stringify(set.body));
 });
 
 test("a failed provider refresh leaves the last catalog readable and can be retried", async (t) => {

@@ -78,6 +78,8 @@ export type ServerOptions = {
 	readonly port?: number;
 	/** Host names a proxy forwards with, beside the loopback names. */
 	readonly allowedHosts?: readonly string[];
+	/** Patterns that hide models from the models list without blocking selection. */
+	readonly excludeModels?: readonly string[];
 };
 
 export type Server = {
@@ -92,8 +94,24 @@ export type Server = {
 	close(): Promise<void>;
 };
 
+function compileModelExclusions(
+	patterns: readonly string[],
+): (ref: string) => boolean {
+	if (patterns.length === 0) return () => false;
+	const alternatives = patterns
+		.map((pattern) =>
+			pattern.replace(/[\\^$.*+?()[\]{}|]/g, (char) =>
+				char === "*" ? ".*" : `\\${char}`,
+			),
+		)
+		.join("|");
+	const matcher = new RegExp(`^(?:${alternatives})$`, "s");
+	return (ref) => matcher.test(ref);
+}
+
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { models } = options;
+	const excludesModel = compileModelExclusions(options.excludeModels ?? []);
 	const { catalogue } = await loadExtensions(options.source, models);
 	const providers = catalogue.providers();
 	await mkdir(options.home, { recursive: true, mode: 0o700 });
@@ -114,6 +132,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			projects,
 			devices,
 			models: () => models,
+			excludesModel,
 			structural,
 		};
 		const http = createServer(handler(host, options.allowedHosts ?? []));

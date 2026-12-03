@@ -49,7 +49,9 @@ export function serverConfig(
 	return { port, allowedHosts };
 }
 
-async function readAllowedHosts(home: string): Promise<string[]> {
+type FileConfig = { allowedHosts: string[]; excludeModels: string[] };
+
+async function readConfig(home: string): Promise<FileConfig> {
 	const filename = path.join(home, "config.json");
 	const contents = await readFile(filename, "utf8").catch(
 		(error: NodeJS.ErrnoException) => {
@@ -57,7 +59,7 @@ async function readAllowedHosts(home: string): Promise<string[]> {
 			throw error;
 		},
 	);
-	if (contents === undefined) return [];
+	if (contents === undefined) return { allowedHosts: [], excludeModels: [] };
 
 	let config: unknown;
 	try {
@@ -65,22 +67,32 @@ async function readAllowedHosts(home: string): Promise<string[]> {
 	} catch (error) {
 		throw new Error(`Invalid JSON in ${filename}`, { cause: error });
 	}
-	if (
-		config === null ||
-		typeof config !== "object" ||
-		!("allowedHosts" in config) ||
-		!Array.isArray(config.allowedHosts) ||
-		!config.allowedHosts.every((host: unknown) => typeof host === "string")
-	)
-		throw new Error(
-			`Invalid ${filename}: expected an allowedHosts array of strings`,
-		);
-	return config.allowedHosts;
+	if (config === null || typeof config !== "object" || Array.isArray(config))
+		throw new Error(`Invalid ${filename}: expected a JSON object`);
+
+	const fields = config as Record<string, unknown>;
+	function readList(key: keyof FileConfig): string[] {
+		const value = fields[key];
+		if (value === undefined) return [];
+		if (
+			!Array.isArray(value) ||
+			!value.every((item: unknown) => typeof item === "string")
+		)
+			throw new Error(
+				`Invalid ${filename}: expected ${key} to be an array of strings`,
+			);
+		return value;
+	}
+
+	return {
+		allowedHosts: readList("allowedHosts"),
+		excludeModels: readList("excludeModels"),
+	};
 }
 
 async function serve(
 	home: string,
-	config: { port: number; allowedHosts: string[] },
+	config: FileConfig & { port: number },
 ): Promise<number> {
 	const { loadModels } = await import("./catalog.js");
 	const { NodeExecutionEnv } = await import(
@@ -123,10 +135,11 @@ export async function run(argv: readonly string[]): Promise<number> {
 	const home = path.join(homedir(), ".tau");
 	const config = argv[0] === "device" ? undefined : serverConfig(argv);
 	if (config !== undefined) {
-		const allowedHosts = await readAllowedHosts(home);
+		const { allowedHosts, excludeModels } = await readConfig(home);
 		return serve(home, {
 			...config,
 			allowedHosts: [...allowedHosts, ...config.allowedHosts],
+			excludeModels,
 		});
 	}
 	const request = parse(argv);

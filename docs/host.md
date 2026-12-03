@@ -29,7 +29,17 @@ To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as t
 {"allowedHosts": ["tau.example.com"]}
 ```
 
-Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. If it exists but cannot be read or does not contain an `allowedHosts` array of strings, Tau refuses to start.
+Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings. Tau refuses to start if it cannot read the file or the config is invalid.
+
+### Hide models from the list
+
+To hide all Anthropic API models from the `models` list, add `excludeModels` to `~/.tau/config.json`:
+
+```json
+{"excludeModels": ["anthropic/*"]}
+```
+
+Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. You can still select hidden models with `create` and `setModel`. Restart Tau to apply changes.
 
 ### Launch the server from code
 
@@ -130,7 +140,7 @@ The `extensions` field is an array of strings, `patch` is a JSON object, `basis`
 
 ### Model list
 
-`models` with `{}` or `{ "refresh": false }` lists locally known available chat models. An entry has `imageInput: true` only when the server supports PNG input and the model accepts image input. The field is absent otherwise. The list call itself does not request a refresh. With `{ "refresh": true }`, Tau requests fresh catalogs from configured providers that support refresh and waits before listing models. New entries can then be used with `create` or `setModel`.
+`models` omits [excluded models](#hide-models-from-the-list). With `{}` or `{ "refresh": false }`, it lists locally known available chat models. An entry has `imageInput: true` only when the server supports PNG input and the model accepts image input. The field is absent otherwise. The list call itself does not request a refresh. With `{ "refresh": true }`, Tau requests fresh catalogs from configured providers that support refresh and waits before listing models. New entries can then be used with `create` or `setModel`.
 
 If a provider refresh fails, that provider keeps its last known catalog. The refresh call returns `model_refresh_failed` rather than a partial success. You can retry the refresh or make a plain list call.
 
