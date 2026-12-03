@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { options as projectOptions } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
@@ -10,7 +11,7 @@ import {
 	MemoryStorage,
 	type ToolRegistration,
 } from "tau/durable";
-import { obj } from "tau/schema";
+import { int, obj, str } from "tau/schema";
 import { createModels, openStore } from "tau/testing";
 import { explorerDispatch } from "../src/roles/dispatch.ts";
 import {
@@ -64,6 +65,45 @@ const specs = [
 ] satisfies { roles: readonly RoleName[]; tool: ToolRegistration }[];
 const extension = defineExtension({ name: "keel", tools: [publish, inspect] });
 
+test("projects with saved dispatch limits keep their other options after upgrade", async (t) => {
+	const { harness } = await openStore(
+		new MemoryStorage(),
+		{ models: createModels(), registry: createRegistry() },
+		ctx,
+	);
+	t.after(() => harness.close(ctx));
+	const previous = projectOptions(
+		"keel",
+		obj({
+			design: str(),
+			build: str(),
+			verify: str(),
+			queue: str(),
+			max_workers: int(),
+			dispatch_rounds: int(),
+			dispatch_minutes: int(),
+		}),
+	);
+	const kept = { ...lanes, max_workers: 7 };
+	const saveOldOptions = () =>
+		harness.commit(
+			(tx) =>
+				previous.set(tx, {
+					...kept,
+					dispatch_rounds: 5,
+					dispatch_minutes: 2,
+				}),
+			ctx,
+		);
+	await saveOldOptions();
+	assert.deepEqual(await harness.commit((tx) => options.get(tx), ctx), kept);
+	await saveOldOptions();
+	assert.equal(
+		(await harness.commit((tx) => options.read(tx), ctx)).max_workers,
+		7,
+	);
+});
+
 // Failure cases: a role is required instead of its lane; a model inherits from
 // the wrong lane or sibling; omitting optional settings breaks an old project.
 test("role settings retain lane defaults, independent overrides and tool authority", async (t) => {
@@ -84,25 +124,15 @@ test("role settings retain lane defaults, independent overrides and tool authori
 		/trunk.*base|base.*trunk/i,
 	);
 	const defaults = await read(lanes);
-	const { base, trunk, max_workers, dispatch_rounds, dispatch_minutes } =
-		defaults;
+	const { base, trunk, max_workers } = defaults;
 	assert.deepEqual(
-		{ base, trunk, max_workers, dispatch_rounds, dispatch_minutes },
+		{ base, trunk, max_workers },
 		{
 			base: "main",
 			trunk: "trunk",
 			max_workers: 3,
-			dispatch_rounds: 64,
-			dispatch_minutes: 20,
 		},
 	);
-	const bounded = await read({
-		...lanes,
-		dispatch_rounds: 5,
-		dispatch_minutes: 2,
-	});
-	assert.equal(bounded.dispatch_rounds, 5);
-	assert.equal(bounded.dispatch_minutes, 2);
 	const overrides = Object.fromEntries(
 		laneRoles.flatMap(([, roles]) =>
 			roles.map((role) => [role, `custom/${role}`]),

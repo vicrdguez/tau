@@ -230,16 +230,7 @@ async function check(
 			for (const [name, property] of Object.entries<{ format?: string }>(
 				items[0].schema.properties,
 			)) {
-				if (
-					![
-						"base",
-						"trunk",
-						"max_workers",
-						"dispatch_rounds",
-						"dispatch_minutes",
-						"sweep_minutes",
-					].includes(name)
-				)
+				if (!["base", "trunk", "max_workers", "sweep_minutes"].includes(name))
 					assert.equal(property.format, "model", `keel option ${name}`);
 			}
 			assert.equal(items[1].schema.properties.designer.format, "model");

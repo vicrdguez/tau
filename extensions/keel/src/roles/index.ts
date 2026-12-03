@@ -8,10 +8,6 @@ import {
 	type Tx,
 } from "tau/durable";
 import { int, obj, opt, str } from "tau/schema";
-import {
-	DEFAULT_DISPATCH_MINUTES,
-	DEFAULT_DISPATCH_ROUNDS,
-} from "../dispatch/index.ts";
 
 function coding(name: string): ToolRegistration {
 	const tool = CodingTools.tools?.find((tool) => tool.name === name);
@@ -97,12 +93,6 @@ const stored = projectOptions(
 		base: str({ minLength: 1, default: defaultBase }),
 		max_workers: int({ minimum: 1, default: 3 }),
 		sweep_minutes: opt(int({ minimum: 1, maximum: 35791 })),
-		dispatch_rounds: int({ minimum: 1, default: DEFAULT_DISPATCH_ROUNDS }),
-		dispatch_minutes: int({
-			minimum: 1,
-			maximum: 35791,
-			default: DEFAULT_DISPATCH_MINUTES,
-		}),
 	}),
 );
 export type KeelOptions = Awaited<ReturnType<typeof stored.read>>;
@@ -110,25 +100,32 @@ function distinctBranches(value: Partial<KeelOptions>) {
 	if ((value.trunk ?? defaultTrunk) === (value.base ?? defaultBase))
 		throw new Error("Keel trunk and base must be different branches");
 }
+async function get(tx: Tx): Promise<Partial<KeelOptions>> {
+	const saved: Partial<KeelOptions> & {
+		dispatch_rounds?: number;
+		dispatch_minutes?: number;
+	} = await stored.get(tx);
+	if ("dispatch_rounds" in saved || "dispatch_minutes" in saved) {
+		delete saved.dispatch_rounds;
+		delete saved.dispatch_minutes;
+		await stored.set(tx, saved);
+	}
+	return saved;
+}
 export const options = {
 	...stored,
+	get,
 	async set(tx: Tx, value: Partial<KeelOptions>) {
 		distinctBranches(value);
 		await stored.set(tx, value);
 	},
 	async read(tx: Tx): Promise<KeelOptions> {
+		await get(tx);
 		const value = await stored.read(tx);
 		distinctBranches(value);
 		return value;
 	},
 };
-
-export function dispatchBounds(opts: KeelOptions) {
-	return {
-		maxTurns: opts.dispatch_rounds,
-		timeoutMs: opts.dispatch_minutes * 60_000,
-	};
-}
 
 export function settings(
 	role: RoleName,

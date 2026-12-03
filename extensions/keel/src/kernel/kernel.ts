@@ -12,7 +12,6 @@ import {
 	dispatchTool,
 } from "../dispatch/index.ts";
 import {
-	dispatchBounds,
 	options,
 	type RoleName,
 	settings,
@@ -144,7 +143,6 @@ export function createKernel(config: {
 				}
 				let record: ReturnType<typeof readRecord> | undefined;
 				return {
-					...dispatchBounds(opts),
 					resolve: async (_tx, _caller, job) => {
 						record ??= readRecord();
 						return dispatch.resolve(await record, job);

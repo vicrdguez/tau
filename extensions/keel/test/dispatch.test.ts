@@ -36,8 +36,8 @@ async function stopped(signal: AbortSignal | undefined): Promise<never> {
 const jobs = [
 	{ seat: "slow", question: "first question" },
 	{ seat: "quick", question: "second question" },
-];
-async function setup(t: TestContext, timeoutMs?: number) {
+] satisfies [DispatchJob, DispatchJob];
+async function setup(t: TestContext) {
 	const registry = createRegistry();
 	const models = createModels();
 	const parent = fauxProvider({ provider: "parent" });
@@ -53,12 +53,19 @@ async function setup(t: TestContext, timeoutMs?: number) {
 			return {};
 		},
 	});
+	const roundProbe = defineTool({
+		name: "round_probe",
+		description: "Complete one tool round",
+		parameters: obj({}),
+		async execute() {
+			return {};
+		},
+	});
 	const probeExtension = defineExtension({
 		name: "recursion",
-		tools: [recursionProbe],
+		tools: [recursionProbe, roundProbe],
 	});
 	const roster = {
-		timeoutMs,
 		resolve: (_tx: unknown, _caller: unknown, { seat }: DispatchJob) => {
 			const provider =
 				seat === "slow" ? slow : seat === "quick" ? quick : undefined;
@@ -69,7 +76,7 @@ async function setup(t: TestContext, timeoutMs?: number) {
 						modelId: provider.getModel().id,
 					},
 					extensions: [probeExtension],
-					tools: [recursionProbe],
+					tools: [recursionProbe, roundProbe],
 					instructions: `Instructions for ${seat}`,
 				}
 			);
@@ -139,7 +146,7 @@ test("toy extension injects seat models and closed tools; join keeps job order d
 			assert.match(JSON.stringify(system), /Instructions for slow/);
 			assert.deepEqual(
 				system.flatMap((m) => m.toolsAdded?.map(({ name }) => name) ?? []),
-				["recursion_probe"],
+				["recursion_probe", "round_probe"],
 			);
 			await releaseSlow.promise;
 			return fauxAssistantMessage("first answer");
@@ -183,32 +190,46 @@ test("toy extension injects seat models and closed tools; join keeps job order d
 	assert.equal((await x.owned()).length, 2);
 });
 
-for (const fails of ["error", "timeout"] as const) {
-	test(`a child ${fails} is joined as a failure without losing its sibling's answer`, {
-		timeout: 3000,
-	}, async (t) => {
-		const x = await setup(t, 120);
-		x.slow.setResponses([
-			fails === "error"
-				? fauxAssistantMessage("", {
-						stopReason: "error",
-						errorMessage: "provider refused",
-					})
-				: (_, options) => stopped(options?.signal),
-		]);
-		x.quick.setResponses([fauxAssistantMessage("sibling answer")]);
-		await x.start();
-		const result = await x.result();
-		assert.equal(result.error, false);
-		const [failed, okay] = JSON.parse(result.text) as DispatchResult[];
-		assert.equal(failed?.answer, null);
-		assert.match(
-			failed?.error ?? "",
-			fails === "timeout" ? /timed out/i : /error|failed/i,
-		);
-		assert.equal(okay?.answer, "sibling answer");
-	});
-}
+test("a child error is joined as a failure without losing its sibling's answer", {
+	timeout: 3000,
+}, async (t) => {
+	const x = await setup(t);
+	x.slow.setResponses([
+		fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "provider refused",
+		}),
+	]);
+	x.quick.setResponses([fauxAssistantMessage("sibling answer")]);
+	await x.start();
+	const result = await x.result();
+	assert.equal(result.error, false);
+	const [failed, okay] = JSON.parse(result.text) as DispatchResult[];
+	assert.equal(failed?.answer, null);
+	assert.match(failed?.error ?? "", /error|failed/i);
+	assert.equal(okay?.answer, "sibling answer");
+});
+
+test("a new dispatch child answers after 65 tool rounds despite its parent's cap", {
+	timeout: 5000,
+}, async (t) => {
+	const x = await setup(t);
+	x.slow.setResponses([
+		...Array.from({ length: 65 }, (_, i) =>
+			fauxAssistantMessage(
+				[fauxToolCall("round_probe", {}, { id: `round-${i}` })],
+				{ stopReason: "toolUse" },
+			),
+		),
+		fauxAssistantMessage("answer after 65 rounds"),
+	]);
+	await x.start([jobs[0]]);
+	const result = await x.result();
+	assert.equal(result.error, false);
+	const [child] = JSON.parse(result.text) as DispatchResult[];
+	assert.equal(child?.error, null);
+	assert.equal(child?.answer, "answer after 65 rounds");
+});
 
 test("aborting the caller stops an owned child while it waits for a model response", {
 	timeout: 3000,
@@ -224,7 +245,7 @@ test("aborting the caller stops an owned child while it waits for a model respon
 			return stopped(options?.signal);
 		},
 	]);
-	await x.start([jobs[0]!]);
+	await x.start([jobs[0]]);
 	await started;
 	await x.root.abort(ctx);
 	const [child] = await x.owned();
@@ -257,7 +278,7 @@ test("an owned child cannot dispatch even when another tool exposes fan-out", {
 			return fauxAssistantMessage("no nested dispatch");
 		},
 	]);
-	await x.start([jobs[0]!]);
+	await x.start([jobs[0]]);
 	assert.match((await x.result()).text, /no nested dispatch/);
 	assert.equal(x.quick.state.callCount, 0);
 });
@@ -271,7 +292,7 @@ test("the tool schema permits one to eight dispatch jobs", () => {
 		[9, false],
 	] as const)
 		assert.equal(
-			schema.validate({ jobs: Array.from({ length }, () => jobs[0]!) }).ok,
+			schema.validate({ jobs: Array.from({ length }, () => jobs[0]) }).ok,
 			expected,
 		);
 });
@@ -280,7 +301,7 @@ test("an unknown last seat refuses the whole batch before starting any children"
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
-	await x.start([jobs[0]!, { seat: "unknown", question: "no" }]);
+	await x.start([jobs[0], { seat: "unknown", question: "no" }]);
 	assert.equal((await x.result()).error, true);
 	assert.deepEqual(await x.owned(), []);
 });

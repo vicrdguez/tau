@@ -17,13 +17,7 @@ import { projectPrinciplesText } from "../principles/catalog.ts";
 import { principleUsage } from "../principles/index.ts";
 import { replyJson } from "../reply-json.ts";
 import { nodeExec, readRepo } from "../repo/index.ts";
-import {
-	dispatchBounds,
-	options,
-	ROLES,
-	type RoleName,
-	roleBuiltIns,
-} from "./index.ts";
+import { options, ROLES, type RoleName, roleBuiltIns } from "./index.ts";
 
 const dir = import.meta.dirname + "/../prose";
 const explorer = prose(dir, "roles/explorer.md", [])({});
@@ -146,32 +140,28 @@ export function sweepDispatch(
 ): EffectRunner {
 	return async ({ root }, ctx, owner) => {
 		const [result] = await owner.dispatch(
-			async (tx) => {
-				const opts = await options.read(tx);
-				return {
-					...dispatchBounds(opts),
-					// Dispatch calls resolve only for a new plan. The child's evidence and
-					// model stay pinned even if trunk advances while the server is down.
-					async resolve(tx) {
-						const repo = await readRepo(nodeExec, root, opts);
-						const { authority, samples, patternRulings, priorFindings } =
-							await readHistory(tx);
-						return seat(
-							"sweeper",
-							opts.sweeper ?? opts.queue,
-							root,
-							sweepRole({
-								revision: repo.trunkHead ?? repo.baseHead,
-								authority: JSON.stringify({
-									earlierWorks: authority,
-									patternRulings,
-								}),
-								usage: JSON.stringify(await principleUsage(tx, samples)),
-								priorFindings: JSON.stringify(priorFindings),
+			{
+				// Resolve only for a new plan. Recovery keeps the original model and evidence.
+				async resolve(tx) {
+					const opts = await options.read(tx);
+					const repo = await readRepo(nodeExec, root, opts);
+					const { authority, samples, patternRulings, priorFindings } =
+						await readHistory(tx);
+					return seat(
+						"sweeper",
+						opts.sweeper ?? opts.queue,
+						root,
+						sweepRole({
+							revision: repo.trunkHead ?? repo.baseHead,
+							authority: JSON.stringify({
+								earlierWorks: authority,
+								patternRulings,
 							}),
-						);
-					},
-				};
+							usage: JSON.stringify(await principleUsage(tx, samples)),
+							priorFindings: JSON.stringify(priorFindings),
+						}),
+					);
+				},
 			},
 			[{ seat: "sweeper", question: sweepInput }],
 			ctx,
@@ -213,8 +203,7 @@ export const runDesignDispatch: EffectRunner = async (
 	if (!Array.isArray(spec.jobs) || !spec.jobs.every(designJob))
 		throw new Error("Invalid design dispatch plan.");
 	const results = await owner.dispatch(
-		async (tx) => ({
-			...dispatchBounds(await options.read(tx)),
+		{
 			async resolve(_tx, _caller, { seat: role, model }) {
 				switch (role) {
 					case "arena_seat_1":
@@ -241,7 +230,7 @@ export const runDesignDispatch: EffectRunner = async (
 					}
 				}
 			},
-		}),
+		},
 		spec.jobs,
 		ctx,
 	);

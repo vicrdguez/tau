@@ -95,9 +95,7 @@ export type Reduction<S> = { reject: string } | Accepted<S>;
 export interface StaticFacts {
 	readonly work: WorkId | null;
 	readonly root: string;
-	readonly options: Readonly<
-		Omit<KeelOptions, "dispatch_rounds" | "dispatch_minutes">
-	>;
+	readonly options: Readonly<KeelOptions>;
 }
 export interface World extends StaticFacts {
 	readonly now: number;
