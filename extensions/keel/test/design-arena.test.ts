@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MemoryStorage } from "tau/durable";
+import { fauxAssistantMessage } from "tau/testing";
 import type { LaneEvent, World } from "../src/kernel/lane.ts";
 import { design } from "../src/lanes/design/index.ts";
 import { replyJson } from "../src/reply-json.ts";
 import { dispatchResult } from "./fixtures/design-review.ts";
 import { drive, holdingChoice, laneWorld } from "./fixtures/drive.ts";
+
+import { openScriptedWorkflow } from "./fixtures/kernel.ts";
 
 const world = laneWorld({
 	options: {
@@ -327,6 +331,99 @@ test("a timed-out child or a candidate that omits its unasked decisions cannot s
 			"arena_judge",
 		);
 	}
+});
+
+test("the inbound arena decision names the failure and shows the affected run before the choices", () => {
+	const s = candidateTurn();
+	const planned = effect(s);
+	const result = dispatchResult(planned, (seat) => candidates[seat] ?? null);
+	const reason = "Claude Code reported a refusal.";
+	Object.assign(result.results[1]!, {
+		conversation: "1442",
+		answer: null,
+		error: reason,
+	});
+	const decision = ask(
+		step(s, { kind: "effect_done", key: planned.key, result }).state,
+	);
+	assert.match(decision.title, /candidate/i);
+	assert.ok(decision.title.includes("arena_seat_2"));
+	assert.ok(decision.title.includes(reason));
+	for (const fact of [
+		reason,
+		"arena_seat_2",
+		"beta/second",
+		"1442",
+		frame.question,
+	])
+		assert.ok(decision.basis.includes(fact), fact);
+	assert.ok(decision.basis.indexOf(reason) < decision.basis.search(/retry/i));
+	assert.match(decision.basis, /keeps? .*answers/i);
+	assert.match(decision.basis, /decline[^\n]*(?:ends|stops|closes)/i);
+	assert.deepEqual(decision.choices, ["retry", "decline"]);
+});
+
+test("the stored open decision includes the provider's display explanation, not its private diagnostics", async (t) => {
+	const s = await openScriptedWorkflow(
+		import.meta.dirname,
+		new MemoryStorage(),
+		true,
+	);
+	t.after(s.close);
+	s.provider.setResponses([
+		s.turn("designer", "ground", {
+			route: ground.route,
+			reference: ground.reference,
+			audit: ground.audit,
+		}),
+		s.turn("designer", "frame_arena", {
+			question: frame.question,
+			rubric: frame.rubric,
+		}),
+		fauxAssistantMessage(candidate(seats[0]!)),
+	]);
+	const explanation =
+		"The provider declined this response under its content policy.";
+	s.secondCandidate.setResponses([
+		{
+			...fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "Claude Code reported a refusal.",
+			}),
+			diagnostics: [
+				{
+					type: "internal",
+					timestamp: 1,
+					details: { explanation: "private diagnostic" },
+				},
+				{ type: "user_facing_error", timestamp: 1, details: { explanation } },
+			],
+		},
+	]);
+	await s.submit(frame.question);
+	await s.settle();
+	const { d, text } = await s.openAsk((slot) =>
+		slot.local.startsWith("arena/failure/"),
+	);
+	assert.match(d.title, /arena_seat_2.*reported a refusal/);
+	assert.ok(text.includes(explanation));
+	assert.doesNotMatch(text, /private diagnostic/);
+	assert.deepEqual(d.choices, ["retry", "decline"]);
+});
+
+test("a batch failure without seat receipts is reported without inventing a child diagnosis", () => {
+	const s = judgeTurn();
+	const error = "The dispatch task could not start.";
+	const failed = step(s, {
+		kind: "effect_failed",
+		key: effect(s).key,
+		error,
+	}).state;
+	const decision = ask(failed);
+	assert.ok(decision.title.includes("judge"));
+	assert.ok(decision.basis.includes(error));
+	assert.ok(decision.basis.includes("arena_judge"));
+	assert.doesNotMatch(decision.basis, /conversation [0-9]+/i);
 });
 
 test("retry checks the failed seat's current provider against the actual successful seat and keeps its answer", () => {

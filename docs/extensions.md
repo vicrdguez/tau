@@ -59,6 +59,8 @@ export const providers = (catalog: ModelCatalog): readonly Provider[] => [
 
 In this example, `createProxyProvider` is part of your extension. Its `getModels` calls the supplied function and sets each returned model's `provider` field to the proxy's ID. Read the catalog inside `getModels` so the provider sees changes after a refresh.
 
+Keel can show a provider's explanation in a decision when a run fails. On the failed assistant message, add a `user_facing_error` diagnostic with a string in `details.explanation`. Use only text intended for the operator. Keep private reasoning, tokens, and raw provider payloads out of this field. The durable runner uses `errorMessage`, not this diagnostic, to decide whether to retry or compact.
+
 Clients can select a model as `providerId/modelId` without adding the extension to the project. To remove a provider on reload, omit it from the returned array. See the [host reference](host.md#options) for provider ID rules.
 
 ## Agent selection

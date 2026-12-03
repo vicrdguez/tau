@@ -5,6 +5,7 @@ import {
 	holdingScope,
 	holdingSubject,
 	resumption,
+	stallEvidence,
 } from "../../holding.ts";
 import { effectKey } from "../../kernel/ids.ts";
 import {
@@ -435,7 +436,7 @@ function onFact(s: Build, e: KernelEvent, w: World): Accepted<Build> {
 				agent.role === "coordinator"
 					? null
 					: s.items.find((i) => workerKey(i) === agent.key)!.id;
-			const stalled = `${agent.key} ${e.cause}: ${e.lastWords}${!id && s.coordinator.tool === "publish_plan" && e.refusal ? `\nKeel refused the plan: ${e.refusal}` : ""}`;
+			const stalled = `${agent.key} ${stallEvidence(e)}${!id && s.coordinator.tool === "publish_plan" && e.refusal ? `\nKeel refused the plan: ${e.refusal}` : ""}`;
 			return hold(s, w, id, "stall", id ? stalled : waitingPicture(s, stalled));
 		}
 

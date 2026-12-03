@@ -68,12 +68,16 @@ async function setup(t: TestContext) {
 	const roster = {
 		resolve: (_tx: unknown, _caller: unknown, { seat }: DispatchJob) => {
 			const provider =
-				seat === "slow" ? slow : seat === "quick" ? quick : undefined;
+				seat === "slow"
+					? slow
+					: seat === "quick" || seat === "offline"
+						? quick
+						: undefined;
 			return (
 				provider && {
 					model: {
 						provider: provider.getModel().provider,
-						modelId: provider.getModel().id,
+						modelId: seat === "offline" ? "missing" : provider.getModel().id,
 					},
 					extensions: [probeExtension],
 					tools: [recursionProbe, roundProbe],
@@ -190,24 +194,53 @@ test("toy extension injects seat models and closed tools; join keeps job order d
 	assert.equal((await x.owned()).length, 2);
 });
 
-test("a child error is joined as a failure without losing its sibling's answer", {
+test("dispatch joins readable child failures without losing a sibling's answer", {
+	timeout: 3000,
+}, async (t) => {
+	const x = await setup(t);
+	x.slow.setResponses([
+		fauxAssistantMessage(
+			[{ type: "thinking", thinking: "private reasoning" }],
+			{
+				stopReason: "error",
+				errorMessage: `Provider rejected the request. ${"x".repeat(4000)} end of diagnostic`,
+				responseId: "private metadata",
+			},
+		),
+	]);
+	x.quick.setResponses([fauxAssistantMessage("sibling answer")]);
+	await x.start([...jobs, { seat: "offline", question: "Try offline" }]);
+	const result = await x.result();
+	assert.equal(result.error, false);
+	const [failed, okay, offline] = JSON.parse(result.text) as DispatchResult[];
+	assert.equal(failed?.answer, null);
+	assert.ok(failed?.error);
+	assert.match(
+		failed.error,
+		/^Provider rejected the request\. .*\(model_error\)$/,
+	);
+	assert.doesNotMatch(failed.error, /end of diagnostic|private/);
+	assert.ok(failed.error.length < 1000);
+	assert.equal(offline?.answer, null);
+	assert.match(offline?.error ?? "", /No model.*\(no_model\)/i);
+	assert.equal(okay?.answer, "sibling answer");
+});
+
+test("dispatch shows a readable failure once when the detail repeats the reason", {
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
 	x.slow.setResponses([
 		fauxAssistantMessage("", {
 			stopReason: "error",
-			errorMessage: "provider refused",
+			errorMessage: "  model_error  ",
 		}),
 	]);
-	x.quick.setResponses([fauxAssistantMessage("sibling answer")]);
-	await x.start();
-	const result = await x.result();
-	assert.equal(result.error, false);
-	const [failed, okay] = JSON.parse(result.text) as DispatchResult[];
+	await x.start([jobs[0]]);
+	const [failed] = JSON.parse((await x.result()).text) as DispatchResult[];
 	assert.equal(failed?.answer, null);
-	assert.match(failed?.error ?? "", /error|failed/i);
-	assert.equal(okay?.answer, "sibling answer");
+	assert.match(failed?.error ?? "", /The model request failed/i);
+	assert.equal(failed?.error?.match(/model_error/g)?.length, 1);
 });
 
 test("a new dispatch child answers after 65 tool rounds despite its parent's cap", {

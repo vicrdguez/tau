@@ -6,6 +6,7 @@ import {
 	holdingBasis,
 	holdingSubject,
 	resumption,
+	stallEvidence,
 } from "../../holding.ts";
 import { agentKey, subject, token } from "../../kernel/ids.ts";
 import {
@@ -1408,7 +1409,7 @@ export const design: Lane<State> = {
 			e.token === turn.token
 		) {
 			const cause = turn.token.replace("@", "/");
-			const evidence = [e.cause, e.lastWords].join(": ");
+			const evidence = stallEvidence(e);
 			const basis = holdingBasis({
 				goal: goal(s),
 				scope: "design",

@@ -33,6 +33,7 @@ export type KernelEvent =
 			agent: AgentKey;
 			token: Token;
 			cause: "failed" | "stopped" | "unfulfilled";
+			failure?: string;
 			lastWords: string;
 			refusal?: string;
 	  };

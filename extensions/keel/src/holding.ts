@@ -42,5 +42,13 @@ export function holdingAsk(
 	};
 }
 
+type Stall = Extract<KernelEvent, { kind: "agent_stalled" }>;
+export const stallCause = ({ cause, failure }: Stall) =>
+	failure ? `${cause}: ${failure}` : cause;
+export const stallEvidence = (stall: Stall) =>
+	[stallCause(stall), stall.lastWords]
+		.filter(Boolean)
+		.join(stall.failure ? "\n" : ": ");
+
 export const directions = (fact: Extract<KernelEvent, { kind: "answered" }>) =>
 	fact.annotations.map((a) => `${a.n}. ${a.text}`).join("\n");

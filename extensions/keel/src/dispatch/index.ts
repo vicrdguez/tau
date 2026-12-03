@@ -12,6 +12,7 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, obj, str } from "tau/schema";
+import { submissionFailure } from "./failure.ts";
 
 const MAX_JOBS = 8;
 const TOOL = "dispatch";
@@ -166,7 +167,10 @@ export async function fanOut<J extends DispatchJob>(
 					ctx,
 				);
 				const settled = await submission.wait(ctx);
-				if (settled.status === "unanswered") return failure(settled.reason);
+				if (settled.status === "unanswered")
+					return failure(
+						await owner.commit((tx) => submissionFailure(tx, settled), ctx),
+					);
 				const entryId = settled.answer;
 				const answer =
 					entryId === undefined
