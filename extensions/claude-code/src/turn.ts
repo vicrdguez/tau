@@ -272,7 +272,8 @@ export function step(s: State, m: SDKMessage): Step {
 			: fail(s, "Claude Code stream ended before message_stop");
 	}
 	if (m.type !== "stream_event" || m.parent_tool_use_id) return next(s);
-	const e = m.event;
+	const e = m.event as Frame | { type: "ping" };
+	if (e.type === "ping") return next(s);
 	if (e.type === "message_start") {
 		if (s.phase !== "initial")
 			return fail(s, "Unexpected second Claude Code message");
