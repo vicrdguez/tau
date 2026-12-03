@@ -213,6 +213,34 @@ export class Projects {
 		});
 	}
 
+	removeExtensions(
+		name: string,
+		names: readonly string[],
+		catalogue: Catalogue,
+	): Promise<ProjectView> {
+		return this.#serial(name, async () => {
+			const open = this.#open.get(name);
+			if (open === undefined) throw new Error(`${name} is not open`);
+			const previous = open.record.extensions;
+			const requested = new Set(names);
+			const extensions = previous.filter((n) => !requested.has(n));
+			if (extensions.length < previous.length) {
+				await open.store.harness.commit(async (tx) => {
+					(await tx.doc(ProjectDoc)).extensions = [...extensions];
+				}, context);
+				open.record = { ...open.record, extensions };
+				for (const n of previous) {
+					if (!requested.has(n) || builtInExtensions.some((e) => e.name === n))
+						continue;
+					const extension = open.registry.snapshot().extension(n);
+					if (extension !== undefined) open.registry.uninstall(extension);
+				}
+				open.selection.defaults = catalogue.defaults(open.record.extensions);
+			}
+			return this.view(open.record, catalogue);
+		});
+	}
+
 	/** Calls `join` for each project that a later `bind` opens, until the returned function is called. */
 	onBind(join: (project: OpenProject) => void): () => void {
 		this.#joined.add(join);

@@ -283,6 +283,18 @@ export const calls: Readonly<Record<string, Call>> = {
 			},
 		}),
 	),
+	removeExtensions: structuralProject(
+		obj({ project, extensions: arr(str()) }),
+		async (host, _device, input, _open, catalogue) => ({
+			result: {
+				project: await host.projects.removeExtensions(
+					input.project,
+					input.extensions,
+					catalogue,
+				),
+			},
+		}),
+	),
 	options: structuralProject(
 		obj({ project }),
 		async (_host, _device, _input, open, catalogue) => {

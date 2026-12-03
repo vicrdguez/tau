@@ -38,21 +38,28 @@ for (const second of [
 	"options",
 	"bind",
 	"addExtensions",
+	"removeExtensions",
 ] as const) {
 	test(`a held setOptions orders ${second} server-wide`, {
 		timeout: 5000,
 	}, async (t) => {
+		const call = calls[second];
+		assert.ok(call, `${second} must be registered`);
 		const entered = latch();
 		const held = latch();
 		let holding = false;
 		let probing = false;
 		let started = false;
 		const pending: Promise<unknown>[] = [];
-		for (const method of ["bind", "addExtensions"] as const) {
-			const original = Projects.prototype[method];
+		if (
+			second === "bind" ||
+			second === "addExtensions" ||
+			second === "removeExtensions"
+		) {
+			const original = Projects.prototype[second];
 			t.mock.method(
 				Projects.prototype,
-				method,
+				second,
 				function (this: Projects, ...args: unknown[]) {
 					if (probing) started = true;
 					return Reflect.apply(original, this, args);
@@ -86,8 +93,6 @@ for (const second of [
 			await entered.promise;
 			probing = true;
 			const accepted = latch();
-			const call = calls[second];
-			assert.ok(call);
 			const dispatch = call.dispatch;
 			t.mock.method(
 				call,
@@ -106,8 +111,8 @@ for (const second of [
 						? { project: "q", workflow: "flow" }
 						: second === "bind"
 							? { project: "r", workdir: "/r", extensions: [] }
-							: second === "addExtensions"
-								? { project: "q", extensions: ["notes"] }
+							: second === "addExtensions" || second === "removeExtensions"
+								? { project: "q", extensions: ["flow", "notes"] }
 								: { project: "q" };
 			const next = s.call(second, body).then((r) => {
 				finished = true;
@@ -308,7 +313,8 @@ test("close finishes the running structural call and refuses waiting and new cal
 		await setImmediate();
 		assert.equal(closed, false);
 		assert.equal(
-			(await s.call("options", { project: "p" })).body.refused?.code,
+			(await s.call("removeExtensions", { project: "p", extensions: ["flow"] }))
+				.body.refused?.code,
 			"busy",
 		);
 		held.release();

@@ -8,6 +8,7 @@ const bodies: Record<(typeof CALLS)[number], object> = {
 	projects: {},
 	bind: { project: "p", workdir: "/tmp/p", extensions: [] },
 	addExtensions: { project: "nope", extensions: [] },
+	removeExtensions: { project: "nope", extensions: [] },
 	options: { project: "nope" },
 	setOptions: { project: "nope", extension: "x", patch: {} },
 	create: { project: "nope", model: "faux/a" },
