@@ -250,13 +250,16 @@ async function check(
 			assert.deepEqual(bound.project.missing, []);
 			const projects = await post(url, "projects", {}, token);
 			assert.deepEqual(projects.items[0].missing, []);
+			const { items: models } = await post(url, "models", {}, token);
+			const model = models[0]?.model;
+			assert.ok(model, "expected an installed chat model for W2");
 			await post(
 				url,
 				"setOptions",
 				{
 					project: "p",
 					extension: "w2",
-					patch: { model: "anthropic/claude-sonnet-4-5" },
+					patch: { model },
 				},
 				token,
 			);

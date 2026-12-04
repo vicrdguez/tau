@@ -131,7 +131,7 @@ test("input after role in the same commit is refused", async (t) => {
 	await assert.rejects(
 		h.commit(async (tx) => {
 			await role(tx, settings, { kind: "ownerless" });
-			await existing.submit(tx, {
+			await existing.admit(tx, {
 				type: "input",
 				content: "Not in this commit.",
 			});

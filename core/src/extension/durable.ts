@@ -38,9 +38,9 @@ export {
 	GenerationTask,
 	Harness,
 	hook,
+	hookTask,
 	LiveDoc,
 	MemoryStorage,
-	runEndTask,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";

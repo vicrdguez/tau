@@ -17,9 +17,9 @@ import {
 	type EntryId,
 	GenerationTask,
 	hook,
+	hookTask,
 	type PhaseHandler,
 	type RunningTask,
-	runEndTask,
 	type TaskRuntime,
 	type Tx,
 } from "tau/durable";
@@ -192,7 +192,7 @@ export const designAnswer = single<
 		}
 		if (task.input.choice === "revise") {
 			await configure(tx, k, modelChoice(o.designer));
-			await designer?.submit(tx, {
+			await designer?.admit(tx, {
 				type: "input",
 				content: await withAnnotationImages(
 					tx,
@@ -311,7 +311,7 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 				if (design === undefined)
 					throw new Error(`No design entry ${accepted.design}`);
 				const notes = await annotationsOf(tx, accepted.decision);
-				await handle?.submit(tx, {
+				await handle?.admit(tx, {
 					type: "input",
 					content: await withAnnotationImages(
 						tx,
@@ -364,7 +364,7 @@ export const reviewStart = single<{ build: EntryId; reviewer: ConversationId }>(
 				throw new Error("The build or its design entry is missing.");
 			const o = await W1Options.read(tx);
 			await configure(tx, R, modelChoice(o.reviewer));
-			await handle?.submit(tx, {
+			await handle?.admit(tx, {
 				type: "input",
 				content: reviewInput({
 					sha: candidate.sha,
@@ -408,7 +408,7 @@ export const fixStart = single<{
 			throw new Error(`No review entry ${task.input.review}`);
 		const o = await W1Options.read(tx);
 		await configure(tx, I, modelChoice(o.implementer));
-		await handle?.submit(tx, {
+		await handle?.admit(tx, {
 			type: "input",
 			content: fixInput({
 				sha: review.data.sha,
@@ -529,7 +529,7 @@ export const retry = single<DecisionInput<"retry" | "abort">>(
 			const notes = (await annotationsOf(tx, id))
 				.map((a) => `- ${a.text}`)
 				.join("\n");
-			await handle?.submit(tx, {
+			await handle?.admit(tx, {
 				type: "input",
 				content: retryInput({ decision: id, notes: notes || "(none)" }),
 				requestId: id,
@@ -639,6 +639,6 @@ export const ensureHandoff = single<{ answer: EntryId }>(
 
 export const ensureHandoffHook = hook(GenerationTask, {
 	afterRun: (run) => ({
-		tasks: [runEndTask(ensureHandoff, { answer: run.answer })],
+		tasks: [hookTask(ensureHandoff, { answer: run.answer })],
 	}),
 });

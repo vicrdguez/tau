@@ -595,7 +595,7 @@ export const calls: Readonly<Record<string, Call>> = {
 								"This conversation's model does not accept images.",
 							);
 					}
-					const id = await conversation.submit(tx, {
+					const id = await conversation.admit(tx, {
 						...draft,
 						content: [
 							{ type: "text", text: input.text },

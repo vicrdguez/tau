@@ -471,7 +471,7 @@ export function makeTasks(hooks: Hooks) {
 						(await tx.doc(LiveDoc, input.conversation)).run
 					)
 						attempt = "repeat";
-					await handle.submit(tx, draft(input, attempt));
+					await handle.admit(tx, draft(input, attempt));
 					return { status: "running", checkpoint: { phase: "watch", attempt } };
 				}, ctx);
 			},
@@ -499,7 +499,7 @@ export function makeTasks(hooks: Hooks) {
 							stranded = true;
 							if (!(await openAgent(tx, input))) return completed;
 							if (attempt === "first") {
-								await handle.submit(tx, draft(input, "continue"));
+								await handle.admit(tx, draft(input, "continue"));
 								return {
 									status: "running",
 									checkpoint: { phase: "watch", attempt: "continue" },
