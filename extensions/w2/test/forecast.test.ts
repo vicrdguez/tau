@@ -149,6 +149,51 @@ test("publishing tools declare safe replay and sequential model-only calls", () 
 	}
 });
 
+for (const name of ["record_forecast", "revise_forecast"]) {
+	test(`${name} refuses malformed keys before saving a forecast or timer`, async (t) => {
+		const f = await open();
+		t.after(() => f.h.close(context));
+		for (const key of ["release\ud800", "release\udc00", "release\0"]) {
+			const entries = await f.call(name, args(START + 1_000, 0.7, key));
+			const result = entries.findLast(
+				(entry) => entry.kind === "pi.tool-result",
+			);
+			const data = result?.data as
+				| { diagnostics?: { code?: string }[] }
+				| undefined;
+			assert.ok(
+				data?.diagnostics?.some((d) => d.code === "invalid_arguments"),
+				JSON.stringify(key),
+			);
+			assert.deepEqual(await f.forecasts(), []);
+			assert.deepEqual(await f.tasks(), []);
+		}
+	});
+}
+
+test("empty and astral forecast keys survive recording, revision, and the due decision", async (t) => {
+	const f = await open();
+	t.after(() => f.h.close(context));
+	const resolveBy = START + 1_000;
+	for (const key of ["", "release 🚀"]) {
+		await f.call("record_forecast", args(resolveBy, 0.7, key));
+		await f.call("revise_forecast", args(resolveBy, 0.6, key));
+	}
+	const forecasts = await f.forecasts();
+	assert.equal(forecasts.length, 4);
+	const timers = await f.sleeping();
+	f.clock.advance(resolveBy);
+	for (const timer of timers) await f.finished(timer.id);
+	assert.equal(
+		(await f.read(`${f.subject(f.root.id, "")}#1`))?.basis,
+		forecasts[1]?.id,
+	);
+	assert.equal(
+		(await f.read(`${f.subject(f.root.id, "release 🚀")}#1`))?.basis,
+		forecasts[3]?.id,
+	);
+});
+
 test("revision withdraws an open round at once; an obsolete answer and live-timer mismatch do nothing", async (t) => {
 	const f = await open();
 	t.after(() => f.h.close(context));

@@ -215,6 +215,10 @@ const hasImageInput = (model: Model<Api> | undefined) =>
 const DEFAULT_LIMIT = 50;
 
 const project = str({ pattern: PROJECT });
+const requestIdSchema = str({
+	minLength: 1,
+	pattern: String.raw`^[^\u0000\uD800-\uDFFF]*$`,
+});
 const id = int({ minimum: 1 });
 const cursor = opt(str());
 const limit = opt(int({ minimum: 1 }));
@@ -543,7 +547,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			image: opt(
 				obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
 			),
-			requestId: str({ minLength: 1 }),
+			requestId: requestIdSchema,
 			whenBusy: opt(oneOf(["steer", "followUp"])),
 			whenIdle: opt(oneOf(["reject"])),
 		}),
@@ -626,7 +630,7 @@ export const calls: Readonly<Record<string, Call>> = {
 		}),
 	),
 	continue: unary(
-		obj({ project, conversation: id, requestId: str({ minLength: 1 }) }),
+		obj({ project, conversation: id, requestId: requestIdSchema }),
 		inConversation(true, async (_host, device, input, conversation) => {
 			try {
 				const submission = await conversation.submit(

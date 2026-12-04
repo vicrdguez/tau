@@ -5,7 +5,7 @@ import { Book, Forecast, Recorded, Resolved, Revised } from "./book.ts";
 import { due } from "./tasks.ts";
 
 const parameters = obj({
-	key: str(),
+	key: str({ pattern: String.raw`^[^\u0000\uD800-\uDFFF]*$` }),
 	text: str(),
 	p: num({ minimum: 0, maximum: 1 }),
 	resolveBy: int(),

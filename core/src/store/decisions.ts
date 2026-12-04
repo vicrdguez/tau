@@ -64,6 +64,8 @@ type Stored = Common &
 	);
 type StoredAnswer = Extract<Stored, { status: "answered" }>;
 
+const malformedIdentity = (value: string) =>
+	value.includes("\0") || /\p{Surrogate}/u.test(value);
 const always = () => true;
 const Decisions = defineDocFamily<{ record?: Stored }, null>({
 	kind: "tau.decision",
@@ -109,6 +111,10 @@ export async function request<
 >(tx: Tx, draft: RequestDraft<C, S, R, H>): Promise<Decision<C>> {
 	if (draft.subject === "")
 		throw new TypeError("A decision subject must not be empty.");
+	if (malformedIdentity(draft.subject))
+		throw new TypeError(
+			"A decision subject must not contain NUL or lone surrogates.",
+		);
 	const open = await tx.doc(Open);
 	const slot = own(open, draft.subject);
 	const current = slot && (await tx.doc(Decisions, slot.id, null));
@@ -352,6 +358,7 @@ export async function watchOpen(
 }
 
 async function member(tx: Tx, id: string) {
+	if (malformedIdentity(id)) return undefined;
 	const match = /^(.+)#([1-9][0-9]*)$/.exec(id);
 	if (!match?.[1] || !match[2]) return undefined;
 	const last = own(await tx.doc(Next), match[1]) ?? 0;

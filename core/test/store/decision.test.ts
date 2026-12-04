@@ -90,6 +90,19 @@ test("request rejects an empty subject without opening a decision or writing", a
 	assert.equal(s.commits(), before);
 });
 
+test("request rejects malformed subjects without changing the valid decision they could alias", async () => {
+	const s = await setup();
+	const draft = await s.draft({ subject: "test:\ufffd" });
+	const opened = await s.ask(draft);
+	const before = s.commits();
+	for (const subject of ["test:\ud800", "test:\udc00", "test:\0"]) {
+		await assert.rejects(s.ask({ ...draft, subject }), TypeError);
+	}
+	assert.deepEqual(await s.read(opened.id), opened);
+	assert.deepEqual(Object.keys(await openList(s.store)), [draft.subject]);
+	assert.equal(s.commits(), before);
+});
+
 test("an equal draft returns the open decision and writes nothing, whatever requestedAt", async () => {
 	const s = await setup();
 	const draft = await s.draft();
