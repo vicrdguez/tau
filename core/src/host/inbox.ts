@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import type { Op } from "@earendil-works/chord/delta";
+import { type Op, opAt } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type {
 	WatchCall,
@@ -13,11 +13,6 @@ type Listener = (
 	call: WatchCall<JsonValue>,
 	c: typeof context,
 ) => Promise<void>;
-
-const under = (project: string, op: Op): Op =>
-	op[0] === "r"
-		? ["s", [project], op[1]]
-		: ([op[0], [project, ...op[1]], ...op.slice(2)] as unknown as Op);
 
 /** The open lists of every project, each under its project's name, as one watch. A project that a later `bind`
  * opens arrives as an `s` op. One store's failed watch ends the whole watch as failed. */
@@ -60,7 +55,7 @@ export async function watchInbox(
 				return end({ kind: "failed", error: call.error });
 			if (call.ops.length === 0) return;
 			value = { ...value, [project]: call.value };
-			await push(call.ops.map((op) => under(project, op)));
+			await push(call.ops.map((op) => opAt([project], op)));
 		});
 		void watch.closed.then((result) => {
 			if (result.kind !== "stopped") end({ kind: "failed", error: result });

@@ -364,10 +364,10 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 			fauxAssistantMessage("one"),
 			fauxAssistantMessage("two"),
 		]);
-		const first = await send(s, bare, "r1");
-		const again = await send(s, bare, "r1");
-		const other = await send(s, bare, "r1", {}, phone);
-		assert.equal(first.body.result.submission.requestId, "client:laptop:r1");
+		const first = await send(s, bare, "r🚀");
+		const again = await send(s, bare, "r🚀");
+		const other = await send(s, bare, "r🚀", {}, phone);
+		assert.equal(first.body.result.submission.requestId, "client:laptop:r🚀");
 		assert.equal(first.body.result.submission.type, "input");
 		assert.equal(
 			again.body.result.submission.id,
@@ -377,7 +377,7 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 			other.body.result.submission.id,
 			first.body.result.submission.id,
 		);
-		assert.equal(other.body.result.submission.requestId, "client:phone:r1");
+		assert.equal(other.body.result.submission.requestId, "client:phone:r🚀");
 		await idle(s, bare);
 
 		const count = async () =>
@@ -429,6 +429,35 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 	}
 });
 
+test("input and continue refuse malformed request IDs as bad requests", async (t) => {
+	const s = await start();
+	t.after(() => s.close());
+	await project(s, []);
+	const conversation = await create(s, { model: "faux/a" });
+	for (const [call, fields] of [
+		["input", { text: "hi" }],
+		["continue", {}],
+	] as const) {
+		await t.test(call, async () => {
+			for (const requestId of ["a\0b", "a\ud800b", "a\udc00b"]) {
+				const reply = await s.call(call, {
+					project: "p",
+					conversation,
+					requestId,
+					...fields,
+				});
+				assert.equal(reply.status, 400, JSON.stringify(requestId));
+				assert.equal(reply.body.refused?.code, "bad_request");
+				assert.ok(
+					reply.body.refused?.errors.some(
+						(e: { path: string }) => e.path === "/requestId",
+					),
+				);
+			}
+		});
+	}
+});
+
 test("continue answers a failed run and refuses a busy one, and each stop ends the run working then", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
 	try {
@@ -450,10 +479,10 @@ test("continue answers a failed run and refuses a busy one, and each stop ends t
 		const resumed = await s.call("continue", {
 			project: "p",
 			conversation: bare,
-			requestId: "c1",
+			requestId: "c🚀",
 		});
 		assert.equal(resumed.body.result.submission.type, "continue");
-		assert.equal(resumed.body.result.submission.requestId, "client:laptop:c1");
+		assert.equal(resumed.body.result.submission.requestId, "client:laptop:c🚀");
 		await idle(s, bare);
 		assert.equal((await view(s, bare)).docs["pi.live"].runFailure, undefined);
 

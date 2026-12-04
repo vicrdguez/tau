@@ -17,6 +17,8 @@ Use `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minim
 | Task | `w2.score` | Apply the human answer |
 | Decision | Resolve forecast | Choose `yes`, `no`, `void`, or `not yet` |
 
+Forecast keys must contain neither NUL nor unpaired UTF-16 surrogates. W2 uses the key in the decision ID when the forecast comes due.
+
 1. The agent records a forecast and W2 schedules a background task.
 2. When it is due, W2 asks the human to resolve it.
 3. A yes or no answer records a Brier score. Void records no score. Not yet schedules another request seven days after the answer.

@@ -101,8 +101,8 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `defineTask` | value | `@earendil-works/pi-durable` |
 | `defineTool` | value | `@earendil-works/pi-durable` |
 | `hook` | value | `@earendil-works/pi-durable` |
+| `hookTask` | value | `@earendil-works/pi-durable` |
 | `openNodeSqliteStorage` | value | `@earendil-works/pi-durable/storage/sqlite/node` |
-| `runEndTask` | value | `@earendil-works/pi-durable` |
 
 ## `tau/schema`
 

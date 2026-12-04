@@ -72,7 +72,7 @@ export type RequestDraft<
 };
 ```
 
-The caller supplies the time and a typed basis from an entry read or append. `request` stores the basis ID rather than its text. An empty subject makes `request` throw `TypeError` before it changes any documents.
+The caller supplies the time and a typed basis from an entry read or append. `request` stores the basis ID rather than its text. A subject must be nonempty and contain neither NUL nor unpaired UTF-16 surrogates. `request` throws `TypeError` for an invalid subject before it changes any documents.
 
 | Open decision for the subject | Result |
 | --- | --- |
@@ -145,7 +145,7 @@ The core does not emit events for decisions. An extension can emit its own event
 
 ## Commit order
 
-Within a commit, table reads come first, followed by at most one `submit(tx, draft)` and then table writes. `emit`, entry appends, task creation, and conversation creation are table writes. Document reads and writes can occur anywhere in that order. For example, a commit can submit first, append the basis entry, and then call `request`.
+Within a commit, table reads come first, followed by at most one `admit(tx, draft)` and then table writes. `emit`, entry appends, task creation, and conversation creation are table writes. Document reads and writes can occur anywhere in that order. For example, a commit can submit first, append the basis entry, and then call `request`.
 
 ## Tests
 

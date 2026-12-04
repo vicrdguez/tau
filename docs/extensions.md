@@ -133,6 +133,8 @@ Read options at use and persist the values that external effects depend on becau
 
 ### Create and submit to conversations in order
 
+When updating an extension from pi-durable 1.5.2, rename `submit(tx, draft)` to `admit(tx, draft)` and import `hookTask` instead of `runEndTask` from `tau/durable`. Outside a transaction, keep using `submit(draft, context)`.
+
 Build submissions from stored causes and use the cause ID as `requestId`. A rerun must not submit different or duplicate input. Name a newly dispatched conversation in its event so clients have its ID to join the agent.
 
 Create and configure a conversation in one commit, then submit its first input in a later commit. Submission cannot follow the conversation table write in the same commit. To submit to an existing role, obtain its handle before the commit, then configure it before submitting:
@@ -141,7 +143,7 @@ Create and configure a conversation in one commit, then submit its first input i
 const handle = await runtime.conversation(conversationId, context);
 await runtime.commit(async tx => {
 	await configure(tx, conversationId, modelChoice(model));
-	await handle?.submit(tx, { type: "input", content, requestId: causeId });
+	await handle?.admit(tx, { type: "input", content, requestId: causeId });
 }, context);
 ```
 

@@ -197,7 +197,7 @@ import { obj, str } from "tau/schema";
 export const extension = defineExtension({name: "local"});
 export const options = defineOptions("local", obj({key: str({format: "secret"})}));
 const instructions = prose(import.meta.dirname, "agent.md", [])({});
-export const entry = {model: {provider: "anthropic", modelId: "claude-sonnet-4-5"}, extensions: [extension], instructions};
+export const entry = {model: {provider: "anthropic", modelId: "claude-sonnet-4-6"}, extensions: [extension], instructions};
 `;
 	try {
 		const token = await pair(env, server.url, "reload");
