@@ -6,5 +6,8 @@
 - `build` must send the coordinator the item and routing note, and return an already verifying or queued build to Build. An invalid route must not claim the item.
 - `take` claims an open item for the current work without giving the coordinator authority to build it. Actions on taken, done, or dropped items must fail. Cancelling or declining a taking work must park its items.
 - `take` and `split` must not bypass the owner for a parked item. `unpark` must refuse a missing or non-parked item. `leave_parked` changes no routing. Only the current `start` decision can transfer a parked item, and another `start` while it is taken must not spawn again.
+- A hand-over must include this work's unrouted filings, routed items, and parked items with the designer's routing notes. Do not include unrelated work's findings.
+- Reject must create one numbered item filed by the owner, citing the decision and landed SHA. Exactly one follow-up work must take it and receive the notes. Reject must leave trunk at the landed SHA.
+- Accept and reject must finish the closing work's taken items. Cancel and decline must park them. Other works' items must keep their status.
 - `backlog` must show open, parked, and taken items with filer and text, newest first. Search must be case-insensitive. Each page and text excerpt must be bounded. Closed arena roles must not get the tool.
 - A proposal during Build must retain the bound design while the owner reviews it. An item merge can advance the private ref, but `finish` must fail and trunk must not move. Approval must send the coordinator the new document and a summary of changed sections. Decline must leave the last binding in force.
