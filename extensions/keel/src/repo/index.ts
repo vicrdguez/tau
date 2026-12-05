@@ -231,6 +231,7 @@ export function readPublishable(
 	repo: RepoInfo,
 	worker: Worker,
 	inheritedTrunk: Sha | null = null,
+	policy: "all" | "guidance" = "all",
 ): Promise<PublishResult> {
 	return report(async (): Promise<PublishResult> => {
 		workerSpec(repo, worker);
@@ -262,6 +263,7 @@ export function readPublishable(
 				"--",
 				":(top,icase,literal).keel/principles",
 				":(top,icase,literal).keel/playbooks",
+				...(policy === "all" ? [":(top,icase,literal).keel/checks.json"] : []),
 			),
 		).sort();
 		const at = await g.head(worker.branch);
