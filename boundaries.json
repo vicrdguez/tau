@@ -14,6 +14,13 @@
 			"tau": ["./testing"]
 		}
 	},
+	"tau-memory": {
+		"extension": true,
+		"tau": [".", "./durable", "./schema"],
+		"testOnly": {
+			"tau": ["./chord", "./testing"]
+		}
+	},
 	"tau-webkit": {
 		"extension": true,
 		"tau": [".", "./durable", "./schema", "./chord", "./telemetry"],
