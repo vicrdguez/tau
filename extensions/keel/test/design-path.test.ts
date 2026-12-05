@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { glob, readFile, symlink } from "node:fs/promises";
+import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { conversationName, decision, type Annotation } from "tau";
+import { type TestContext, test } from "node:test";
+import { type Annotation, conversationName, decision } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
-	CodingTools,
 	Codemode,
+	CodingTools,
 	createRegistry,
-	MemoryStorage,
+	type Extension,
 	type JsonObject,
-	type ToolExecutionApi,
+	MemoryStorage,
+	openNodeSqliteStorage,
 	type Tx,
 } from "tau/durable";
 import {
@@ -21,10 +23,11 @@ import {
 	fauxToolCall,
 	openStore,
 } from "tau/testing";
-import { settings } from "../src/roles.ts";
 import { entry, extension, options } from "../src/extension.ts";
-import { WorkDoc, InputEntry, SeatDoc } from "../src/work.ts";
+import { settings } from "../src/roles.ts";
+import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
 import { git, tempRepo } from "./fixtures/repo.ts";
+import { latch } from "./toy.ts";
 
 const call = (name: string, args: JsonObject) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -34,14 +37,19 @@ const grounded = {
 	route: "precedent",
 };
 const idle = fauxAssistantMessage("Waiting for the owner.");
-async function setup(t: TestContext, cwd: string | null = process.cwd()) {
+async function setup(
+	t: TestContext,
+	cwd: string | null = process.cwd(),
+	installed: Extension = extension,
+	file?: string,
+) {
 	const registry = createRegistry();
-	for (const e of [Codemode, CodingTools, extension]) registry.install(e);
+	for (const e of [Codemode, CodingTools, installed]) registry.install(e);
 	const provider = fauxProvider(),
 		models = createModels();
 	models.setProvider(provider.provider);
 	const store = await openStore(
-		new MemoryStorage(),
+		file ? await openNodeSqliteStorage(file) : new MemoryStorage(),
 		{ registry, models, settings: { afterFailedRun: "keep" } },
 		ctx,
 	);
@@ -62,7 +70,9 @@ async function setup(t: TestContext, cwd: string | null = process.cwd()) {
 		(await root.entries({}, 200, undefined, ctx)).items;
 	async function settle() {
 		for (;;) {
-			const tasks = (await h.inspect(ctx)).tasks;
+			const tasks = (await h.inspect(ctx)).tasks.filter(
+				({ record }) => record.kind !== "keel.owner-watch",
+			);
 			if (!tasks.length) return;
 			for (const { record } of tasks) {
 				const end = await h.waitForTask(record.id, ctx);
@@ -124,13 +134,20 @@ async function setup(t: TestContext, cwd: string | null = process.cwd()) {
 }
 
 test("the owner reviews changes and notes on the old basis, but binds the new proposal", async (t) => {
-	const s = await setup(t);
+	const dir = await mkdtemp(join(tmpdir(), "keel-review-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	let s = await setup(t, dir, extension, file);
 	const first = "# Format\nCSV\n# Removed\nRetire this.",
 		second = "# Format\nTSV\n# Added\nKeep the header.";
 	await s.run(call("ground", grounded), call("propose", { document: first }));
 	const d = await s.ask("design");
+	const firstStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
 	assert.ok(d.text.endsWith(first));
 	assert.equal(await conversationName(s.h, s.root.id, ctx), "Export books");
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal((await s.ask("design")).id, d.id);
 	const start = d.text.indexOf("CSV");
 	await s.answer(
 		"design",
@@ -139,6 +156,8 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 		call("propose", { document: second }),
 	);
 	const revised = await s.ask("design");
+	const reviewStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.notEqual(reviewStamp, firstStamp);
 	for (const expected of [
 		/changed[^\n]*Format/i,
 		/removed[^\n]*Removed/i,
@@ -150,6 +169,11 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.ok(revised.text.endsWith(second));
 	await s.answer("design", "approve");
 	const w = await s.work();
+	assert.notEqual(
+		(await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp,
+		reviewStamp,
+		"binding retires the reviewing turn",
+	);
 	const docs = (await s.entries()).filter((e) => e.kind === "keel.document");
 	assert.equal(docs.length, 2);
 	assert.equal(w?.design.bindings[0]?.document, docs[0]?.id);
@@ -216,39 +240,65 @@ test("Ground resolves exact immutable references before adopting", async (t) => 
 		ground(`git:${sha}:book`),
 		call("propose", { document: "The book format." }),
 	);
-	assert.equal((await s.work())?.design.bindings[0]?.route, "reference");
+	const ref = (await s.work())?.design.bindings[0];
+	assert.equal(ref?.route, "reference");
+	assert.ok(ref);
+	await s.run(ground(`entry:${s.root.id}/${ref.document}`), idle);
+	assert.equal((await s.work())?.design.route?.route, "reference");
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Another design" }),
+	);
+	const review = await s.ask("design");
+	await s.answer("design", "approve");
+	await s.run(ground(`decision:${review.id}`), idle);
+	assert.deepEqual((await s.work())?.design.route, {
+		route: "reference",
+		reference: `decision:${review.id}`,
+	});
 });
 
 test("a delayed first execution uses the stamp at its assistant, and replay uses its receipt", async (t) => {
-	const s = await setup(t);
-	await s.run(
-		call("ground", grounded),
-		call("principle", { name: "model-the-domain" }),
-		call("propose", { document: "First" }),
+	let stale = false;
+	const replies: unknown[] = [];
+	const s = await setup(t, process.cwd(), {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "propose"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							if (stale)
+								await api.commit(async (tx) => {
+									// Reproduce the raw history a delayed tool sees after another situation was placed.
+									const seat = await tx.doc(SeatDoc, api.conversationId);
+									const stamp = seat.stamp! + 1;
+									seat.stamp = stamp;
+									await tx.appendEntry(InputEntry, api.conversationId, {
+										data: { stamp },
+									});
+								}, ctx);
+							const first = await tool.execute(args, api, ctx);
+							replies.push(first);
+							if (!stale) replies.push(await tool.execute(args, api, ctx));
+							return first;
+						},
+					},
+		),
+	});
+	await s.run(call("ground", grounded), call("propose", { document: "First" }));
+	assert.equal(replies.length, 2);
+	assert.deepEqual(replies[0], replies[1]);
+	stale = true;
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document: "Delayed" }),
+		idle,
 	);
-	const tasks = await s.commit((tx) =>
-		tx.scanTasks({ conversationId: s.root.id, kind: "pi.tool" }, 100),
-	);
-	const modelTask = (name: string) =>
-		tasks.items.find((x) => JSON.stringify(x.input).includes(`\"${name}\"`))!;
-	const publish = extension.tools!.find((t) => t.name === "propose")!;
-	await s.answer("design", "revise", [], idle);
-	const execute = (name: string) =>
-		publish.execute(
-			{ document: "Delayed" },
-			{
-				conversationId: s.root.id,
-				taskId: modelTask(name).id,
-				commit: s.commit,
-				now: Date.now,
-				snapshot: s.h.snapshot.bind(s.h),
-			} as ToolExecutionApi,
-			ctx,
-		);
-	const replay = await execute("propose");
-	assert.ok("output" in replay && !replay.isError);
-	const delayed = await execute("principle");
-	assert.ok("output" in delayed && delayed.isError);
+	assert.equal((replies.at(-1) as { isError: boolean }).isError, true);
 	assert.equal(
 		(await s.entries()).filter((e) => e.kind === "keel.document").length,
 		1,
@@ -278,13 +328,13 @@ test("a delivery that cannot run opens a cause-specific stuck decision and retry
 	);
 });
 
-test("stopping the adopted designer exposes retry and cancel", {
+test("stopping a later owner-initiated designer run exposes retry and cancel", {
 	timeout: 5000,
 }, async (t) => {
 	const s = await setup(t);
-	const entered = Promise.withResolvers<void>();
+	await s.run(call("ground", grounded), idle);
+	const entered = latch<void>();
 	s.provider.setResponses([
-		call("ground", grounded),
 		async (_, opts) => {
 			entered.resolve();
 			await new Promise<void>((resolve) =>
@@ -298,6 +348,14 @@ test("stopping the adopted designer exposes retry and cancel", {
 	await s.root.submit({ type: "input", content: "Design this" }, ctx);
 	await entered.promise;
 	await s.root.abort(ctx);
+	for (
+		let i = 0;
+		!Object.keys((await s.work())!.asked).some((k) => k.startsWith("stuck:"));
+		i++
+	) {
+		assert.ok(i < 100, "no stopped-run decision");
+		await new Promise((r) => setTimeout(r, 5));
+	}
 	await s.settle();
 	assert.match((await s.ask("stuck")).text, /abort|stop/i);
 });
@@ -311,8 +369,8 @@ test("an owner answer stranded behind a failed designer run is reported with its
 		call("ask", { question: "A colour?", choices: ["blue"] }),
 		idle,
 	);
-	const entered = Promise.withResolvers<void>(),
-		release = Promise.withResolvers<void>();
+	const entered = latch<void>(),
+		release = latch<void>();
 	s.provider.setResponses([
 		async () => {
 			entered.resolve();
@@ -347,19 +405,32 @@ test("an owner answer stranded behind a failed designer run is reported with its
 	}
 	release.resolve();
 	await s.settle();
-	assert.match((await s.ask("stuck")).text, /queued|stranded/i);
+	const stucks = Object.entries((await s.work())!.asked).filter(([key]) =>
+		key.startsWith("stuck:"),
+	);
+	const reasons = await s.commit(async (tx) =>
+		Promise.all(
+			stucks.map(async ([, id]) => {
+				const d = await decision(tx, id);
+				return (await tx.entry(d!.basis))?.data;
+			}),
+		),
+	);
+	assert.match(JSON.stringify(reasons), /queued|stranded/i);
 });
 
 test("open roles retain project extensions while closed seats cannot gain project tools", async (t) => {
 	const s = await setup(t);
 	const o = await s.commit((tx) => options.read(tx));
-	const agent = settings("designer", o, null);
+	const agent = settings("designer", o, null, extension);
 	assert.deepEqual(agent.extensions, { add: [extension] });
 	assert.ok(agent.tools && "remove" in agent.tools);
 	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
 	assert.ok(!agent.tools.remove.some((t) => t.name === "ask"));
 	assert.ok(
-		Array.isArray(settings("seat", { ...o, seat_1: "p/m" }, null).extensions),
+		Array.isArray(
+			settings("seat", { ...o, seat_1: "p/m" }, null, extension).extensions,
+		),
 	);
 });
 
