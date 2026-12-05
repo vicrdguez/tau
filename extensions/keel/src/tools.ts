@@ -9,14 +9,13 @@ import {
 	type ToolRegistration,
 	type Tx,
 } from "tau/durable";
-import { arr, int, obj, oneOf, opt, str } from "tau/schema";
+import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
 import { ownerWatch } from "./agent.ts";
 import { body } from "./guidance.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { adopt, background, type Command, publish, Refused } from "./shell.ts";
 import {
 	BasisEntry,
-	type Desk,
 	InputEntry,
 	ReceiptDoc,
 	type Role,
@@ -26,7 +25,7 @@ import {
 	type WorkId,
 } from "./work.ts";
 
-type Caller = { id: WorkId; role: Desk; stamp: number; cwd: string };
+type Caller = { id: WorkId; role: Role; stamp: number; cwd: string };
 type Name = keyof typeof toolRoles;
 async function callStamp(tx: Tx, api: ToolExecutionApi) {
 	const task = await tx.task(api.taskId),
@@ -105,7 +104,7 @@ async function caller(
 		throw new Refused(`This role cannot call ${name}.`);
 	if (seat.stamp !== stamp)
 		throw new Refused("This turn belongs to an older situation.");
-	return { id: seat.work, role: seat.role as Desk, cwd: agent.cwd, stamp };
+	return { id: seat.work, role: seat.role, cwd: agent.cwd, stamp };
 }
 type Args<P extends object> = Parameters<ToolRegistration<P>["execute"]>[0];
 function keelTool<P extends object>(
@@ -135,7 +134,9 @@ function keelTool<P extends object>(
 			const finish = async (tx: Tx, reply: string, isError: boolean) => {
 				const terminate =
 					!isError &&
-					["propose", "request_cancel", "finish", "verdict"].includes(name);
+					["propose", "request_cancel", "finish", "verdict", "judge"].includes(
+						name,
+					);
 				Object.assign(await tx.doc(ReceiptDoc, api.taskId), {
 					reply,
 					isError,
@@ -303,6 +304,27 @@ export const tools = [
 		(a) => ({ kind: "propose", text: a.document }),
 	),
 	keelTool(
+		"arena",
+		"Compare independent designs for this question under one rubric.",
+		obj({ question: words, rubric: words }),
+		"Arena started. Keel will deliver the candidates and judgement.",
+		(a) => ({ kind: "arena", ...a }),
+	),
+	keelTool(
+		"judge",
+		"Score each lettered candidate once and recommend one as the base.",
+		obj({
+			base: words,
+			scores: arr(
+				obj({ candidate: words, score: num({ minimum: 0, maximum: 10 }) }),
+				{ minItems: 1, maxItems: 3 },
+			),
+			report: words,
+		}),
+		"Judgement recorded.",
+		({ base, scores, report }) => ({ kind: "judge", base, scores, report }),
+	),
+	keelTool(
 		"ask",
 		"Ask the owner to choose.",
 		obj({
@@ -314,7 +336,7 @@ export const tools = [
 			kind: "ask",
 			question: a.question,
 			choices: a.choices as [string, ...string[]],
-			from: c.role,
+			from: c.role === "coordinator" ? "coordinator" : "designer",
 		}),
 	),
 	keelTool(

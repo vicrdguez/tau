@@ -13,12 +13,30 @@ const text = {
 		"You do one task in a larger build. Your worktree is your own branch from the build; commit your work there and leave it clean. End your turn with a short report: what you did, what you found, what is left. Keel sends it to the coordinator, who decides when to merge. File anything outside your task with `file` instead of building it. How you do the task is yours.",
 	verifier:
 		"You verify one exact commit for the owner, independently of whoever wrote it. Your checkout is detached at that commit; leave it unchanged. Keel's facts give the design, the diff base, the project's check results and what the change was for. Follow the `verify` playbook below. Finish with `verdict`: pass, or block with evidence. File problems outside this change with `file`; do not block on them.",
-	seat: "You are one of several independent designers answering the same question. Read whatever you need and leave files unchanged. Commit to one design: callers first, then the types and signatures they need, then what you traded away and why. Your final answer is your design.",
+	seat: "You are one of several independent designers answering the same question. Read whatever you need and leave files unchanged. Do not identify yourself in your answer. Commit to one design: callers first, then the types and signatures they need, then what you traded away and why. Your final answer is your design.",
 	judge:
 		"You compare designs that answer one question, labelled by letter; you do not know who wrote them. Score each against the rubric from 0 to 10, recommend one as the base, and give your reasons, all with `judge`. The designer decides. Your scores are recorded.",
 	challenger:
 		"You challenge a design before the owner sees it. Find what it decides without saying so, what later work will copy, and where it conflicts with the project's principles. Name each objection and its consequence. Your final answer is your report; the owner reads it beside the design.",
 };
+export type ClosedRole = "seat" | "judge" | "challenger";
+export function settings(
+	role: ClosedRole,
+	o: KeelOptions,
+	cwd: string,
+	extension: Extension,
+	seat?: "seat_1" | "seat_2" | "seat_3",
+): RoleSettings & {
+	extensions: readonly Extension[];
+	tools: NonNullable<Extension["tools"]>;
+	instructions: string;
+};
+export function settings(
+	role: Role,
+	o: KeelOptions,
+	cwd: string | null,
+	extension: Extension,
+): RoleSettings;
 export function settings(
 	role: Role,
 	o: KeelOptions,
