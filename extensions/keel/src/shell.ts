@@ -10,12 +10,15 @@ import { answer, message, stop, watch } from "./agent.ts";
 import { type Event, step } from "./machine.ts";
 import { renderBasis, renderMessage, reviewText } from "./messages.ts";
 import { options } from "./options.ts";
+import { buildTask } from "./procedures/build.ts";
+import { moveSlot } from "./slot.ts";
 import {
 	BasisEntry,
 	DocumentEntry,
 	InputEntry,
 	KeelEvent,
 	SeatDoc,
+	TaskEntry,
 	WorkDoc,
 	type WorkId,
 } from "./work.ts";
@@ -29,7 +32,9 @@ export const background = (conversationId: WorkId) =>
 	}) as const;
 type Unstamped<T> = T extends { stamp: number } ? Omit<T, "stamp"> : never;
 export type Command =
-	| Exclude<Unstamped<Event>, { kind: "propose" }>
+	| Exclude<Unstamped<Event>, { kind: "propose" | "assign" }>
+	| { kind: "assign"; text: string; worker?: string }
+	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
 	| { kind: "propose"; text: string };
 export async function publish(
 	tx: Tx,
@@ -40,16 +45,54 @@ export async function publish(
 	now: number,
 ) {
 	const work = await tx.doc(WorkDoc, id);
+	const seat = await tx.doc(SeatDoc, from);
+	if (command.kind === "verdict") {
+		if (
+			seat.role !== "verifier" ||
+			!seat.review ||
+			seat.stamp !== stamp ||
+			seat.verdict
+		)
+			throw new Refused("Not the active verifier turn.");
+		await transition(tx, id, { kind: "authorize", ...seat.review }, now);
+		seat.verdict = { outcome: command.outcome, text: command.text };
+		seat.stamp = null;
+		return;
+	}
 	if (
 		from !== id &&
 		(!("build" in work.delivery) || work.delivery.build?.coordinator !== from)
 	)
 		throw new Refused("Not the active desk.");
-	const current = (await tx.doc(SeatDoc, from)).stamp;
+	const current = seat.stamp;
+	if (command.kind === "assign") {
+		const b = work.delivery.at === "build" && work.delivery.build;
+		if (!b) throw new Refused("No build.");
+		const label = command.worker ?? `w${Object.keys(b.workers).length + 1}`;
+		const task = await tx.appendEntry(TaskEntry, from, {
+			data: { worker: label, text: command.text },
+		});
+		return transition(
+			tx,
+			id,
+			{
+				kind: "assign",
+				task: task.id,
+				...(command.worker && { worker: command.worker }),
+				stamp,
+			},
+			now,
+			current,
+			command.text,
+		);
+	}
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
 	// Read the prior basis before the first transcript write.
-	const basis = await reviewText(tx, work, command.text, null);
+	const basis =
+		work.design.route?.route === "reference"
+			? command.text
+			: await reviewText(tx, work, command.text, null);
 	const entry = await tx.appendEntry(DocumentEntry, id, {
 		data: { text: command.text },
 	});
@@ -86,7 +129,7 @@ export async function transition(
 	if (event.kind === "ground")
 		work.name = (await conversationName(tx, id)) ?? work.name;
 	const place = background(id);
-	const apply = (e: Event) => transition(tx, id, e, now);
+
 	// Render first because transcript reads cannot follow a table write.
 	const effects = await Promise.all(
 		actions.map(async (a) => {
@@ -95,10 +138,13 @@ export async function transition(
 					...a,
 					text: await renderMessage(
 						tx,
-						doc,
+						a.message.kind === "answered" || a.message.kind === "continue"
+							? doc
+							: work,
 						a.message.kind === "continue" && event.kind === "answered"
 							? event
 							: a.message,
+						prepared,
 					),
 				};
 			if (a.do === "ask")
@@ -164,22 +210,31 @@ export async function transition(
 				await tx.createTask(watch, { ...input, delivery }, place);
 				break;
 			}
-			case "slot":
-				if (a.op === "join" && a.use === "init-trunk")
-					await apply({ kind: "slot_granted", run: a.run, use: a.use });
-				else if (a.op !== "leave") throw Error("Landing is not installed.");
+			case "slot": {
+				const next = await moveSlot(tx, id, a);
+				if (next?.use === "init-trunk")
+					await transition(
+						tx,
+						next.work,
+						{ kind: "slot_granted", use: next.use, run: next.run },
+						now,
+					);
 				break;
+			}
 			case "start":
-				if (a.procedure.kind === "start")
-					await apply({
-						kind: "blocked",
-						procedure: a.procedure,
-						reason: "Build start is not installed.",
-					});
-				else if (a.procedure.kind !== "close")
+				if (["start", "worker", "merge", "verify"].includes(a.procedure.kind)) {
+					doc.procedures.push(
+						await tx.createTask(
+							buildTask,
+							{ work: id, procedure: a.procedure },
+							place,
+						),
+					);
+				} else if (a.procedure.kind !== "close")
 					throw Error(`Unsupported procedure: ${a.procedure.kind}`);
 				break;
 			case "stop":
+				(await tx.doc(SeatDoc, a.conversation)).stamp = null;
 				await tx.createTask(stop, { conversation: a.conversation }, place);
 				break;
 			case "emit":

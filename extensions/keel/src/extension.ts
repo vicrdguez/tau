@@ -2,6 +2,7 @@ import { defineExtension, type Extension, type Tx } from "tau/durable";
 import { answer, message, ownerWatch, stop, watch } from "./agent.ts";
 import { guidanceSection, playbookTool, principleTool } from "./guidance.ts";
 import { options } from "./options.ts";
+import { buildTask } from "./procedures/build.ts";
 import { settings } from "./roles.ts";
 import { tools } from "./tools.ts";
 import { SeatDoc } from "./work.ts";
@@ -9,7 +10,7 @@ import { SeatDoc } from "./work.ts";
 export { options };
 export const extension: Extension = defineExtension({
 	name: "keel",
-	tasks: [answer, message, ownerWatch, watch, stop],
+	tasks: [answer, message, ownerWatch, watch, stop, buildTask],
 	tools: [...tools, principleTool, playbookTool],
 	sections: [
 		guidanceSection(

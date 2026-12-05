@@ -1,7 +1,13 @@
 import { type DecisionId, decision } from "tau";
 import type { Tx } from "tau/durable";
 import type { Action } from "./machine.ts";
-import { BasisEntry, bound, DocumentEntry, type Work } from "./work.ts";
+import {
+	BasisEntry,
+	bound,
+	DocumentEntry,
+	TaskEntry,
+	type Work,
+} from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
 type Message = Extract<Action, { do: "tell" }>["message"];
@@ -125,8 +131,52 @@ export async function renderBasis(
 			throw Error(`Unsupported decision: ${b.kind}`);
 	}
 }
-export async function renderMessage(tx: Tx, w: Work, m: Message) {
+export async function authority(tx: Tx, w: Work, proposal?: string) {
+	const binding = bound(w.design)!;
+	const document =
+		proposal ?? (await tx.entry(DocumentEntry, binding.document))!.data.text;
+	return [
+		`Design ${binding.document} · ${w.design.playbook}`,
+		binding.route === "reference" ? binding.reference : binding.decision,
+		binding.decision && (await feedback(tx, binding.decision)),
+		document,
+	]
+		.filter(Boolean)
+		.join("\n\n");
+}
+export async function renderMessage(
+	tx: Tx,
+	w: Work,
+	m: Message,
+	taskText?: string,
+) {
+	const b = "build" in w.delivery && w.delivery.build;
+
 	switch (m.kind) {
+		case "binding":
+			if (!b) throw Error("No build for binding");
+			return [
+				await authority(tx, w, taskText),
+				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
+			].join("\n\n");
+		case "assign": {
+			const worker =
+				b &&
+				Object.entries(b.workers).find(([, r]) => r.tasks.at(-1) === m.task);
+			if (!worker || !worker[1].worktree)
+				throw Error("Missing worker checkout");
+			const { path, branch, base, from } = worker[1].worktree;
+			return [
+				taskText ?? (await tx.entry(TaskEntry, m.task))!.data.text,
+				`${worker[0]} · ${path} · ${branch} from ${from} at ${base}`,
+			].join("\n\n");
+		}
+		case "settled":
+			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;
+		case "merge_result":
+			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
+		case "verified":
+			return `Full build ${m.outcome}: ${m.text}`;
 		case "continue":
 			return "Continue the work from the last owner request.";
 		case "answered": {
