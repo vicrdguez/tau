@@ -9,10 +9,13 @@ import type { ConversationId, Tx } from "tau/durable";
 import { answer, message, stop, watch } from "./agent.ts";
 import { type Event, step } from "./machine.ts";
 import { renderBasis, renderMessage, reviewText } from "./messages.ts";
-import { options } from "./options.ts";
+import { options, seatOptions } from "./options.ts";
+import { arena, challenge } from "./procedures/arena.ts";
 import { buildTask } from "./procedures/build.ts";
 import { moveSlot } from "./slot.ts";
 import {
+	ArenaEntry,
+	type ArenaResult,
 	BasisEntry,
 	DocumentEntry,
 	InputEntry,
@@ -35,7 +38,13 @@ export type Command =
 	| Exclude<Unstamped<Event>, { kind: "propose" | "assign" }>
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
-	| { kind: "propose"; text: string };
+	| { kind: "propose"; text: string }
+	| {
+			kind: "judge";
+			base: string;
+			scores: { candidate: string; score: number }[];
+			report: string;
+	  };
 export async function publish(
 	tx: Tx,
 	id: WorkId,
@@ -57,6 +66,32 @@ export async function publish(
 		await transition(tx, id, { kind: "authorize", ...seat.review }, now);
 		seat.verdict = { outcome: command.outcome, text: command.text };
 		seat.stamp = null;
+		return;
+	}
+	if (command.kind === "judge") {
+		const { arena } = work.design;
+		if (
+			seat.role !== "judge" ||
+			work.delivery.at === "closed" ||
+			!arena?.running ||
+			arena.n !== stamp ||
+			seat.judgement
+		)
+			throw new Refused("This judge no longer owns the arena.");
+		const { base, scores, report } = command;
+		const candidates = seat.candidates ?? [];
+		const recorded = Object.fromEntries(
+			scores.map(({ candidate, score }) => [candidate, score]),
+		);
+		if (
+			!candidates.includes(base) ||
+			scores.length !== candidates.length ||
+			!candidates.every((c) => Object.hasOwn(recorded, c))
+		)
+			throw new Refused(
+				"Score each candidate once and name one of them as the base.",
+			);
+		seat.judgement = { base, scores: recorded, report };
 		return;
 	}
 	if (
@@ -230,7 +265,28 @@ export async function transition(
 							place,
 						),
 					);
-				} else if (a.procedure.kind !== "close")
+				} else if (a.procedure.kind === "arena") {
+					const config = await options.read(tx);
+					if (
+						seatOptions.filter((key) => config[key]).length < 2 ||
+						!config.judge ||
+						!config.challenger
+					)
+						throw new Refused(
+							"Configure at least two of seat_1, seat_2, seat_3, plus judge and challenger.",
+						);
+					await tx.createTask(
+						arena,
+						{ by: a.procedure, root: doc.root, config },
+						place,
+					);
+				} else if (a.procedure.kind === "challenge")
+					await tx.createTask(
+						challenge,
+						{ by: a.procedure, root: doc.root },
+						place,
+					);
+				else if (a.procedure.kind !== "close")
 					throw Error(`Unsupported procedure: ${a.procedure.kind}`);
 				break;
 			case "stop":
@@ -252,6 +308,26 @@ export async function transition(
 			default:
 				throw Error(`Unsupported work action: ${a.do}`);
 		}
+}
+export async function completeArena(
+	tx: Tx,
+	id: WorkId,
+	n: number,
+	result: ArenaResult,
+	now: number,
+) {
+	const work = await tx.doc(WorkDoc, id);
+	const arena = work.design.arena;
+	if (work.delivery.at === "closed" || arena?.n !== n || !arena.running)
+		return false;
+	const entry = await tx.appendEntry(ArenaEntry, id, { data: result });
+	await transition(
+		tx,
+		id,
+		{ kind: "arena_done", n, entry: entry.id, result },
+		now,
+	);
+	return true;
 }
 export async function adopt(tx: Tx, id: WorkId, cwd: string, now: number) {
 	const doc = await tx.doc(WorkDoc, id);

@@ -61,9 +61,9 @@ export function once<I, R = null>(
 	});
 }
 export async function commit<T>(
-	r: Runtime,
+	r: Pick<Runtime, "commit">,
 	ctx: Context,
-	f: (tx: Tx) => Promise<T>,
+	f: (tx: Tx) => T | Promise<T>,
 ) {
 	let value!: T;
 	await r.commit(async (tx) => {
@@ -114,7 +114,9 @@ async function settlement(
 }
 export async function runAgent(
 	r: Runtime,
-	input: Pick<Input, "work" | "to" | "text" | "stamp" | "key">,
+	input: Pick<Input, "work" | "to" | "text" | "stamp" | "key"> & {
+		pinned?: true;
+	},
 	ctx: Context,
 ): Promise<Outcome> {
 	const { to, work, text, stamp, key } = input;
@@ -127,14 +129,16 @@ export async function runAgent(
 			const seat = await tx.doc(SeatDoc, to);
 			if (!seat.role || seat.work !== work || seat.stamp !== stamp)
 				throw Error("The recipient no longer holds this situation.");
-			const cwd = (await tx.doc(AgentDoc, to)).cwd ?? null;
-			const keel = r.registry.extension("keel");
-			if (!keel) throw Error("Keel is not installed.");
-			await configure(
-				tx,
-				to,
-				settings(seat.role, await options.read(tx), cwd, keel),
-			);
+			if (!input.pinned) {
+				const cwd = (await tx.doc(AgentDoc, to)).cwd ?? null;
+				const keel = r.registry.extension("keel");
+				if (!keel) throw Error("Keel is not installed.");
+				await configure(
+					tx,
+					to,
+					settings(seat.role, await options.read(tx), cwd, keel),
+				);
+			}
 			return handle.admit(tx, {
 				type: "input",
 				content: text,

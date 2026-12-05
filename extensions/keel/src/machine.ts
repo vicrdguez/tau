@@ -2,11 +2,11 @@ import type { DecisionId } from "tau";
 import type { ConversationId, EntryId } from "tau/durable";
 import type { CheckReport, Sha, Worker } from "./repo/index.ts";
 import type {
+	ArenaResult,
 	AskKey,
 	Build,
 	Desk,
 	ItemId,
-	Judgement,
 	Landed,
 	Outcome,
 	Retry,
@@ -51,7 +51,7 @@ export type Procedure =
 	| { kind: "worker"; label: string; task: EntryId; base: Sha }
 	| { kind: "merge"; id: number; worker: string }
 	| { kind: "arena"; n: number; question: string; rubric: string }
-	| { kind: "challenge"; n: number; proposal: EntryId }
+	| { kind: "challenge"; n: number; proposal: EntryId; result: EntryId }
 	| { kind: "close" };
 type Command =
 	| {
@@ -101,13 +101,20 @@ export type Event =
 	| { kind: "landing"; run: number; step: "take" | "cas" }
 	| { kind: "trunk_moved"; run: number }
 	| { kind: "landed"; run: number; result: LandResult }
-	| { kind: "arena_done"; n: number; result: Judgement }
+	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
 	| { kind: "blocked"; procedure: Procedure; reason: string }
 	| { kind: "cleaned"; kept: readonly string[] };
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type Message =
-	| Of<"answered" | "settled" | "verified" | "landed" | "arena_done">
+	| Of<
+			| "answered"
+			| "settled"
+			| "verified"
+			| "landed"
+			| "arena_done"
+			| "challenged"
+	  >
 	| Extract<Command, { kind: "assign" | "routed" }>
 	| { kind: "continue" | "binding" }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
@@ -342,6 +349,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const { pending, route, arena } = design;
 			if (locked || !route || arena?.running)
 				return refuse("Cannot propose until Ground and any arena finish.");
+			if (arena && !arena.result)
+				return refuse(
+					"The arena has no candidate. Run another arena before proposing.",
+				);
 			if (pending && pending.at !== "review")
 				return refuse("Wait for the reading or challenger.");
 			if (route.route === "reference") {
@@ -356,13 +367,18 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				delete w.asked.design;
 			}
 			rescope();
-			if (arena && !arena.challenged) {
+			if (arena?.result && !arena.challenged) {
 				design.pending = {
 					at: "challenge",
 					proposal: e.document,
 					arena: arena.n,
 				};
-				start({ kind: "challenge", n: arena.n, proposal: e.document });
+				start({
+					kind: "challenge",
+					n: arena.n,
+					proposal: e.document,
+					result: arena.result,
+				});
 			} else review(e.document, null);
 			break;
 		}
@@ -374,7 +390,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				design.arena?.running
 			)
 				return refuse("An arena needs a settled precedent route.");
-			design.arena = { n: ++w.seq, running: true, challenged: false };
+			design.arena = { n: ++w.seq, running: true };
 			start({
 				kind: "arena",
 				n: w.seq,
@@ -384,14 +400,26 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			break;
 		case "arena_done":
 			if (design.arena?.n !== e.n || !design.arena.running) return ignored;
-			design.arena.running = false;
+			design.arena = {
+				n: e.n,
+				running: false,
+				result: e.result.attempts.some((attempt) => attempt.label)
+					? e.entry
+					: null,
+				challenged: false,
+			};
 			desk("designer", e);
 			break;
 		case "challenged":
-			if (design.pending?.at !== "challenge" || design.arena?.n !== e.n)
+			if (
+				design.pending?.at !== "challenge" ||
+				design.arena?.n !== e.n ||
+				design.arena.running
+			)
 				return ignored;
 			design.arena.challenged = true;
 			review(design.pending.proposal, e.report);
+			desk("designer", e);
 			break;
 		case "ask":
 			ask(`question:${e.from}:${++w.seq}`, e, e.choices);

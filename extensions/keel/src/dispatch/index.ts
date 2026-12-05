@@ -7,6 +7,7 @@ import {
 	defineDoc,
 	defineTool,
 	type Extension,
+	type SubmissionDraft,
 	type ToolExecutionApi,
 	type ToolRegistration,
 	type Tx,
@@ -17,7 +18,11 @@ import { submissionFailure } from "./failure.ts";
 const MAX_JOBS = 8;
 const TOOL = "dispatch";
 
-export type DispatchJob = { seat: string; question: string };
+export type DispatchJob = {
+	seat: string;
+	question: string;
+	entry?: NonNullable<Extract<SubmissionDraft, { type: "input" }>["entry"]>;
+};
 export type DispatchResult = {
 	seat: string;
 	conversation: ConversationId;
@@ -41,6 +46,7 @@ export type DispatchRoster<J extends DispatchJob = DispatchJob> = {
 		job: J,
 		index: number,
 	): Seat | undefined | Promise<Seat | undefined>;
+	created?(tx: Tx, children: readonly ConversationId[]): Promise<void>;
 };
 
 export type DispatchAdmission<J extends DispatchJob> =
@@ -92,6 +98,10 @@ export async function fanOut<J extends DispatchJob>(
 				)
 			)
 				throw new Error("This task already owns a different dispatch batch.");
+			await roster.created?.(
+				tx,
+				stored.jobs.map(({ conversation }) => conversation),
+			);
 			for (const [i, { conversation }] of stored.jobs.entries()) {
 				const submission = await tx.submissionByRequest(
 					conversation,
@@ -122,7 +132,7 @@ export async function fanOut<J extends DispatchJob>(
 		}
 		const planned: PlannedJob[] = [];
 		for (const {
-			job: { seat, question },
+			job: { seat, question, entry },
 			settings,
 		} of seats) {
 			const conversation = await role(
@@ -133,12 +143,15 @@ export async function fanOut<J extends DispatchJob>(
 					modelTools: null,
 					maxTurns: null,
 					thinkingLevel: settings.thinkingLevel ?? null,
-					compaction: { enabled: false },
 				},
 				{ kind: "task", taskId: owner.taskId },
 			);
-			planned.push({ seat, question, conversation });
+			planned.push({ seat, question, conversation, ...(entry && { entry }) });
 		}
+		await roster.created?.(
+			tx,
+			planned.map(({ conversation }) => conversation),
+		);
 		stored.jobs = planned;
 		return planned;
 	}, ctx);
@@ -148,7 +161,10 @@ export async function fanOut<J extends DispatchJob>(
 	);
 	return Promise.all(
 		planned.map(
-			async ({ seat, question, conversation }, i): Promise<DispatchResult> => {
+			async (
+				{ seat, question, conversation, entry },
+				i,
+			): Promise<DispatchResult> => {
 				const failure = (error: string) => ({
 					seat,
 					conversation,
@@ -163,6 +179,7 @@ export async function fanOut<J extends DispatchJob>(
 						content: question,
 						requestId: requestId(i),
 						whenBusy: "reject",
+						...(entry && { entry }),
 					},
 					ctx,
 				);

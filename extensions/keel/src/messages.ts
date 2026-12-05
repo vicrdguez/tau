@@ -2,6 +2,7 @@ import { type DecisionId, decision } from "tau";
 import type { Tx } from "tau/durable";
 import type { Action } from "./machine.ts";
 import {
+	type ArenaResult,
 	BasisEntry,
 	bound,
 	DocumentEntry,
@@ -131,6 +132,25 @@ export async function renderBasis(
 			throw Error(`Unsupported decision: ${b.kind}`);
 	}
 }
+export const arenaFrame = ({
+	question,
+	rubric,
+}: Pick<ArenaResult, "question" | "rubric">) =>
+	`Question\n${question}\n\nRubric\n${rubric}`;
+export const candidatesByLetter = (attempts: ArenaResult["attempts"]) =>
+	attempts
+		.flatMap(({ label, answer }) => (label ? [`## ${label}\n${answer}`] : []))
+		.join("\n\n");
+export function scorecard(
+	result: Pick<ArenaResult, "judgement" | "judgeFailure">,
+) {
+	const j = result.judgement;
+	return j
+		? `Judge's recommendation: ${j.base}\nScores: ${Object.entries(j.scores)
+				.map(([label, score]) => `${label}: ${score}`)
+				.join(", ")}\n\n${j.report}`
+		: `No judgement. ${result.judgeFailure ?? ""}`.trim();
+}
 export async function authority(tx: Tx, w: Work, proposal?: string) {
 	const binding = bound(w.design)!;
 	const document =
@@ -177,6 +197,19 @@ export async function renderMessage(
 			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
 		case "verified":
 			return `Full build ${m.outcome}: ${m.text}`;
+		case "arena_done":
+			return [
+				`Arena ${m.n}`,
+				...m.result.attempts.map(
+					({ label, seat, model, conversation, answer, error }) =>
+						`## ${label ?? "Failed attempt"} (${seat}, ${model}, conversation ${conversation})\n${answer ?? error}`,
+				),
+				m.result.attempts.some(({ label }) => label)
+					? scorecard(m.result)
+					: "No candidate answered. Run another arena before proposing.",
+			].join("\n\n");
+		case "challenged":
+			return `The owner's review is open.\n\nChallenger\n${m.report}`;
 		case "continue":
 			return "Continue the work from the last owner request.";
 		case "answered": {

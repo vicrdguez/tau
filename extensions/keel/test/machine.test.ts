@@ -246,8 +246,24 @@ test("the first proposal after an arena waits for its own challenge", () => {
 	const done = {
 		kind: "arena_done",
 		n,
-		result: { report: "B", base: "B", scores: { A: 4, B: 8 } },
-	} as const;
+		entry: doc,
+		result: {
+			question: "How?",
+			rubric: "Cost",
+			attempts: [
+				{
+					seat: "seat_1",
+					model: "p/1",
+					conversation: coordinator,
+					label: "A",
+					answer: "A",
+					error: null,
+				},
+			],
+			judgement: { report: "A", base: "A", scores: { A: 4 } },
+			judgeFailure: null,
+		},
+	} satisfies Event;
 	ignored(running, { ...done, n: n + 1 });
 	const challenge = accepted(after(running, done), propose);
 	assert.deepEqual(starts(challenge.actions), ["challenge"]);

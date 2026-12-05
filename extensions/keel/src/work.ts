@@ -49,6 +49,20 @@ export type Judgement = {
 	scores: Record<string, number>;
 	report: string;
 };
+export type ArenaResult = {
+	question: string;
+	rubric: string;
+	attempts: {
+		seat: string;
+		model: string;
+		conversation: ConversationId;
+		label: string | null;
+		answer: string | null;
+		error: string | null;
+	}[];
+	judgement: Judgement | null;
+	judgeFailure: string | null;
+};
 export type Seat = {
 	work: WorkId | null;
 	role: Role | null;
@@ -57,6 +71,7 @@ export type Seat = {
 	verdict: { outcome: "pass" | "block"; text: string } | null;
 	judgement: Judgement | null;
 	review?: { by: Procedure; document: EntryId };
+	candidates?: string[];
 };
 export type Route =
 	| { route: "reference"; reference: string }
@@ -76,7 +91,10 @@ export type Design = {
 	bindings: Binding[];
 	pending: Pending | null;
 	rounds: { proposal: EntryId; decision: DecisionId }[];
-	arena: { n: number; running: boolean; challenged: boolean } | null;
+	arena:
+		| { n: number; running: true }
+		| { n: number; running: false; result: EntryId | null; challenged: boolean }
+		| null;
 };
 export const bound = (d: Design) => d.bindings.at(-1) ?? null;
 export type WorkerRecord = {
@@ -211,5 +229,6 @@ export const ItemEntry = defineEntry<{ text: string; item: ItemId }>(
 	"keel.item",
 );
 export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
+export const ArenaEntry = defineEntry<ArenaResult>("keel.arena");
 export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
 export const KeelEvent = defineEntry<EventData>("keel.event");
