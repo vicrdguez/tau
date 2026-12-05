@@ -1,10 +1,13 @@
 import {
+	conversationName,
 	type DecisionInput,
 	decision,
 	emit,
 	modelChoice,
+	proposeConversationName,
 	request,
 	role,
+	setConversationName,
 	withAnnotationImages,
 	withdraw,
 } from "tau";
@@ -34,6 +37,7 @@ import {
 } from "./roles.ts";
 import {
 	annotationsOf,
+	assignRole,
 	Build,
 	Cancel,
 	closed,
@@ -290,7 +294,7 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 					),
 					{ kind: "ownerless" },
 				);
-				(await tx.doc(Owner, id)).work = k;
+				await assignRole(tx, k, id, "Implement");
 				work.implementer = id;
 				return {
 					status: "running",
@@ -636,6 +640,46 @@ export const ensureHandoff = single<{ answer: EntryId }>(
 		}, context);
 	},
 );
+
+export const nameDesigner = single<Record<string, never>>(
+	"w1.name_designer",
+	async (_task, runtime, context) => {
+		const id = runtime.conversationId;
+		const text =
+			(await conversationName(runtime, id, context)) === undefined
+				? await proposeConversationName(runtime, context)
+				: undefined;
+		await runtime.commit(async (tx) => {
+			if (text !== undefined) await setConversationName(tx, id, text);
+			return done;
+		}, context);
+	},
+);
+
+export const enqueueName = single<Record<string, never>>(
+	"w1.enqueue_name",
+	async (_task, runtime, context) => {
+		const id = runtime.conversationId;
+		await runtime.commit(async (tx) => {
+			const record = await tx.conversation(id);
+			if (record && !record.parent && !record.owner)
+				await tx.createTask(nameDesigner, {}, inD(id));
+			return done;
+		}, context);
+	},
+);
+
+export const nameDesignerHook = hook(GenerationTask, {
+	afterRun: async (_run, api, context) => {
+		const id = api.conversationId;
+		if (
+			(await api.snapshot(Owner, id, context))?.work !== undefined ||
+			(await conversationName(api, id, context)) !== undefined
+		)
+			return undefined;
+		return { tasks: [hookTask(enqueueName, {})] };
+	},
+});
 
 export const ensureHandoffHook = hook(GenerationTask, {
 	afterRun: (run) => ({
