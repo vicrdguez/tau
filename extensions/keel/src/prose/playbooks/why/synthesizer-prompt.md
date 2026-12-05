@@ -1,3 +1,7 @@
+---
+description: Combine historical findings without overstating their confidence.
+---
+
 # Synthesizer Prompt Template
 
 Fill in the placeholders.
@@ -26,7 +30,7 @@ You are answering a "why" question about a piece of code by synthesizing finding
 
 ## Epistemics Framework
 
-You MUST follow `epistemics.md`. Read it in full before writing. The key rules:
+Follow the `why/epistemics` playbook. Read it in full before writing. The key rules:
 
 1. Every claim must sit in one tier: **Direct**, **Supported**, **Inferred**, **Speculative**, **Unknown**. The tier sets its section and its phrasing.
 2. Every Direct/Supported claim must have a citation (PR #, ticket ID, doc URL, chat permalink, commit hash, or file:line).
