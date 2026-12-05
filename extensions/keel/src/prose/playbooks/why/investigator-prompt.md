@@ -1,6 +1,10 @@
+---
+description: Brief an investigator to search one historical source.
+---
+
 # Investigator Prompt Template
 
-Fill in the placeholders. Append the one category playbook `sources/<source>.md` for this investigator's evidence category (index: `source-playbook.md`). If the target code looks defensive (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers), also append `sources/incident-postmortem.md` so the investigator runs incident-flavored queries inside its own source.
+Fill in the placeholders. Use the `why/source-playbook` playbook to find the investigator's evidence category. Append the playbook for that category. If the target code looks defensive (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers), also append the `why/sources/incident-postmortem` playbook so the investigator runs incident-flavored queries inside its own source.
 
 ---
 

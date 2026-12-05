@@ -1,3 +1,7 @@
+---
+description: Compare independent candidates for a decision using a shared task and rubric.
+---
+
 # Arena
 
 ## Phase A: Frame
