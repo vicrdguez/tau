@@ -294,7 +294,7 @@ export async function transition(
 			if (a.do === "ask")
 				return {
 					...a,
-					...(await renderBasis(tx, work, a.basis, prepared)),
+					...(await renderBasis(tx, id, work, a.basis, prepared)),
 				};
 			if (a.do === "take_parked") {
 				const row = await itemAt(tx, a.item);
@@ -475,7 +475,7 @@ export async function completeArena(
 	);
 	return true;
 }
-async function spawn(
+export async function spawn(
 	tx: Tx,
 	cwd: string,
 	item: ItemId,
