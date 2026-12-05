@@ -106,6 +106,8 @@ export type WorkerRecord = {
 	merged: Sha | null;
 };
 export type Build = {
+	proofs?: EntryId[];
+	fullPass?: Sha;
 	repo: RepoInfo;
 	branch: BranchName;
 	trunk: Sha;
@@ -140,6 +142,7 @@ export type Delivery =
 			build: Build | null;
 			landed: Landed | null;
 			cas: number | null;
+			holder?: number;
 	  };
 export type AskKey =
 	| "reading"
@@ -225,6 +228,7 @@ export const DocumentEntry = defineEntry<{ text: string }>("keel.document");
 export const TaskEntry = defineEntry<{ text: string; worker: string }>(
 	"keel.task",
 );
+export const ProofEntry = defineEntry<{ text: string }>("keel.proof");
 export const ItemEntry = defineEntry<{ text: string; item: ItemId }>(
 	"keel.item",
 );

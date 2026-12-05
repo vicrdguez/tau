@@ -26,6 +26,10 @@ export async function verifyCommit(j: Job, b: Build, t: Target) {
 		const document = bound(j.w.design)!.document;
 		try {
 			const facts = await j.remember("verifier-input", async () => {
+				if (by.kind === "land")
+					await j.commit((tx) =>
+						j.event(tx, { kind: "landing", step: "take", run: by.run }),
+					);
 				const r = await j.apply(b.repo, target);
 				if (r.kind !== "checkout") throw Error(JSON.stringify(r));
 				const changed = (

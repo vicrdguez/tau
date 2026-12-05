@@ -6,6 +6,7 @@ import {
 	BasisEntry,
 	bound,
 	DocumentEntry,
+	ProofEntry,
 	TaskEntry,
 	type Work,
 } from "./work.ts";
@@ -46,7 +47,7 @@ export function changeSummary(before: string, after: string) {
 		(before === after ? "No changes." : "Section order or formatting changed.")
 	);
 }
-async function feedback(tx: Tx, id: DecisionId) {
+export async function feedback(tx: Tx, id: DecisionId) {
 	const d = await decision(tx, id);
 	if (d?.status !== "answered") return "";
 	const basis = (await tx.entry(BasisEntry, d.basis))?.data.text ?? "";
@@ -109,6 +110,30 @@ export async function renderBasis(
 				));
 			return { title: `Review ${w.name}`, text };
 		}
+		case "handover": {
+			if (w.delivery.at !== "handover") throw Error("No landed build");
+			const { build, landed } = w.delivery;
+			const text = [
+				landed.changed
+					? `Landed ${landed.sha} on ${build.repo.trunk} from ${landed.from}.`
+					: `Trunk already held this change at ${landed.sha}.`,
+				...(await Promise.all(
+					w.design.bindings.map((binding) =>
+						authority(tx, w, undefined, binding),
+					),
+				)),
+				...(await Promise.all(
+					(build.proofs ?? []).map(
+						async (id) => (await tx.entry(ProofEntry, id))!.data.text,
+					),
+				)),
+				b.review &&
+					`Landing verification at ${landed.sha}: ${b.review}\nChecks: ${JSON.stringify(build.receipts?.reports)}`,
+			]
+				.filter(Boolean)
+				.join("\n\n");
+			return { title: `Hand-over: ${w.name}`, text };
+		}
 		case "reading":
 			return {
 				title: `Choose a reading for ${w.name}`,
@@ -128,8 +153,6 @@ export async function renderBasis(
 			};
 		case "stuck":
 			return { title: `${w.name} is stuck`, text: b.reason };
-		default:
-			throw Error(`Unsupported decision: ${b.kind}`);
 	}
 }
 export const arenaFrame = ({
@@ -151,8 +174,12 @@ export function scorecard(
 				.join(", ")}\n\n${j.report}`
 		: `No judgement. ${result.judgeFailure ?? ""}`.trim();
 }
-export async function authority(tx: Tx, w: Work, proposal?: string) {
-	const binding = bound(w.design)!;
+export async function authority(
+	tx: Tx,
+	w: Work,
+	proposal?: string,
+	binding = bound(w.design)!,
+) {
 	const document =
 		proposal ?? (await tx.entry(DocumentEntry, binding.document))!.data.text;
 	return [
@@ -195,6 +222,8 @@ export async function renderMessage(
 			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;
 		case "merge_result":
 			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
+		case "landed":
+			return `Landing returned: ${JSON.stringify(m.result)}`;
 		case "verified":
 			return `Full build ${m.outcome}: ${m.text}`;
 		case "arena_done":

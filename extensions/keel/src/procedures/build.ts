@@ -5,6 +5,7 @@ import { options } from "../options.ts";
 import { layout, nodeExec, readRepo, type Worker } from "../repo/index.ts";
 import { WorkDoc } from "../work.ts";
 import { type Input, type Job, job } from "./job.ts";
+import { land } from "./land.ts";
 import { merge } from "./merge.ts";
 import { verifyCommit } from "./verify.ts";
 
@@ -60,7 +61,9 @@ async function run(j: Job): Promise<Event> {
 			from: b.branch,
 			base: p.base,
 		};
-		await j.commit((tx) => j.event(tx, { kind: "authorize", by: p }));
+		await j.commit((tx) =>
+			j.event(tx, { kind: "authorize", by: p, worktree: tree }),
+		);
 		const r = await j.apply(b.repo, tree);
 		if (r.kind !== "worktree") throw Error(JSON.stringify(r));
 		const conversation = await j.agent("worker", p.label, tree.path);
@@ -72,6 +75,7 @@ async function run(j: Job): Promise<Event> {
 			label: p.label,
 		};
 	}
+	if (p.kind === "land") return land(j, b, p.run);
 	if (p.kind === "merge")
 		return { kind: "merged", id: p.id, result: await merge(j, b, p.worker) };
 	if (p.kind === "verify") {
