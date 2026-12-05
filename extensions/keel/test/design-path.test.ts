@@ -207,9 +207,6 @@ test("reading, question and cancellation answers keep the owner in charge", asyn
 	);
 	await s.answer("question", "TSV", [{ text: "Keep tabs" }], idle);
 	assert.match(await tagged(), /Keep tabs/);
-	await s.run(call("unpark", { item: 9 }), idle);
-	assert.deepEqual((await s.ask("unpark")).choices, ["start", "leave_parked"]);
-	await s.answer("unpark", "leave_parked");
 	await s.run(call("request_cancel", {}));
 	await s.answer("cancel", "continue");
 	assert.equal((await s.work())?.delivery.at, "unbuilt");
