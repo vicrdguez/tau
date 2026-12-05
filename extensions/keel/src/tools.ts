@@ -19,13 +19,20 @@ import {
 	InputEntry,
 	ReceiptDoc,
 	type Role,
+	routeActions,
 	SeatDoc,
 	toolRoles,
 	WorkDoc,
 	type WorkId,
 } from "./work.ts";
 
-type Caller = { id: WorkId; role: Role; stamp: number; cwd: string };
+type Caller = {
+	id: WorkId;
+	role: Role;
+	stamp: number;
+	assistant: EntryId;
+	cwd: string;
+};
 type Name = keyof typeof toolRoles;
 async function callStamp(tx: Tx, api: ToolExecutionApi) {
 	const task = await tx.task(api.taskId),
@@ -42,9 +49,10 @@ async function callStamp(tx: Tx, api: ToolExecutionApi) {
 		!Number.isSafeInteger(input.assistant)
 	)
 		throw new Refused("A model turn is required.");
+	const assistant = input.assistant as EntryId;
 	const query = {
 		conversationId: api.conversationId,
-		maxEntryId: input.assistant as EntryId,
+		maxEntryId: assistant,
 		order: "descending" as const,
 	};
 	let cursor: Cursor | undefined;
@@ -60,12 +68,12 @@ async function callStamp(tx: Tx, api: ToolExecutionApi) {
 				typeof d.stamp !== "number"
 			)
 				throw new Refused("Malformed situation stamp.");
-			return d.stamp;
+			return { stamp: d.stamp, assistant };
 		}
 		cursor = page.next;
 	} while (cursor);
-	// Only the original owner entry precedes the first Keel-tagged input.
-	return 0;
+	// Before the first Keel-tagged input, the desk starts at stamp zero.
+	return { stamp: 0, assistant };
 }
 async function caller(
 	tx: Tx,
@@ -75,13 +83,14 @@ async function caller(
 	const to = api.conversationId,
 		seat = await tx.doc(SeatDoc, to),
 		agent = await tx.doc(AgentDoc, to),
-		stamp = await callStamp(tx, api);
+		situation = await callStamp(tx, api);
+	const { stamp } = situation;
 	if (!agent.cwd) throw new Refused("Ground needs a project directory.");
 	if (!seat.work) {
 		const record = await tx.conversation(to),
 			ext = agent.extensions;
 		if (
-			name !== "ground" ||
+			!["ground", "backlog", "file", "unpark"].includes(name) ||
 			!record ||
 			record.owner ||
 			record.parent ||
@@ -93,8 +102,8 @@ async function caller(
 			Array.isArray(agent.tools) ||
 			agent.tools.remove.includes("ground")
 		)
-			throw new Refused("Ground needs an ownerless Keel entry.");
-		return { id: to as WorkId, role: "designer", cwd: agent.cwd, stamp };
+			throw new Refused("This tool needs an ownerless Keel entry.");
+		return { id: to as WorkId, role: "designer", cwd: agent.cwd, ...situation };
 	}
 	if (
 		!seat.role ||
@@ -104,7 +113,7 @@ async function caller(
 		throw new Refused(`This role cannot call ${name}.`);
 	if (seat.stamp !== stamp)
 		throw new Refused("This turn belongs to an older situation.");
-	return { id: seat.work, role: seat.role, cwd: agent.cwd, stamp };
+	return { id: seat.work, role: seat.role, cwd: agent.cwd, ...situation };
 }
 type Args<P extends object> = Parameters<ToolRegistration<P>["execute"]>[0];
 function keelTool<P extends object>(
@@ -163,9 +172,9 @@ function keelTool<P extends object>(
 					)
 						throw new Refused("Situation changed during observation.");
 					const seat = await tx.doc(SeatDoc, api.conversationId);
-					const first = !seat.work;
+					const first = !seat.work && name !== "backlog";
 					if (first) await adopt(tx, c.id, c.cwd, api.now());
-					await publish(
+					const published = await publish(
 						tx,
 						c.id,
 						api.conversationId,
@@ -175,7 +184,7 @@ function keelTool<P extends object>(
 					);
 					if (first)
 						await tx.createTask(ownerWatch, { work: c.id }, background(c.id));
-					return finish(tx, reply, false);
+					return finish(tx, published ?? reply, false);
 				}, ctx);
 			} catch (error) {
 				if (!(error instanceof Refused)) throw error;
@@ -345,6 +354,34 @@ export const tools = [
 		obj({}),
 		"Cancellation requested.",
 		() => ({ kind: "request_cancel" }),
+	),
+	keelTool(
+		"file",
+		"File a finding outside your current task or design. Include why it matters.",
+		obj({ text: words }),
+		"Filed.",
+		({ text }, { assistant }) => ({ kind: "file", text, evidence: assistant }),
+	),
+	keelTool(
+		"route",
+		"Route a finding. Build stays in scope; take brings it into this work's design. Split starts a separate design. Use unpark to start a parked item.",
+		obj({
+			item: int({ minimum: 1 }),
+			action: oneOf(routeActions),
+			note: words,
+		}),
+		"Item routed.",
+		(a) => ({ kind: "route", ...a }),
+	),
+	keelTool(
+		"backlog",
+		"List open, parked, and taken items newest first. Search their text or pass before to read the next page.",
+		obj({
+			query: opt(str({ maxLength: 400 })),
+			before: opt(int({ minimum: 1 })),
+		}),
+		"No matching backlog items.",
+		(a) => ({ kind: "backlog", ...a }),
 	),
 	keelTool(
 		"unpark",

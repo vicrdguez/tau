@@ -17,7 +17,13 @@ import type { About } from "./machine.ts";
 import { options } from "./options.ts";
 import { settings } from "./roles.ts";
 import { transition } from "./shell.ts";
-import { type AskKey, InputEntry, SeatDoc, type WorkId } from "./work.ts";
+import {
+	type AskKey,
+	InputEntry,
+	SeatDoc,
+	WorkDoc,
+	type WorkId,
+} from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
@@ -225,8 +231,8 @@ export const ownerWatch = defineTask<
 	phases: {
 		async observe({ input: { work }, state }, r, ctx) {
 			const live = await r.watchDoc(LiveDoc, work, ctx),
-				seat = await r.watchDoc(SeatDoc, work, ctx);
-			if (!live || !seat) throw Error("Missing designer");
+				desk = await r.watchDoc(WorkDoc, work, ctx);
+			if (!live || !desk) throw Error("Missing designer");
 			type Failure = NonNullable<typeof live.value.runFailure>;
 			let notify!: (failure: Failure | null) => void;
 			const next = new Promise<Failure | null>((resolve) => {
@@ -242,10 +248,11 @@ export const ownerWatch = defineTask<
 					if (call.kind === "value") inspect(call.value.runFailure);
 					else notify(null);
 				});
-				seat.start(async (call) => {
-					if (call.kind !== "value" || call.value.stamp === null) notify(null);
+				desk.start(async (call) => {
+					if (call.kind !== "value" || call.value.delivery.at === "closed")
+						notify(null);
 				});
-				if (seat.value.stamp === null) notify(null);
+				if (desk.value.delivery.at === "closed") notify(null);
 				inspect(live.value.runFailure);
 				const failure = await next;
 				await r.commit(async (tx) => {
@@ -282,7 +289,7 @@ export const ownerWatch = defineTask<
 				}, ctx);
 			} finally {
 				listener[Symbol.dispose]();
-				await Promise.all([live.stop(), seat.stop()]);
+				await Promise.all([live.stop(), desk.stop()]);
 			}
 		},
 	},

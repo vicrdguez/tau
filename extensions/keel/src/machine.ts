@@ -11,6 +11,7 @@ import type {
 	Outcome,
 	Retry,
 	Route,
+	RouteAction,
 	Work,
 } from "./work.ts";
 
@@ -69,7 +70,7 @@ type Command =
 	| {
 			kind: "routed";
 			item: ItemId;
-			action: "build" | "take" | "park" | "split" | "drop";
+			action: RouteAction;
 			filedByCoordinator: boolean;
 	  }
 	| { kind: "unpark"; item: ItemId }
@@ -78,6 +79,7 @@ type Command =
 	| { kind: "finish" };
 export type Event =
 	| (Command & { stamp: number })
+	| { kind: "filed"; item: ItemId }
 	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
 	| { kind: "authorize"; by: Procedure; document?: EntryId; worktree?: Worker }
@@ -109,6 +111,7 @@ type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type Message =
 	| Of<
 			| "answered"
+			| "filed"
 			| "settled"
 			| "verified"
 			| "landed"
@@ -266,6 +269,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				outcome === "accepted" || outcome === "rejected" ? "done" : "parked",
 		});
 		start({ kind: "close" });
+		stampDesigner();
 	}
 	function rescope() {
 		if (d.at !== "verify" && d.at !== "land") return;
@@ -305,7 +309,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			"decline",
 		]);
 	}
-	if (d.at === "closed") {
+	const unparking =
+		e.kind === "unpark" ||
+		(e.kind === "answered" && e.key.startsWith("unpark:"));
+	if (d.at === "closed" && !unparking) {
 		if (e.kind === "landing" && e.step === "cas" && d.cas === e.run)
 			return ignored;
 		if (
@@ -453,7 +460,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		case "request_cancel":
 			ask("cancel", e, ["cancel", "continue"]);
 			break;
+		case "filed":
+			desk("designer", e);
+			break;
 		case "routed":
+			if (e.action === "take" && locked)
+				return refuse("The design desk cannot take this item.");
 			if (e.action === "build") {
 				if (!b || locked) return refuse("The build cannot take this item.");
 				rescope();

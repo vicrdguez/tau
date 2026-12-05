@@ -19,6 +19,8 @@ import type {
 declare const brand: unique symbol;
 export type WorkId = ConversationId & { readonly [brand]: "work" };
 export type ItemId = number;
+export const routeActions = ["build", "take", "park", "split", "drop"] as const;
+export type RouteAction = (typeof routeActions)[number];
 export type Desk = "designer" | "coordinator";
 export type Role = (typeof all)[number];
 const designer = ["designer"] as const,
@@ -229,9 +231,13 @@ export const TaskEntry = defineEntry<{ text: string; worker: string }>(
 	"keel.task",
 );
 export const ProofEntry = defineEntry<{ text: string }>("keel.proof");
-export const ItemEntry = defineEntry<{ text: string; item: ItemId }>(
-	"keel.item",
-);
+export const ItemEntry = defineEntry<{
+	text: string;
+	item: ItemId;
+	from: WorkId;
+	role: Role;
+	evidence: EntryId;
+}>("keel.item");
 export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
 export const ArenaEntry = defineEntry<ArenaResult>("keel.arena");
 export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
