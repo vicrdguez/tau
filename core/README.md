@@ -20,17 +20,20 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Provider` | type | `../host/index.js` |
 | `RequestDraft` | type | `../store/decisions.js` |
 | `RoleSettings` | type | `./helpers.js` |
+| `conversationName` | value | `../store/names.js` |
 | `decision` | value | `../store/decisions.js` |
 | `emit` | value | `../store/events.js` |
 | `eventLog` | value | `../store/events.js` |
 | `modelChoice` | value | `./helpers.js` |
 | `options` | value | `./helpers.js` |
+| `proposeConversationName` | value | `./helpers.js` |
 | `prose` | value | `./helpers.js` |
 | `readProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `request` | value | `../store/decisions.js` |
 | `role` | value | `./helpers.js` |
 | `saveProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `saveWorkspaceSnapshot` | value | `../store/project-snapshots.js` |
+| `setConversationName` | value | `../store/names.js` |
 | `withAnnotationImages` | value | `../store/project-snapshots.js` |
 | `withdraw` | value | `../store/decisions.js` |
 

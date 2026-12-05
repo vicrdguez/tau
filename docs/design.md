@@ -10,7 +10,7 @@ Each core layer has a distinct job. The table also shows which of the other name
 
 | Layer | Responsibility | Permitted core imports |
 | --- | --- | --- |
-| `core/src/store` | Opens a harness and adds [decisions and events](primitives.md). | None of the other named layers. |
+| `core/src/store` | Opens a harness and adds [decisions, events, and conversation names](primitives.md). | None of the other named layers. |
 | `core/src/host` | Manages projects, devices, client calls, and extensions. See the [host reference](host.md). | Store. |
 | `core/src/command` | Starts and administers the server. | Store and host. |
 | `core/src/extension` | Exports the extension author API, including functions, helpers, and pi types. See the [extension guide](extensions.md). | Store, host, and command. |
