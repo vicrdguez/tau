@@ -1,5 +1,6 @@
 import { type DecisionId, decision } from "tau";
-import type { Tx } from "tau/durable";
+import type { EntryId, Tx } from "tau/durable";
+import { handoverItems } from "./backlog.ts";
 import type { Action } from "./machine.ts";
 import {
 	type ArenaResult,
@@ -9,6 +10,7 @@ import {
 	ProofEntry,
 	TaskEntry,
 	type Work,
+	type WorkId,
 } from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
@@ -47,6 +49,16 @@ export function changeSummary(before: string, after: string) {
 		(before === after ? "No changes." : "Section order or formatting changed.")
 	);
 }
+export async function designChanges(
+	tx: Tx,
+	previous: EntryId | undefined,
+	document: string,
+) {
+	if (previous === undefined) return "";
+	const before = await tx.entry(DocumentEntry, previous);
+	if (!before) throw Error("Previous proposal is missing.");
+	return `Changes\n${changeSummary(before.data.text, document)}`;
+}
 export async function feedback(tx: Tx, id: DecisionId) {
 	const d = await decision(tx, id);
 	if (d?.status !== "answered") return "";
@@ -77,14 +89,11 @@ export async function reviewText(
 	const binding = bound(w.design),
 		previous = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
-	const before =
-		previous && (await tx.entry(DocumentEntry, previous))?.data.text;
-	if (previous && before === undefined)
-		throw Error("Previous proposal is missing.");
+	const changes = await designChanges(tx, previous, document);
 	const notes = id && (await feedback(tx, id));
 	return [
 		`# ${w.name} · design review ${w.design.rounds.length + (pending?.at === "review" ? 2 : 1)}`,
-		before !== undefined && `Changes\n${changeSummary(before, document)}`,
+		changes,
 		notes && `Owner notes\n${notes}`,
 		report && `Challenger\n${report}`,
 		document,
@@ -94,6 +103,7 @@ export async function reviewText(
 }
 export async function renderBasis(
 	tx: Tx,
+	id: WorkId,
 	w: Work,
 	b: Basis,
 	prepared?: string,
@@ -129,6 +139,7 @@ export async function renderBasis(
 				)),
 				b.review &&
 					`Landing verification at ${landed.sha}: ${b.review}\nChecks: ${JSON.stringify(build.receipts?.reports)}`,
+				await handoverItems(tx, id),
 			]
 				.filter(Boolean)
 				.join("\n\n");
@@ -149,7 +160,7 @@ export async function renderBasis(
 		case "unpark":
 			return {
 				title: `Start parked item ${b.item}?`,
-				text: `Start a new work for parked item ${b.item}, or leave it parked.`,
+				text: `Start a new work for parked item ${b.item}, or leave it parked.\n\n${prepared}`,
 			};
 		case "stuck":
 			return { title: `${w.name} is stuck`, text: b.reason };
@@ -196,16 +207,31 @@ export async function renderMessage(
 	w: Work,
 	m: Message,
 	taskText?: string,
-) {
+): Promise<string> {
 	const b = "build" in w.delivery && w.delivery.build;
 
 	switch (m.kind) {
-		case "binding":
+		case "binding": {
 			if (!b) throw Error("No build for binding");
+			const document =
+				taskText ??
+				(await tx.entry(DocumentEntry, bound(w.design)!.document))!.data.text;
 			return [
-				await authority(tx, w, taskText),
+				taskText === undefined &&
+					(await designChanges(
+						tx,
+						w.design.bindings.at(-2)?.document,
+						document,
+					)),
+				await authority(tx, w, document),
 				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
-			].join("\n\n");
+			]
+				.filter(Boolean)
+				.join("\n\n");
+		}
+		case "filed":
+		case "routed":
+			return taskText!;
 		case "assign": {
 			const worker =
 				b &&
@@ -257,7 +283,5 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		}
-		default:
-			throw Error(`Unsupported message: ${m.kind}`);
 	}
 }

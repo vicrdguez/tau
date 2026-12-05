@@ -1,11 +1,10 @@
-import { type DecisionId, decision, role } from "tau";
-import { done, message, once, ownerWatch, watch } from "../agent.ts";
+import { type DecisionId, decision } from "tau";
+import { done, once } from "../agent.ts";
+import { describeItem, fileItem } from "../backlog.ts";
 import { feedback } from "../messages.ts";
-import { options } from "../options.ts";
 import { converge, nodeExec } from "../repo/index.ts";
-import { settings } from "../roles.ts";
-import { adopt, background, transition } from "../shell.ts";
-import { ItemEntry, WorkDoc, type WorkId } from "../work.ts";
+import { spawn, transition } from "../shell.ts";
+import { WorkDoc, type WorkId } from "../work.ts";
 
 export const close = once<{ work: WorkId }>(
 	"keel.close",
@@ -66,32 +65,22 @@ export const followUp = once<{ work: WorkId; decision: DecisionId }>(
 				throw Error("Missing rejected hand-over.");
 			const notes = await feedback(tx, d.id);
 			const text = `Follow up on ${w.name} at ${w.delivery.landed.sha}. Owner rejected ${d.id}.\n\n${notes || "No notes supplied. Ask the owner what needs to change."}`;
-			const work = (await role(
+			const { entry, row } = await fileItem(
 				tx,
-				settings(
-					"designer",
-					await options.read(tx),
-					w.root,
-					r.registry.extension("keel")!,
-				),
-				{ kind: "ownerless" },
-			)) as WorkId;
-			await adopt(tx, work, w.root, r.now());
-			await tx.appendEntry(ItemEntry, input.work, {
-				data: { text: `${text}\nFollow-up work: ${work}`, item: d.basis },
-			});
-			const place = background(work),
-				seed = {
-					work,
-					to: work,
-					stamp: 0,
-					text,
-					key: `keel:${work}:input:0`,
-					about: { role: "designer" as const },
-				};
-			await tx.createTask(ownerWatch, { work }, place);
-			const delivery = await tx.createTask(message, seed, place);
-			await tx.createTask(watch, { ...seed, delivery }, place);
+				input.work,
+				input.work,
+				"owner",
+				d.basis,
+				text,
+			);
+			const next = await spawn(
+				tx,
+				w.root,
+				entry.data.item,
+				describeItem(entry),
+				r.now(),
+			);
+			row.routing = { status: "taken", work: next };
 			return done;
 		}, ctx);
 	},
