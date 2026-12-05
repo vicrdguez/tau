@@ -1,5 +1,6 @@
 import { type DecisionId, decision } from "tau";
 import type { EntryId, Tx } from "tau/durable";
+import { handoverItems } from "./backlog.ts";
 import type { Action } from "./machine.ts";
 import {
 	type ArenaResult,
@@ -9,6 +10,7 @@ import {
 	ProofEntry,
 	TaskEntry,
 	type Work,
+	type WorkId,
 } from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
@@ -101,6 +103,7 @@ export async function reviewText(
 }
 export async function renderBasis(
 	tx: Tx,
+	id: WorkId,
 	w: Work,
 	b: Basis,
 	prepared?: string,
@@ -136,6 +139,7 @@ export async function renderBasis(
 				)),
 				b.review &&
 					`Landing verification at ${landed.sha}: ${b.review}\nChecks: ${JSON.stringify(build.receipts?.reports)}`,
+				await handoverItems(tx, id),
 			]
 				.filter(Boolean)
 				.join("\n\n");
@@ -203,7 +207,7 @@ export async function renderMessage(
 	w: Work,
 	m: Message,
 	taskText?: string,
-) {
+): Promise<string> {
 	const b = "build" in w.delivery && w.delivery.build;
 
 	switch (m.kind) {
@@ -279,7 +283,5 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		}
-		default:
-			throw Error(`Unsupported message: ${m.kind}`);
 	}
 }

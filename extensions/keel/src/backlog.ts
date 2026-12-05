@@ -5,9 +5,9 @@ import {
 	type Tx,
 } from "tau/durable";
 import {
+	type Filer,
 	ItemEntry,
 	type ItemId,
-	type Role,
 	type RouteAction,
 	type WorkId,
 } from "./work.ts";
@@ -30,7 +30,7 @@ export async function fileItem(
 	tx: Tx,
 	conversation: ConversationId,
 	from: WorkId,
-	role: Role,
+	role: Filer,
 	evidence: EntryId,
 	text: string,
 ) {
@@ -85,6 +85,29 @@ export async function browse(
 		);
 	}
 	return rows.join("\n\n") || "No matching backlog items.";
+}
+export async function handoverItems(tx: Tx, work: WorkId) {
+	const lines: string[] = [];
+	for (const row of (await tx.doc(Backlog)).items) {
+		const entry = await filing(tx, row);
+		const { routing, notes } = row;
+		if (
+			entry.data.from !== work &&
+			!notes.some((n) => n.by === work) &&
+			!("work" in routing && routing.work === work)
+		)
+			continue;
+		lines.push(
+			[
+				describeItem(entry),
+				...notes.map((n) => `Work ${n.by}: ${n.action}: ${n.note}`),
+				"work" in routing
+					? `${routing.status} by work ${routing.work}`
+					: routing.status,
+			].join("\n"),
+		);
+	}
+	return lines.length ? `Backlog items\n${lines.join("\n\n")}` : "";
 }
 export async function settleItems(
 	tx: Tx,
