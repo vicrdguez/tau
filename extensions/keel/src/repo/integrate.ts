@@ -235,6 +235,8 @@ export async function integrate(
 	}
 	if (!owned) occupied(target.path);
 	if (!published && before) return failed(before);
+	if (!taking && op.hold)
+		return { kind: "checked", sha: candidate, checks: reports };
 	if (!published) await advance(g, into, op.expected, candidate, op.key);
 	return taking
 		? {
