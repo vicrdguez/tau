@@ -49,6 +49,7 @@ export type Landing = Readonly<{
 export type Integrate =
 	| Readonly<{
 			kind: "merge_item";
+			hold?: true;
 			key: string;
 			integration: string;
 			into: BranchName;
@@ -92,6 +93,7 @@ export type RepoResult =
 	| { kind: "checkout"; playbook: string | null }
 	| { kind: "removed" }
 	| { kind: "kept"; reason: string; files: readonly string[] }
+	| { kind: "checked"; sha: Sha; checks: readonly CheckReport[] }
 	| {
 			kind: "merged";
 			sha: Sha;
