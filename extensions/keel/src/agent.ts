@@ -33,7 +33,7 @@ type Input = {
 };
 type Outcome = { answer: string } | { failure: string };
 type SubmissionId = Parameters<Tx["submission"]>[0];
-const done = {
+export const done = {
 	status: "terminal",
 	outcome: { status: "completed", result: null },
 } as const;
@@ -48,7 +48,7 @@ function abort<I, S, R>(
 	);
 }
 type Run = { phase: "run" };
-function once<I, R = null>(
+export function once<I, R = null>(
 	name: string,
 	run: PhaseHandler<I, Run, Run, R, object>,
 ) {
@@ -60,7 +60,11 @@ function once<I, R = null>(
 		phases: { run },
 	});
 }
-async function commit<T>(r: Runtime, ctx: Context, f: (tx: Tx) => Promise<T>) {
+export async function commit<T>(
+	r: Runtime,
+	ctx: Context,
+	f: (tx: Tx) => Promise<T>,
+) {
 	let value!: T;
 	await r.commit(async (tx) => {
 		value = await f(tx);

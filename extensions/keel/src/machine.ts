@@ -48,7 +48,7 @@ export type LandResult =
 	| { kind: "obstructed"; reason: string; took: Took | null };
 export type Procedure =
 	| { kind: "start" | "verify" | "land"; run: number }
-	| { kind: "worker"; label: string; task: EntryId }
+	| { kind: "worker"; label: string; task: EntryId; base: Sha }
 	| { kind: "merge"; id: number; worker: string }
 	| { kind: "arena"; n: number; question: string; rubric: string }
 	| { kind: "challenge"; n: number; proposal: EntryId }
@@ -80,6 +80,7 @@ export type Event =
 	| (Command & { stamp: number })
 	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
+	| { kind: "authorize"; by: Procedure; document?: EntryId }
 	| { kind: "created"; by: Procedure; conversations: readonly ConversationId[] }
 	| {
 			kind: "worker_ready";
@@ -291,9 +292,17 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		if (e.kind === "landed" && e.run === d.cas && e.result.kind === "landed") {
 			d.landed = e.result.landed;
 			d.cas = null;
-		} else if (e.kind === "cleaned")
+		} else if (e.kind === "started") slot("leave", "init-trunk", e.run);
+		else if (e.kind === "blocked" && e.procedure.kind === "start")
+			slot("leave", "init-trunk", e.procedure.run);
+		else if (e.kind === "cleaned")
 			actions.push({ do: "emit", text: `Kept: ${e.kept.join(", ")}` });
-		else if ("stamp" in e || e.kind === "created" || e.kind === "landing")
+		else if (
+			"stamp" in e ||
+			e.kind === "created" ||
+			e.kind === "authorize" ||
+			e.kind === "landing"
+		)
 			return refuse("The work is closed.");
 		else return ignored;
 		return { work: w, actions };
@@ -490,6 +499,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				desk("coordinator", { kind: "binding" });
 			}
 			break;
+		case "authorize":
+			if (
+				!current(w, e.by) ||
+				(e.document !== undefined &&
+					design.bindings.at(-1)?.document !== e.document)
+			)
+				return refuse("This procedure no longer owns this design.");
+			return ignored;
 		case "created":
 			if (!current(w, e.by))
 				return refuse("This procedure no longer owns the work.");
@@ -523,7 +540,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			r.tasks.push(e.task);
 			b.workers[label] = r;
 			if (r.worktree) tell({ role: "worker", label, task: e.task }, e);
-			else start({ kind: "worker", label, task: e.task });
+			else start({ kind: "worker", label, task: e.task, base: b.head });
 			break;
 		}
 		case "worker_ready": {
@@ -543,6 +560,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				const r = b?.workers[a.label];
 				if (!r?.busy || r.tasks.at(-1) !== a.task) return ignored;
 				r.busy = false;
+				r.report = e.failure ?? e.answer ?? "";
 				desk("coordinator", e);
 			} else if (e.failure !== null) stuck({ agent: a.role }, e.failure);
 			else return ignored;
@@ -583,7 +601,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (
 				d.at !== "build" ||
 				!settled(w) ||
-				!d.build.receipts ||
+				d.build.receipts?.sha !== d.build.head ||
 				d.build.merging ||
 				d.build.queue.length
 			)
