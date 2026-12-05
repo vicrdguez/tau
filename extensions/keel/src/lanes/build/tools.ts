@@ -96,7 +96,13 @@ export const buildTools = [
 		observe: async (_, self, _ctx, view) => {
 			const build = view("build") as ReturnType<typeof buildView>;
 			const { repo, worker, inheritedTrunk } = build.publicationOf(self.agent);
-			const f = await readPublishable(nodeExec, repo, worker, inheritedTrunk);
+			const f = await readPublishable(
+				nodeExec,
+				repo,
+				worker,
+				inheritedTrunk,
+				"guidance",
+			);
 			if (f.kind === "dirty") return { ...f, files: [...f.files] };
 			if (f.kind === "ok")
 				return { ...f, changedPolicyFiles: [...f.changedPolicyFiles] };
