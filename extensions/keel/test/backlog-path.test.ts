@@ -8,8 +8,10 @@ import {
 	MemoryStorage,
 } from "tau/durable";
 import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
+import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { WorkDoc } from "../src/work.ts";
+import { moveSlot } from "../src/slot.ts";
+import { BasisEntry, ItemEntry, WorkDoc, type WorkId } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 
@@ -30,7 +32,7 @@ async function setup(t: TestContext) {
 	const { root } = await fixture(t);
 	await writeFiles(root, {
 		".keel/checks.json": JSON.stringify([
-			{ id: "book", argv: ["test", "-f", "book"], timeoutMs: 5000 },
+			{ id: "book", argv: ["sh", "-c", "test -f book"], timeoutMs: 5000 },
 		]),
 	});
 	git(root, "add", ".keel");
@@ -105,13 +107,17 @@ async function setup(t: TestContext) {
 		assert.ok(d?.status === "open");
 		return d;
 	}
-	async function answer(d: Awaited<ReturnType<typeof opened>>, choice: string) {
+	async function answer(
+		d: Awaited<ReturnType<typeof opened>>,
+		choice: string,
+		note?: string,
+	) {
 		assert.equal(
 			(
 				await fauxAnswer(store, d.id, {
 					basis: d.basis,
 					choice,
-					annotations: [],
+					annotations: note ? [{ text: note }] : [],
 				})
 			).kind,
 			"answered",
@@ -248,6 +254,21 @@ test("only the owner can start a parked item, even from a different desk", async
 	assert.match((await s.reply(other, "backlog")).text, /parked/i);
 });
 
+test("declining the initial design parks its taken item", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("Index"),
+		route(1, "take"),
+		call("propose", { document: "Make an index." }),
+	);
+	await s.answer(await s.opened("design"), "decline");
+	await s.send(s.desk, "designer", call("backlog"));
+	assert.match((await s.reply(s.desk, "backlog")).text, /parked.*Index/s);
+});
+
 test("split and closed-desk filing start separate ownerless work", async (t) => {
 	const s = await setup(t);
 	await s.send(
@@ -295,7 +316,7 @@ test("backlog pages newest first, excludes dropped items, and bounds text", asyn
 	assert.doesNotMatch(last, /hidden|Needle item/);
 });
 
-test("a change under review blocks full verification without stopping a private merge", async (t) => {
+test("a design change gates landing and hand-over accounts for the backlog before rejection", async (t) => {
 	const s = await setup(t);
 	const b = await s.begin();
 	const coordinator = b.coordinator;
@@ -350,6 +371,23 @@ test("a change under review blocks full verification without stopping a private 
 	assert.deepEqual((await s.work()).design.bindings.at(-1), approved);
 	assert.doesNotMatch(await s.inbox(coordinator), /Remove page one/);
 
+	const other = (await s.newDesk()) as WorkId;
+	await s.send(
+		other,
+		"designer",
+		ground,
+		file("Another book"),
+		route(3, "take"),
+	);
+	await s.send(
+		s.desk,
+		"designer",
+		file("New cover"),
+		route(4, "park", "Wait for artwork"),
+		file("Loose binding"),
+	);
+	const slot = { do: "slot", use: "land", run: 1 } as const;
+	await s.h.commit((tx) => moveSlot(tx, other, { ...slot, op: "join" }), ctx);
 	s.responses("verifier", pass);
 	await s.send(coordinator, "coordinator", call("finish"));
 	assert.equal((await s.work()).delivery.at, "land");
@@ -358,4 +396,61 @@ test("a change under review blocks full verification without stopping a private 
 	assert.equal((await s.work()).delivery.at, "build");
 	assert.match(await s.inbox(coordinator), /Still within Pages/);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	await s.h.commit((tx) => moveSlot(tx, other, { ...slot, op: "leave" }), ctx);
+	s.responses("verifier", pass);
+	await s.send(coordinator, "coordinator", call("finish"));
+	const d = await s.opened("handover");
+	const basis = (await s.h.commit((tx) => tx.entry(BasisEntry, d.basis), ctx))!
+		.data.text;
+	assert.match(
+		basis,
+		/An unrelated worker finding\n[^\n]*take[^\n]*A routing reason/,
+	);
+	assert.match(
+		basis,
+		/An unrelated verifier finding\n[^\n]*build[^\n]*Still within Pages/,
+	);
+	assert.match(basis, /New cover\n[^\n]*park[^\n]*Wait for artwork/);
+	assert.match(basis, /Loose binding/);
+	assert.doesNotMatch(basis, /Another book/);
+
+	const before = (await s.conversations()).map((c) => c.id);
+	const landed = git(s.root, "rev-parse", "trunk");
+	s.responses("designer");
+	await s.answer(d, "reject", "Fix the index.");
+	assert.equal(git(s.root, "rev-parse", "trunk"), landed);
+	const created = (await s.conversations()).filter(
+		(c) => !before.includes(c.id),
+	);
+	assert.equal(created.length, 1);
+	const next = created[0]!.id;
+	assert.match(await s.inbox(next), /Fix the index/);
+	const rows = await s.h.commit(
+		async (tx) =>
+			Promise.all(
+				[1, 2, 3, 4, 5, 6, 7].map(async (n) => ({
+					...(await itemAt(tx, n))?.routing,
+				})),
+			),
+		ctx,
+	);
+	assert.deepEqual(rows, [
+		{ status: "done", work: s.desk },
+		{ status: "done", work: s.desk },
+		{ status: "taken", work: other },
+		{ status: "parked" },
+		{ status: "open" },
+		{ status: "taken", work: next },
+		{},
+	]);
+	const entry = (await s.h.commit(
+		async (tx) => tx.entry(ItemEntry, (await itemAt(tx, 6))!.entry),
+		ctx,
+	))!;
+	assert.equal(entry.data.item, 6);
+	assert.equal(entry.data.from, s.desk);
+	assert.equal(entry.data.role, "owner");
+	assert.equal(entry.data.evidence, d.basis);
+	for (const fact of [landed, d.id, "Fix the index."])
+		assert.ok(entry.data.text.includes(fact), fact);
 });
