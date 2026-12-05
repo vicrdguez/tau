@@ -96,6 +96,14 @@ test("a worker and its verifier cannot bypass either publication gate",async t=>
  s.providers.verifier!.setResponses([pass]);await s.coord("finish");const d=(await s.work()).delivery;assert.ok(d.at==="land"&&d.step==="queued");
  assert.equal(git(s.root,"rev-parse","trunk"),b.trunk);assert.equal(git(s.root,"rev-parse","main"),b.trunk);
 });
+test("queued merges use successive build heads",async t=>{
+ const s=await setup(t);await s.begin();const b=await s.build();await s.assign("Change a");await s.assign("Change b");
+ for(const [label,file] of [["w1","a"],["w2","b"]] as const){const path=(await s.build()).workers[label]!.worktree!.path;await writeFiles(path,{[file]:file});git(path,"add",file);git(path,"commit","-m",file);}
+ s.providers.verifier!.setResponses([pass,pass]);await s.send(b.coordinator,"coordinator",call("merge",{worker:"w1"}),call("merge",{worker:"w2"}),idle,idle,idle);
+ await s.settle();const tip=git(s.root,"rev-parse",b.branch);
+ assert.equal(git(s.root,"show",tip+":a"),"a");assert.equal(git(s.root,"show",tip+":b"),"b");
+ assert.deepEqual((await readFile(s.counter,"utf8")).trim().split("\n"),[git(s.root,"rev-parse",tip+"^1"),tip]);
+});
 test("cancelling while the item verifier runs leaves the build unchanged", {timeout:15000},async t=>{
  const s=await setup(t);await s.begin();const b=await s.build();const w=await s.assign("Edit the book");
  await writeFiles(w.tree.path,{book:"edited"});git(w.tree.path,"commit","-am","edit book");
