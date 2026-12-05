@@ -1,6 +1,10 @@
+---
+description: Brief an arena seat to produce a candidate design.
+---
+
 # Architect runner prompt
 
-You are producing one candidate design in architect's parallel exploration. Read `../architect.md` in full first. That's the workflow you're inside. Output a candidate design package: type sketch, function signatures, module map, and prose rationale shaped per [`rationale-template.md`](rationale-template.md).
+You are producing one candidate design in architect's parallel exploration. Read the `architect` playbook in full first. That's the workflow you're inside. Output a candidate design package: type sketch, function signatures, module map, and prose rationale shaped by the `architect/rationale-template` playbook.
 
 Apply the following discipline. The orchestrator compares candidates on these axes to pick a base.
 
