@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { conversationName, decision } from "tau";
+import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import { AgentDoc, Codemode, CodingTools, createRegistry, MemoryStorage, type ConversationId, type JsonObject } from "tau/durable";
+import { createModels, fauxAnswer, fauxAssistantMessage, fauxProvider, fauxToolCall, openStore } from "tau/testing";
+import { entry, extension, options } from "../src/extension.ts";
+import { WorkDoc } from "../src/work.ts";
+import { fixture, git, writeFiles } from "./repo/fixture.ts";
+import { latch } from "./toy.ts";
+
+const idle = fauxAssistantMessage("Waiting.");
+const call = (tool: string, args: JsonObject = {}) => fauxAssistantMessage([fauxToolCall(tool,args)], { stopReason:"toolUse" });
+const pass = call("verdict",{outcome:"pass",text:"I reviewed the detached tree."});
+const failure = fauxAssistantMessage("", { stopReason:"error", errorMessage:"Invalid request" });
+async function setup(t: TestContext, manifest=true) {
+ const {root} = await fixture(t);
+ const counter = join(root,"checks-run");
+ const checks = [{id:"book-proof",argv:["sh","-c",'git rev-parse HEAD >> "$1"; cat book; test ! -f broken',"check",counter],timeoutMs:5000}];
+ async function policy() {
+ await writeFiles(root,{".keel/checks.json":JSON.stringify(checks),".keel/principles/book.md":"---\ndescription: Books\npaths: [book]\n---\nKeep every page."});
+ git(root,"add",".keel");git(root,"commit","-m","set checks");
+ }
+ if(manifest) await policy();
+ const registry=createRegistry();for(const e of [Codemode,CodingTools,extension]) registry.install(e);
+ const models=createModels();
+ const providers=Object.fromEntries(["designer","coordinator","worker","verifier"].map(role=>{
+ const p=fauxProvider({provider:role});models.setProvider(p.provider);return [role,p] as const;
+ }));
+ const store=await openStore(new MemoryStorage(),{registry,models,settings:{afterFailedRun:"keep"}},ctx);
+ const h=store.harness;t.after(()=>h.close(ctx));
+ await h.commit(tx=>options.set(tx,Object.fromEntries(Object.entries(providers).map(([k,p])=>[k,k+"/"+p.getModel().id]))),ctx);
+ const desk=await h.root(ctx,{agent:{...(await h.commit(entry,ctx)),cwd:root}});
+ h.resume();
+ const work=async()=>(await h.snapshot(WorkDoc,desk.id,ctx))!;
+ async function settle() {
+ for(;;){const tasks=(await h.inspect(ctx)).tasks.filter(t=>t.record.kind!=="keel.owner-watch");if(!tasks.length)return;
+ for(const {record} of tasks){const {state:{outcome}}=await h.waitForTask(record.id,ctx);assert.notEqual(outcome.status,"faulted",JSON.stringify(outcome));}}
+ }
+ async function build(){const w=await work();assert.ok("build" in w.delivery && w.delivery.build,JSON.stringify(w));return w.delivery.build;}
+ async function send(id:ConversationId, role:string, ...steps:Parameters<typeof providers[string]["setResponses"]>[0]){
+ providers[role]!.setResponses(steps);await (await h.conversation(id,ctx))!.submit({type:"input",content:"Continue."},ctx);
+ }
+ async function begin(){
+ providers.coordinator!.setResponses([idle]);
+ await send(desk.id,"designer",call("ground",{name:"Revise the book",playbook:"feature",route:"reference",reference:"git:"+git(root,"rev-parse","HEAD")+":book"}),call("propose",{document:"Revise only the book."}));await settle();
+ }
+ async function coord(tool:string,args:JsonObject={},wait=true){await send((await build()).coordinator,"coordinator",call(tool,args),idle,idle,idle); if(wait)await settle();}
+ async function assign(task:string,worker?:string,report=idle){
+ providers.worker!.setResponses([report]);await coord("assign",{task,...(worker&&{worker})});
+ const w=(await build()).workers[worker??"w1"]!;assert.ok(w.worktree && w.conversation);return {tree:w.worktree,id:w.conversation};
+ }
+ async function messages(id:ConversationId){return (await (await h.conversation(id,ctx))!.entries({},200,undefined,ctx)).items.filter(e=>e.kind==="keel.input").map(e=>JSON.stringify(e.model)).join("\n");}
+ async function choice(key:string,answer:string){
+ const w=await work();const id=Object.entries(w.asked).find(([k])=>k.startsWith(key))?.[1];assert.ok(id,JSON.stringify(w));
+ const d=await h.commit(tx=>decision(tx,id),ctx);assert.ok(d?.status==="open");
+ const basis=await h.commit(tx=>tx.entry(d.basis),ctx);
+ assert.equal((await fauxAnswer(store,id,{basis:d.basis,choice:answer,annotations:[]})).kind,"answered");
+ await settle();return JSON.stringify(basis?.data);
+ }
+ return {root,h,desk,counter,policy,providers,work,build,begin,assign,coord,settle,send,messages,choice};
+}
+test("a missing manifest asks for repair; retry pins the corrected commit",async t=>{
+ const s=await setup(t,false);await s.begin();assert.equal((await s.work()).delivery.at,"starting");
+ await s.policy();const base=git(s.root,"rev-parse","main");git(s.root,"branch","-f","trunk",base);
+ assert.match(await s.choice("stuck","retry"),/checks.json/);const b=await s.build();assert.equal(b.trunk,base);assert.equal(git(s.root,"rev-parse","main"),base);
+});
+test("a worker and its verifier cannot bypass either publication gate",async t=>{
+ const s=await setup(t);await s.begin();const b=await s.build();const tip=()=>git(s.root,"rev-parse",b.branch);
+ assert.equal(git(s.root,"rev-parse","trunk"),b.trunk);
+ const w=await s.assign("Change the first page",undefined,failure);assert.equal(git(w.tree.path,"rev-parse","HEAD"),b.head);
+ assert.equal((await s.h.snapshot(AgentDoc,w.id,ctx))!.cwd,w.tree.path);
+ assert.match((await conversationName(s.h,w.id,ctx))!,/w1/);
+ assert.match(await s.messages(b.coordinator),/Invalid request/);
+ const again=await s.assign("Keep the index","w1",fauxAssistantMessage("Index kept."));assert.deepEqual(again,w);
+ await writeFiles(w.tree.path,{book:"revised book\n",".keel/checks.json":"[]",broken:"no"});await s.coord("merge",{worker:"w1"});
+ assert.match(await s.messages(b.coordinator),/dirty.*broken/is);
+ git(w.tree.path,"add",".");git(w.tree.path,"commit","-m","change book");
+ await s.coord("merge",{worker:"w1"});assert.match(await s.messages(b.coordinator),/book-proof.*revised book/is);assert.equal(tip(),b.head);
+ git(w.tree.path,"rm","broken");git(w.tree.path,"commit","-m","repair");
+ for(const [response,reason] of [[idle,/inconclusive/i],[failure,/Invalid request/i],[call("verdict",{outcome:"block",text:"Missing page numbers"}),/Missing page numbers/]] as const){
+ s.providers.verifier!.setResponses([response]);await s.coord("merge",{worker:"w1"});assert.match(await s.messages(b.coordinator),reason);assert.equal(tip(),b.head);
+ assert.equal(git(s.root,"worktree","list","--porcelain").match(/^worktree /gm)?.length,2);
+ }
+ let candidate="";let evidence="";
+ s.providers.verifier!.setResponses([async context=>{
+ evidence=JSON.stringify(context.messages.at(-1));const checkout=git(s.root,"worktree","list","--porcelain").split("\n\n").filter(w=>w.includes("\ndetached")).at(-1)!;
+ candidate=git(checkout.split("\n")[0]!.slice(9),"rev-parse","HEAD");return pass;}]);
+ await s.coord("merge",{worker:"w1"});assert.equal(tip(),candidate);assert.notEqual(candidate,b.head);
+ for(const fact of [candidate,b.head,"book-proof","revised book",".keel/checks.json","Keep every page.","Revise only the book.","Change the first page","Keep the index","Index kept."])assert.ok(evidence.includes(fact),fact);
+ assert.equal((await readFile(s.counter,"utf8")).split("\n").filter(s=>s===candidate).length,1);
+ assert.equal(git(s.root,"worktree","list","--porcelain").match(/^worktree /gm)?.length,2);
+ s.providers.verifier!.setResponses([call("verdict",{outcome:"block",text:"Full book lacks a cover."})]);await s.coord("finish");assert.equal((await s.work()).delivery.at,"build");assert.match(await s.messages(b.coordinator),/Full book lacks a cover/);
+ s.providers.verifier!.setResponses([pass]);await s.coord("finish");const d=(await s.work()).delivery;assert.ok(d.at==="land"&&d.step==="queued");
+ assert.equal(git(s.root,"rev-parse","trunk"),b.trunk);assert.equal(git(s.root,"rev-parse","main"),b.trunk);
+});
+test("cancelling while the item verifier runs leaves the build unchanged", {timeout:15000},async t=>{
+ const s=await setup(t);await s.begin();const b=await s.build();const w=await s.assign("Edit the book");
+ await writeFiles(w.tree.path,{book:"edited"});git(w.tree.path,"commit","-am","edit book");
+ const entered=latch<void>();s.providers.verifier!.setResponses([async(_,opts)=>{entered.resolve();await new Promise<void>(r=>opts?.signal?.addEventListener("abort",()=>r(),{once:true}));return pass;}]);
+ await s.coord("merge",{worker:"w1"},false);await entered.promise;
+ await s.send(s.desk.id,"designer",call("request_cancel"));await s.desk.waitForIdle(ctx);await s.choice("cancel","cancel");
+ assert.equal((await s.work()).delivery.at,"closed");assert.equal(git(s.root,"rev-parse",b.branch),b.head);assert.equal(git(s.root,"worktree","list","--porcelain").match(/^worktree /gm)?.length,2);
+});
