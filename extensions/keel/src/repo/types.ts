@@ -60,6 +60,7 @@ export type Integrate =
 	  }>
 	| Readonly<{
 			kind: "take_trunk";
+			recheck?: "apply" | "recover";
 			key: string;
 			integration: string;
 			build: BranchName;

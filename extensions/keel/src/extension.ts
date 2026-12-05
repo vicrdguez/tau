@@ -4,6 +4,7 @@ import { guidanceSection, playbookTool, principleTool } from "./guidance.ts";
 import { options } from "./options.ts";
 import { arena, arenaAttempt, challenge } from "./procedures/arena.ts";
 import { buildTask } from "./procedures/build.ts";
+import { close, followUp } from "./procedures/close.ts";
 import { settings } from "./roles.ts";
 import { tools } from "./tools.ts";
 import { SeatDoc } from "./work.ts";
@@ -19,6 +20,8 @@ export const extension: Extension = defineExtension({
 		watch,
 		stop,
 		buildTask,
+		close,
+		followUp,
 		arena,
 		arenaAttempt,
 		challenge,
