@@ -1,3 +1,7 @@
+---
+description: Turn code exploration findings into an architectural explanation.
+---
+
 # Explainer Prompt Template
 
 Build the explainer subagent's prompt from this template. Fill in the placeholders.

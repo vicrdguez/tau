@@ -1,12 +1,16 @@
+---
+description: Change code structure while preserving a pinned behavior contract.
+---
+
 ### Refactoring
 
-**You own the contract. The structure changes. The behavior does not.** Distinct from Feature, which adds behavior, and Bug fix, which corrects it.
+**You own the contract. The structure changes. The behavior does not.** The `feature` playbook adds behavior. The `bug-fix` playbook corrects it.
 
-If the cleanup reveals a missing feature or a real bug, split it out and ship the structural change first against the pinned contract. A redesign is allowed, but name it and route to Feature. This playbook is the focused-to-medium change.
+If the cleanup reveals a missing feature or a real bug, split it out and ship the structural change first against the pinned contract. A redesign is allowed, but name it and use the `feature` playbook. This playbook is the focused-to-medium change.
 
-1. Pin the behavior contract first. Run `how.md` over the affected subsystem to learn the contract, then write a characterization test, snapshot, or equivalence harness that captures current behavior before any structure moves. If the area has no coverage, write the pin before touching structure. Type check and lint are not a pin.
+1. Pin the behavior contract first. Run the `how` playbook over the affected subsystem to learn the contract, then write a characterization test, snapshot, or equivalence harness that captures current behavior before any structure moves. If the area has no coverage, write the pin before touching structure. Type check and lint are not a pin.
 2. Name the structure the code is missing per **model-the-domain**. Boring code stays when the shape is already clear and local. The reshape must delete branches or invalid states, not add indirection.
-3. Name the target shape. State what the module layout, types, and call graph should be if built today (**foundational-thinking**, **redesign-from-first-principles**). If the target crosses a function boundary, run `architect.md` for parallel design exploration of the shape before the move.
+3. Name the target shape. State what the module layout, types, and call graph should be if built today (**foundational-thinking**, **redesign-from-first-principles**). If the target crosses a function boundary, run the `architect` playbook for parallel design exploration of the shape before the move.
 4. Subtract before you add. Delete dead code, collapse one-caller wrappers, drop redundant validators, and remove orphan references before introducing the new shape (**subtract-before-you-add**). The smallest change that reaches the target shape ships (**laziness-protocol**). A speculative cleanup that "might help" gets reverted.
 5. Move in small behavior-preserving steps, each keeping the pin green. For API reshapes, migrate every caller and delete the old API in the same wave (**migrate-callers-then-delete-legacy-apis**). No compatibility shims, no parallel old-and-new paths. Spot-check every rename against the actual files. Renames silently miss usages in strings, prose, and back-references. Delegate the mechanical edits to a subagent with a specific scope (file paths, the names being moved, the behavior to hold).
 6. Prove behavior is unchanged on the real artifact, not "it compiles" (**prove-it-works**). For larger reshapes, run an equivalence check: a script that diffs old-vs-new outputs, a recorded baseline replayed against the new code, or a smoke run on the matching surface.

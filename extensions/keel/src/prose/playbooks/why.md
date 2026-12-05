@@ -1,12 +1,16 @@
+---
+description: Trace the history and stated motivations behind an existing design.
+---
+
 # Why
 
-Investigate the motivation and intent behind code. The companion `how.md` answers what the code does and how it works. `why` answers what forces led to its shape.
+Investigate the motivation and intent behind code. The `how` playbook answers what the code does and how it works. `why` answers what forces led to its shape.
 
 Investigators shouldn't write anything.
 
 ## Operating Posture
 
-Operate as a **careful, cautious, and precise investigator**. Be honest about what you know vs what you're inferring. Read `why/epistemics.md` for the full confidence framework and phrasing guide. The synthesizer must follow it.
+Operate as a **careful, cautious, and precise investigator**. Be honest about what you know vs what you're inferring. Read the `why/epistemics` playbook for the full confidence framework and phrasing guide. The synthesizer must follow it.
 
 ## Step 1. Understand the Target and the Question
 
@@ -40,9 +44,9 @@ Source control is always available through git and `gh`. For the other six, clas
 
 Spawn one investigator per category that has a matching MCP, each owning exactly one tool or MCP. Don't ask one agent to cover multiple MCPs.
 
-Each investigator's prompt is `why/investigator-prompt.md` filled in, plus:
-- the category playbook `why/sources/<source>.md` for the selected MCP, adapted from the examples in `why/source-playbook.md`
-- `why/sources/incident-postmortem.md` **if the target code looks defensive** (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers)
+Each investigator's prompt uses the `why/investigator-prompt` playbook with its placeholders filled in, plus:
+- the category playbook for the selected MCP, adapted from the examples in the `why/source-playbook` playbook
+- the `why/sources/incident-postmortem` playbook **if the target code looks defensive** (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers)
 - the code anchor and the user's original question
 
 ### Investigator roster, one per available evidence category
@@ -72,8 +76,8 @@ Spawn one synthesizer. It gets:
 1. The investigator findings, including any null results and any categories skipped with justification
 2. The code anchor
 3. The user's original question
-4. The epistemics framework from `why/epistemics.md`
-5. The synthesizer prompt template from `why/synthesizer-prompt.md`
+4. The epistemics framework from the `why/epistemics` playbook
+5. The synthesizer prompt template from the `why/synthesizer-prompt` playbook
 
 ## Step 5. Present
 
@@ -81,7 +85,7 @@ Present the synthesizer's output to the user. You may lightly edit for clarity o
 
 ## Output Format
 
-The structure is the one in `why/synthesizer-prompt.md`: The Question, The Code in Question, What We Found, What We Can Reasonably Infer, Competing Hypotheses, What We Don't Know, Sources Consulted, Confidence Summary. Adapt as needed, but keep the confidence separation intact, and keep Sources Consulted as one line per investigator, including the ones that returned nothing or were skipped, with the reason.
+The structure is the one in the `why/synthesizer-prompt` playbook: The Question, The Code in Question, What We Found, What We Can Reasonably Infer, Competing Hypotheses, What We Don't Know, Sources Consulted, Confidence Summary. Adapt as needed, but keep the confidence separation intact, and keep Sources Consulted as one line per investigator, including the ones that returned nothing or were skipped, with the reason.
 
 After Sources Consulted, if the user's `why` question is a precursor to changing this code, convert the lineage findings into a Preserve / Change / Avoid / Risk constraint set for planning the change.
 

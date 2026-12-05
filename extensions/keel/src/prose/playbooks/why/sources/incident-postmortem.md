@@ -1,3 +1,7 @@
+---
+description: Find incident and postmortem evidence for defensive code.
+---
+
 # Incident & Postmortem Context
 
 - **Linear**: look for tickets labeled `incident`, `sev-*`, `postmortem-action-item`, `reliability`

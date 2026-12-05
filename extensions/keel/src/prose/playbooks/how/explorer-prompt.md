@@ -1,3 +1,7 @@
+---
+description: Investigate one part of a subsystem for an architectural explanation.
+---
+
 # Explorer Prompt Template
 
 Build each explorer subagent's prompt from this template. Fill in the placeholders.

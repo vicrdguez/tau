@@ -1,3 +1,7 @@
+---
+description: Find historical evidence in Git and repository records.
+---
+
 # Code Archaeology (git + in-repo)
 
 ## What this source contains

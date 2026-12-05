@@ -1,3 +1,7 @@
+---
+description: Pressure-test a design or change and report findings backed by evidence.
+---
+
 # Interrogate
 
 Adversaries try to break a change or a design. A finding survives only when a run proves it. Report the findings. Do not apply fixes.
