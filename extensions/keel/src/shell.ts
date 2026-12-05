@@ -12,6 +12,7 @@ import { renderBasis, renderMessage, reviewText } from "./messages.ts";
 import { options, seatOptions } from "./options.ts";
 import { arena, challenge } from "./procedures/arena.ts";
 import { buildTask } from "./procedures/build.ts";
+import { close, followUp } from "./procedures/close.ts";
 import { moveSlot } from "./slot.ts";
 import {
 	ArenaEntry,
@@ -20,6 +21,7 @@ import {
 	DocumentEntry,
 	InputEntry,
 	KeelEvent,
+	ProofEntry,
 	SeatDoc,
 	TaskEntry,
 	WorkDoc,
@@ -191,6 +193,16 @@ export async function transition(
 		}),
 	);
 	Object.assign(doc, work);
+	const b = "build" in doc.delivery && doc.delivery.build;
+	if (b && (event.kind === "merged" || event.kind === "verified")) {
+		const text =
+			event.kind === "merged"
+				? `Merge ${before.delivery.build.merging.worker}: ${JSON.stringify(event.result)}`
+				: `Full verification at ${b.head}: ${event.outcome}. ${event.text}`;
+		const proof = await tx.appendEntry(ProofEntry, id, { data: { text } });
+		b.proofs ??= [];
+		b.proofs.push(proof.id);
+	}
 	for (const a of effects)
 		switch (a.do) {
 			case "ask": {
@@ -247,7 +259,7 @@ export async function transition(
 			}
 			case "slot": {
 				const next = await moveSlot(tx, id, a);
-				if (next?.use === "init-trunk")
+				if (next)
 					await transition(
 						tx,
 						next.work,
@@ -257,7 +269,11 @@ export async function transition(
 				break;
 			}
 			case "start":
-				if (["start", "worker", "merge", "verify"].includes(a.procedure.kind)) {
+				if (
+					["start", "worker", "merge", "verify", "land"].includes(
+						a.procedure.kind,
+					)
+				) {
 					doc.procedures.push(
 						await tx.createTask(
 							buildTask,
@@ -286,12 +302,15 @@ export async function transition(
 						{ by: a.procedure, root: doc.root },
 						place,
 					);
-				else if (a.procedure.kind !== "close")
-					throw Error(`Unsupported procedure: ${a.procedure.kind}`);
+				else if (a.procedure.kind === "close")
+					await tx.createTask(close, { work: id }, place);
+				else throw Error(`Unsupported procedure: ${a.procedure.kind}`);
 				break;
 			case "stop":
 				(await tx.doc(SeatDoc, a.conversation)).stamp = null;
-				await tx.createTask(stop, { conversation: a.conversation }, place);
+				doc.procedures.push(
+					await tx.createTask(stop, { conversation: a.conversation }, place),
+				);
 				break;
 			case "emit":
 				await emit(tx, KeelEvent, { conversation: id, at: now, text: a.text });
@@ -303,10 +322,15 @@ export async function transition(
 					text: `Owner authorized item ${a.item} (${a.decision}). Backlog intake is not installed.`,
 				});
 				break;
+			case "follow_up":
+				await tx.createTask(
+					followUp,
+					{ work: id, decision: a.decision },
+					place,
+				);
+				break;
 			case "items":
 				break;
-			default:
-				throw Error(`Unsupported work action: ${a.do}`);
 		}
 }
 export async function completeArena(
