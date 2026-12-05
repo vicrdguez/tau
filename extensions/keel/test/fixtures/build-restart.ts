@@ -40,8 +40,12 @@ const storage = new Proxy(sqlite, {
 				if (phase === "review" && w.type === "conversation") kill();
 				if (w.type !== "task" || w.value.kind !== "keel.build") continue;
 				if (
-					(mode === "land" && ["pin","take","prepare","claim"].includes(phase) && w.value.memos?.[phase]) ||
-					(phase === "reviewed" && w.value.memos?.prepare && w.value.memos?.verdict) ||
+					(mode === "land" &&
+						["pin", "take", "prepare", "claim"].includes(phase) &&
+						w.value.memos?.[phase]) ||
+					(phase === "reviewed" &&
+						w.value.memos?.prepare &&
+						w.value.memos?.verdict) ||
 					(phase === "plan" && w.value.memos?.plan) ||
 					(phase === "verdict" && w.value.memos?.verdict)
 				)
@@ -58,17 +62,24 @@ const work = async () =>
 const d = (await work()).delivery;
 assert.ok(d.at === "build" || (mode === "land" && d.at === "land"));
 const pass = fauxAssistantMessage(
-		[fauxToolCall("verdict", { outcome: "pass", text: "Reviewed." })],
-		{ stopReason: "toolUse" },
-	);
-providers.verifier!.setResponses([pass,pass]);
+	[fauxToolCall("verdict", { outcome: "pass", text: "Reviewed." })],
+	{ stopReason: "toolUse" },
+);
+providers.verifier!.setResponses([pass, pass]);
 const idle = fauxAssistantMessage("Waiting.");
 providers.coordinator!.setResponses(
 	phase === "plan" || phase === "pin"
 		? [
-				fauxAssistantMessage([mode === "land" ? fauxToolCall("finish", {}) : fauxToolCall("merge", { worker: "w1" })], {
-					stopReason: "toolUse",
-				}),
+				fauxAssistantMessage(
+					[
+						mode === "land"
+							? fauxToolCall("finish", {})
+							: fauxToolCall("merge", { worker: "w1" }),
+					],
+					{
+						stopReason: "toolUse",
+					},
+				),
 				idle,
 				idle,
 			]
@@ -93,11 +104,11 @@ for (;;) {
 	}
 }
 const w = await work();
-if(mode === "land") {
-	assert.equal(phase,"handover");
-	assert.equal(w.delivery.at,"handover", JSON.stringify(w));
+if (mode === "land") {
+	assert.equal(phase, "handover");
+	assert.equal(w.delivery.at, "handover", JSON.stringify(w));
 	assert.ok(w.asked.handover);
-	assert.equal(w.agents.length,5);
+	assert.equal(w.agents.length, 5);
 } else {
 	assert.equal(phase, "complete");
 	assert.equal(w.agents.length, 3);

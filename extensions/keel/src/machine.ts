@@ -16,7 +16,7 @@ import type {
 
 type Choices = readonly [string, ...string[]];
 type SlotUse = "init-trunk" | "land";
-type Took = Pick<Build, "head" | "trunk" | "checks"> & {
+export type Took = Pick<Build, "head" | "trunk" | "checks"> & {
 	receipts: readonly CheckReport[];
 };
 export type About =
@@ -37,7 +37,7 @@ export type MergeResult =
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
-	| { kind: "landed"; landed: Landed }
+	| { kind: "landed"; landed: Landed; took?: Took | null; review?: string }
 	| {
 			kind: "returned";
 			reason: "conflict" | "checks_failed" | "blocked" | "unsettled";
@@ -80,7 +80,7 @@ export type Event =
 	| (Command & { stamp: number })
 	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
-	| { kind: "authorize"; by: Procedure; document?: EntryId }
+	| { kind: "authorize"; by: Procedure; document?: EntryId; worktree?: Worker }
 	| { kind: "created"; by: Procedure; conversations: readonly ConversationId[] }
 	| {
 			kind: "worker_ready";
@@ -99,7 +99,7 @@ export type Event =
 	| { kind: "verified"; run: number; outcome: "pass" | "block"; text: string }
 	| { kind: "slot_granted"; run: number; use: SlotUse }
 	| { kind: "landing"; run: number; step: "take" | "cas" }
-	| { kind: "trunk_moved"; run: number }
+	| { kind: "trunk_moved"; run: number; took?: Took | null }
 	| { kind: "landed"; run: number; result: LandResult }
 	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
@@ -123,7 +123,7 @@ type Basis =
 	| { kind: "reading"; readings: readonly [string, string] }
 	| { kind: "design"; proposal: EntryId; report: string | null }
 	| { kind: "stuck"; reason: string }
-	| { kind: "handover"; landed: Landed };
+	| { kind: "handover"; landed: Landed; review?: string };
 export type Action =
 	| { do: "stamp"; stamp: number }
 	| {
@@ -188,6 +188,14 @@ function current(w: Work, p: Procedure) {
 			return d.at === "closed";
 	}
 }
+function applyTake(b: Build, t?: Took | null) {
+	if (!t) return;
+	b.head = t.head;
+	b.trunk = t.trunk;
+	b.checks = t.checks;
+	b.receipts = { sha: t.head, reports: [...t.receipts] };
+	b.takeTrunk = null;
+}
 export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 	const ignored = { work, actions: [] };
 	if ("stamp" in e && e.stamp !== facts.stamp)
@@ -249,6 +257,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			build: b,
 			landed: d.at === "handover" ? d.landed : null,
 			cas: d.at === "land" && d.step === "cas" ? d.run : null,
+			...(d.at === "land" &&
+				["landing", "cas"].includes(d.step) && { holder: d.run }),
 		};
 		actions.push({
 			do: "items",
@@ -296,14 +306,27 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		]);
 	}
 	if (d.at === "closed") {
-		if (e.kind === "landed" && e.run === d.cas && e.result.kind === "landed") {
-			d.landed = e.result.landed;
+		if (e.kind === "landing" && e.step === "cas" && d.cas === e.run)
+			return ignored;
+		if (
+			(e.kind === "landed" || e.kind === "trunk_moved") &&
+			e.run === d.holder
+		) {
+			if (e.kind === "landed" && e.result.kind === "landed") {
+				if (e.run !== d.cas) return ignored;
+				d.landed = e.result.landed;
+			}
+			slot("leave", "land", e.run);
+			delete d.holder;
 			d.cas = null;
 		} else if (e.kind === "started") slot("leave", "init-trunk", e.run);
 		else if (e.kind === "blocked" && e.procedure.kind === "start")
 			slot("leave", "init-trunk", e.procedure.run);
 		else if (e.kind === "cleaned")
-			actions.push({ do: "emit", text: `Kept: ${e.kept.join(", ")}` });
+			actions.push({
+				do: "emit",
+				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.`,
+			});
 		else if (
 			"stamp" in e ||
 			e.kind === "created" ||
@@ -534,6 +557,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					design.bindings.at(-1)?.document !== e.document)
 			)
 				return refuse("This procedure no longer owns this design.");
+			if (b && e.worktree && e.by.kind === "worker") {
+				b.workers[e.by.label]!.worktree = e.worktree;
+				break;
+			}
 			return ignored;
 		case "created":
 			if (!current(w, e.by))
@@ -573,7 +600,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 		case "worker_ready": {
 			const r = b?.workers[e.label];
-			if (!r?.busy || r.tasks.at(-1) !== e.task || r.worktree) return ignored;
+			if (!r?.busy || r.tasks.at(-1) !== e.task || r.conversation)
+				return ignored;
 			r.worktree = e.worktree;
 			r.conversation = e.conversation;
 			tell(
@@ -646,13 +674,22 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			break;
 		case "verified":
 			if (d.at !== "verify" || d.run !== e.run) return ignored;
-			if (e.outcome === "pass" && settled(w)) queue(d.build);
-			else {
+			if (e.outcome === "pass" && settled(w)) {
+				d.build.fullPass = d.build.head;
+				queue(d.build);
+			} else {
 				w.delivery = { at: "build", build: d.build };
 				desk("coordinator", e);
 			}
 			break;
 		case "landing":
+			if (
+				d.at === "land" &&
+				d.run === e.run &&
+				d.step === "cas" &&
+				e.step === "cas"
+			)
+				return ignored;
 			if (
 				d.at !== "land" ||
 				d.step !== "landing" ||
@@ -664,9 +701,22 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (e.step === "cas") d.step = "cas";
 			break;
 		case "trunk_moved":
-			if (d.at !== "land" || d.step !== "cas" || d.run !== e.run)
+			if (
+				d.at !== "land" ||
+				!["cas", "landing"].includes(d.step) ||
+				d.run !== e.run
+			)
 				return ignored;
-			d.step = "landing";
+			applyTake(d.build, e.took);
+			if (d.returning) {
+				w.delivery = { at: "build", build: d.build };
+				slot("leave", "land", d.run);
+				desk("coordinator", { kind: "binding" });
+			} else {
+				d.step = "landing";
+				d.verifier = null;
+				start({ kind: "land", run: d.run });
+			}
 			break;
 		case "landed": {
 			if (
@@ -676,21 +726,21 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			)
 				return ignored;
 			const r = e.result;
+			applyTake(d.build, r.took);
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };
-				ask("handover", { kind: "handover", landed: r.landed }, [
-					"accept",
-					"reject",
-				]);
+				ask(
+					"handover",
+					{
+						kind: "handover",
+						landed: r.landed,
+						...(r.review && { review: r.review }),
+					},
+					["accept", "reject"],
+				);
 			} else {
 				const b = d.build;
-				if (r.took) {
-					b.head = r.took.head;
-					b.trunk = r.took.trunk;
-					b.checks = r.took.checks;
-					b.receipts = { sha: b.head, reports: [...r.took.receipts] };
-				}
 				if (r.kind === "obstructed" && !d.returning) {
 					d.step = "blocked";
 					stuck({ procedure: { kind: "land", run: d.run } }, r.reason);
