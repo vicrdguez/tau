@@ -182,22 +182,6 @@ export function boundByPath(
 	);
 }
 
-function editDistance(a: string, b: string) {
-	let row = Array.from({ length: b.length }, (_, n) => n + 1);
-	let distance = b.length;
-	for (let i = 0; i < a.length; i++) {
-		let diagonal = i;
-		distance = i + 1;
-		row = row.map((above, j) => {
-			const replace = diagonal + Number(a[i] !== b[j]);
-			diagonal = above;
-			distance = Math.min(distance + 1, above + 1, replace);
-			return distance;
-		});
-	}
-	return distance;
-}
-
 function tool(kind: Kind) {
 	return {
 		...defineTool({
@@ -211,16 +195,8 @@ function tool(kind: Kind) {
 				const { docs } = catalog((await api.agent(ctx)).cwd ?? null, kind);
 				const text = docs.get(name)?.body;
 				if (text !== undefined) return { output: [{ type: "text", text }] };
-				const nearest = [...docs.keys()]
-					.map((nameToTry) => ({
-						nameToTry,
-						distance: editDistance(name, nameToTry),
-					}))
-					.sort((a, b) => a.distance - b.distance)
-					.slice(0, 3)
-					.map(({ nameToTry }) => nameToTry)
-					.join(", ");
-				const error = `Unknown ${kind} ${JSON.stringify(name)}. Closest names: ${nearest}.`;
+				const known = [...docs.keys()].join(", ");
+				const error = `Unknown ${kind} ${JSON.stringify(name)}. Known names: ${known}.`;
 				return { isError: true, output: [{ type: "text", text: error }] };
 			},
 		}),
