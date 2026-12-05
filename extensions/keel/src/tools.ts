@@ -134,7 +134,8 @@ function keelTool<P extends object>(
 				return output(saved.reply, saved.isError, saved.terminate);
 			const finish = async (tx: Tx, reply: string, isError: boolean) => {
 				const terminate =
-					!isError && (name === "propose" || name === "request_cancel");
+					!isError &&
+					["propose", "request_cancel", "finish", "verdict"].includes(name);
 				Object.assign(await tx.doc(ReceiptDoc, api.taskId), {
 					reply,
 					isError,
@@ -236,6 +237,38 @@ async function storeReference(tx: Tx, ref: string) {
 	throw new Refused(`Cannot resolve an immutable design reference: ${ref}`);
 }
 export const tools = [
+	keelTool(
+		"assign",
+		"Assign a task to a new worker or send rework to an existing worker.",
+		obj({ task: words, worker: opt(words) }),
+		"Assignment recorded; Keel will deliver the worker's report.",
+		({ task, worker }) => ({
+			kind: "assign",
+			text: task,
+			...(worker && { worker }),
+		}),
+	),
+	keelTool(
+		"merge",
+		"Check and verify the worker branch before merging it into the build.",
+		obj({ worker: words }),
+		"Merge queued.",
+		({ worker }) => ({ kind: "merge", worker }),
+	),
+	keelTool(
+		"finish",
+		"Verify the assembled build for landing.",
+		obj({}),
+		"Full verification started.",
+		() => ({ kind: "finish" }),
+	),
+	keelTool(
+		"verdict",
+		"Pass or block this exact commit with evidence.",
+		obj({ outcome: oneOf(["pass", "block"]), text: words }),
+		"Verdict recorded.",
+		(args) => ({ kind: "verdict", ...args }),
+	),
 	keelTool(
 		"ground",
 		"Name the work, choose its playbook and ground its route.",

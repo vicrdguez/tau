@@ -56,6 +56,7 @@ export type Seat = {
 	stamp: number | null;
 	verdict: { outcome: "pass" | "block"; text: string } | null;
 	judgement: Judgement | null;
+	review?: { by: Procedure; document: EntryId };
 };
 export type Route =
 	| { route: "reference"; reference: string }
@@ -83,6 +84,7 @@ export type WorkerRecord = {
 	worktree: Worker | null;
 	tasks: EntryId[];
 	busy: boolean;
+	report?: string;
 	merged: Sha | null;
 };
 export type Build = {
