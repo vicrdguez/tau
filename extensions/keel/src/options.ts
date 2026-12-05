@@ -21,13 +21,15 @@ const stored = projectOptions(
 		max_workers: int({ minimum: 1, default: 4 }),
 	}),
 );
+export const seatOptions = ["seat_1", "seat_2", "seat_3"] as const;
+export type SeatOption = (typeof seatOptions)[number];
 export type KeelOptions = Awaited<ReturnType<typeof stored.read>>;
 function validate(o: Partial<KeelOptions>) {
 	const provider = (s: string) => modelChoice(s).model.provider;
 	if (o.worker && o.verifier && provider(o.worker) === provider(o.verifier))
 		throw Error("Worker and verifier must use different providers.");
-	const seats = [o.seat_1, o.seat_2, o.seat_3].flatMap((s) =>
-		s ? [provider(s)] : [],
+	const seats = seatOptions.flatMap((seat) =>
+		o[seat] ? [provider(o[seat])] : [],
 	);
 	if (new Set(seats).size !== seats.length)
 		throw Error("Arena seats must use different providers.");
