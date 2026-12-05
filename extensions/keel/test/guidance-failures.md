@@ -1,6 +1,6 @@
 # Guidance failures
 
-- An unknown name returns success or fails to suggest the closest available names of the requested kind.
+- An unknown name returns success or fails to list the available names of the requested kind.
 - A project file with a Keel name hides, replaces, or precedes Keel's body. A collision adds a second name to the index or requires a `project/` prefix.
 - A new project name appears before Keel's names. Without `.keel/`, the loader hides Keel's guidance or reports a project error.
 - Missing descriptions, malformed frontmatter, or unknown roles make a project file available, hide healthy files, or hide the cause. A repair takes a restart to reach the index or a pull.
