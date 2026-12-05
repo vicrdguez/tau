@@ -23,6 +23,7 @@ export const routeActions = ["build", "take", "park", "split", "drop"] as const;
 export type RouteAction = (typeof routeActions)[number];
 export type Desk = "designer" | "coordinator";
 export type Role = (typeof all)[number];
+export type Filer = Role | "owner";
 const designer = ["designer"] as const,
 	coordinator = ["coordinator"] as const;
 const desks = [...designer, ...coordinator] as const,
@@ -235,7 +236,7 @@ export const ItemEntry = defineEntry<{
 	text: string;
 	item: ItemId;
 	from: WorkId;
-	role: Role;
+	role: Filer;
 	evidence: EntryId;
 }>("keel.item");
 export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
