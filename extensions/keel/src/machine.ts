@@ -117,6 +117,7 @@ type Basis =
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover"; landed: Landed };
 export type Action =
+	| { do: "stamp"; stamp: number }
 	| {
 			do: "tell";
 			to: Desk | { worker: string };
@@ -263,7 +264,9 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 		w.delivery = { at: "build", build: d.build };
 	}
+	const stampDesigner = () => actions.push({ do: "stamp", stamp: ++w.seq });
 	function bind(route: Route, document: EntryId, decision: DecisionId | null) {
+		stampDesigner();
 		design.bindings.push({ ...route, document, decision, at: facts.now });
 		design.pending = null;
 		design.rounds = [];
@@ -276,6 +279,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 	}
 	function review(proposal: EntryId, report: string | null) {
+		stampDesigner();
 		design.pending = { at: "review", proposal };
 		ask("design", { kind: "design", proposal, report }, [
 			"approve",
@@ -319,6 +323,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				]);
 				rescope();
 			}
+			stampDesigner();
 			design.playbook = e.playbook;
 			w.name = e.name;
 			actions.push({ do: "name", text: e.name });
