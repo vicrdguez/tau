@@ -13,6 +13,7 @@ const bodies: Record<(typeof CALLS)[number], object> = {
 	setOptions: { project: "nope", extension: "x", patch: {} },
 	create: { project: "nope", model: "faux/a" },
 	conversations: { project: "nope" },
+	rename: { project: "nope", conversation: 1, name: "Name" },
 	open: { project: "nope", conversation: 1 },
 	history: { project: "nope", conversation: 1 },
 	putAttachment: { project: "nope", mimeType: "text/plain", data: "YQ==" },

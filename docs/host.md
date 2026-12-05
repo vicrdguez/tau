@@ -116,7 +116,8 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `options` | `project` | `items: { extension, schema, value, errors }[]` | `unknown_project`, `busy` |
 | `setOptions` | `project, extension, patch` | `value` | `unknown_project`, `extension_not_loaded`, `bad_options`, `busy` |
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
-| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state }` | `unknown_project`, `bad_cursor` |
+| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state, name? }` | `unknown_project`, `bad_cursor` |
+| `rename` | `project, conversation, name` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `bad_request` |
 | `open` | `project, conversation, after?` | stream | `unknown_project`, `unknown_conversation` |
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
 | `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
@@ -148,6 +149,8 @@ If a provider refresh fails, that provider keeps its last known catalog. The ref
 ## Conversations
 
 `create` with a model creates an ownerless bare conversation and configures its working directory and model. With a workflow name, `create` checks options and creates an ownerless conversation configured with the working directory and the workflow's `entry`. An `entry` function runs in the same transaction. A repeated `create` can create another conversation.
+
+A paired device can `rename` a conversation, even during a run. The [name rules](primitives.md#conversation-names) allow extensions to supply a missing name but never replace one. Both `conversations` and `open` omit `name` when the conversation is unnamed. Clients may then show their own fallback.
 
 A conversation can use the [default or an explicit extension selection](extensions.md#agent-selection).
 

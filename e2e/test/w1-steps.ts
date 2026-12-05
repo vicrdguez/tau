@@ -53,6 +53,7 @@ export async function setup(j: Journey, base = "main") {
 	});
 	j.faux.setResponses([
 		call("publish_design", { text: "Change the format to 42." }),
+		fauxAssistantMessage("Change the export format"),
 	]);
 	await j.ok("input", {
 		project: "p",
@@ -61,6 +62,13 @@ export async function setup(j: Journey, base = "main") {
 		requestId: "design",
 	});
 	const shown = await decision(j, `w1:${conversation}:design#1`);
+	await until("designer has its name", async () =>
+		(await j.ok("conversations", { project: "p" })).items.some(
+			(row: { conversation: number; name?: string }) =>
+				row.conversation === conversation &&
+				row.name === "Change the export format",
+		),
+	);
 	return { repo, conversation: conversation as number, shown };
 }
 

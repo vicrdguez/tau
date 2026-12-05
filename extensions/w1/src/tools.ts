@@ -10,11 +10,11 @@ import { diffAt, fileAt, publishedHead } from "./git.ts";
 import { reviewer } from "./roles.ts";
 import { designAnswer, fixStart, handoff, reviewStart } from "./tasks.ts";
 import {
+	assignRole,
 	Build,
 	closed,
 	Design,
 	Merge,
-	Owner,
 	type Plan,
 	Review,
 	subject,
@@ -187,7 +187,7 @@ export const publishBuild = defineTool({
 				work.reviewer = await role(tx, reviewer(modelChoice(o.reviewer)), {
 					kind: "ownerless",
 				});
-				(await tx.doc(Owner, work.reviewer)).work = k;
+				await assignRole(tx, k, work.reviewer, "Review");
 			}
 			work.candidate = { build: build.id, sha: head.sha };
 			delete work.owes;

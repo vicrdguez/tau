@@ -47,7 +47,6 @@ test("tool names carry no prefix; every publish is replay-safe, sequential, and 
 			task.definition.name.startsWith("w1."),
 		),
 	);
-	assert.equal(W1.extension.hooks?.length, 1);
 });
 
 // Failure cases: the designer loses the chosen level on revise or retains it

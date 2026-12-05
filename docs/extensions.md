@@ -27,6 +27,10 @@ function prose<const S extends readonly string[]>(
 	file: string,
 	slots: S,
 ): (facts: { [K in S[number]]: string }) => string;
+function conversationName(reader: Pick<Harness, "snapshot">, id: ConversationId, context: Context): Promise<string | undefined>;
+function conversationName(tx: Tx, id: ConversationId): Promise<string | undefined>;
+function setConversationName(tx: Tx, id: ConversationId, text: string): Promise<void>;
+function proposeConversationName(runtime: Pick<TaskRuntime, "entries" | "agent" | "models" | "now" | "signal">, context: Context, options?: { model?: ModelRef }): Promise<string | undefined>;
 function role(
 	tx: Tx,
 	settings: RoleSettings,
@@ -102,6 +106,12 @@ return result.answers.duplicate.probability;
 ```
 
 ## Author rules
+
+### Name conversations without delaying input
+
+Read a name through a harness, hook API, or runtime snapshot. Inside a commit, use the transaction overload instead. It reads a document draft and can initialize an empty slot. Use `setConversationName` to fill that slot. Only the host can replace a name.
+
+For a model proposal after a run, return a hook task that enqueues a conversation-owned background task. Do not await inference in the hook or its foreground task. The background task calls `proposeConversationName` outside its commit and writes a defined result in its own commit. The helper uses the task runtime's `entries`, `agent`, `models`, `signal`, and `now`. It reads the first 20 entries and sends only the first user message's leading text (up to 2,000 scalars) to the specified model or the conversation's model. Missing text or unsuccessful inference returns `undefined`; a storage failure propagates.
 
 ### Keep module loading free of side effects
 
