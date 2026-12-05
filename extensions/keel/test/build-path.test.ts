@@ -15,6 +15,7 @@ import {
 	openNodeSqliteStorage,
 } from "tau/durable";
 import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
+import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
 import { WorkDoc } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
@@ -385,9 +386,21 @@ test("a competing CAS requires checks and a fresh review on each one-parent targ
 test("hand-over reports a no-op when trunk already holds the tree", async (t) => {
 	const { s, move } = await mergedBook(t);
 	const trunk = await move({ book: "revised" });
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("file", { text: "Keep the index" }),
+		call("route", { item: 1, action: "take", note: "In this edition" }),
+		idle,
+	);
+	await s.settle();
 	s.providers.verifier!.setResponses([pass, pass]);
 	await s.coord("finish");
 	assert.match(await s.choice("handover", "accept"), /already held/);
+	assert.equal(
+		await s.h.commit(async (tx) => (await itemAt(tx, 1))?.routing.status, ctx),
+		"done",
+	);
 	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
 });
 test("a take conflict returns the opposing tip and paths without advancing trunk", async (t) => {
