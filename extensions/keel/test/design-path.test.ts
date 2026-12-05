@@ -1,0 +1,459 @@
+import assert from "node:assert/strict";
+import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { type Annotation, conversationName, decision } from "tau";
+import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import {
+	Codemode,
+	CodingTools,
+	createRegistry,
+	type Extension,
+	type JsonObject,
+	MemoryStorage,
+	openNodeSqliteStorage,
+	type Tx,
+} from "tau/durable";
+import {
+	createModels,
+	fauxAnswer,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	openStore,
+} from "tau/testing";
+import { entry, extension, options } from "../src/extension.ts";
+import { settings } from "../src/roles.ts";
+import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { git, tempRepo } from "./fixtures/repo.ts";
+import { latch } from "./toy.ts";
+
+const call = (name: string, args: JsonObject) =>
+	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const grounded = {
+	name: "Export books",
+	playbook: "feature",
+	route: "precedent",
+};
+const idle = fauxAssistantMessage("Waiting for the owner.");
+async function setup(
+	t: TestContext,
+	cwd: string | null = process.cwd(),
+	installed: Extension = extension,
+	file?: string,
+) {
+	const registry = createRegistry();
+	for (const e of [Codemode, CodingTools, installed]) registry.install(e);
+	const provider = fauxProvider(),
+		models = createModels();
+	models.setProvider(provider.provider);
+	const store = await openStore(
+		file ? await openNodeSqliteStorage(file) : new MemoryStorage(),
+		{ registry, models, settings: { afterFailedRun: "keep" } },
+		ctx,
+	);
+	const h = store.harness;
+	t.after(() => h.close(ctx));
+	const commit = <T>(fn: (tx: Tx) => Promise<T>) => h.commit(fn, ctx);
+	const opts = {
+		designer: `faux/${provider.getModel().id}`,
+		coordinator: "faux/c",
+		worker: "faux/w",
+		verifier: "other/v",
+	};
+	await commit((tx) => options.set(tx, opts));
+	const root = await h.root(ctx, { agent: { ...(await commit(entry)), cwd } });
+	h.resume();
+	const work = () => h.snapshot(WorkDoc, root.id, ctx);
+	const entries = async () =>
+		(await root.entries({}, 200, undefined, ctx)).items;
+	async function settle() {
+		for (;;) {
+			const tasks = (await h.inspect(ctx)).tasks.filter(
+				({ record }) => record.kind !== "keel.owner-watch",
+			);
+			if (!tasks.length) return;
+			for (const { record } of tasks) {
+				const end = await h.waitForTask(record.id, ctx);
+				assert.notEqual(
+					end.state.outcome.status,
+					"faulted",
+					JSON.stringify(end.state.outcome),
+				);
+			}
+		}
+	}
+	async function run(...steps: Parameters<typeof provider.setResponses>[0]) {
+		provider.setResponses(steps);
+		await (
+			await root.submit({ type: "input", content: "Owner request" }, ctx)
+		).wait(ctx);
+		await settle();
+	}
+	async function ask(key: string) {
+		const ids = (await work())?.asked ?? {};
+		const k = Object.keys(ids).find(
+			(k) => k === key || k.startsWith(key + ":"),
+		);
+		assert.ok(k, JSON.stringify(ids));
+		const d = await commit((tx) => decision(tx, ids[k]!));
+		assert.ok(d?.status === "open");
+		const basis = await commit((tx) => tx.entry(d.basis));
+		return { ...d, text: (basis!.data as { text: string }).text };
+	}
+	async function answer(
+		key: string,
+		choice: string,
+		annotations: Annotation[] = [],
+		...steps: Parameters<typeof provider.setResponses>[0]
+	) {
+		const d = await ask(key);
+		provider.setResponses(steps);
+		assert.equal(
+			(await fauxAnswer(store, d.id, { basis: d.basis, choice, annotations }))
+				.kind,
+			"answered",
+		);
+		await settle();
+	}
+	return {
+		store,
+		h,
+		provider,
+		opts,
+		root,
+		work,
+		entries,
+		run,
+		ask,
+		answer,
+		settle,
+		commit,
+	};
+}
+
+test("the owner reviews changes and notes on the old basis, but binds the new proposal", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-review-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	let s = await setup(t, dir, extension, file);
+	const first = "# Format\nCSV\n# Removed\nRetire this.",
+		second = "# Format\nTSV\n# Added\nKeep the header.";
+	await s.run(call("ground", grounded), call("propose", { document: first }));
+	const d = await s.ask("design");
+	const firstStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.ok(d.text.endsWith(first));
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Export books");
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal((await s.ask("design")).id, d.id);
+	const start = d.text.indexOf("CSV");
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "Use tabs", range: { start, end: start + 3 } }],
+		call("propose", { document: second }),
+	);
+	const revised = await s.ask("design");
+	const reviewStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.notEqual(reviewStamp, firstStamp);
+	for (const expected of [
+		/changed[^\n]*Format/i,
+		/removed[^\n]*Removed/i,
+		/added[^\n]*Added/i,
+		/CSV/,
+		/Use tabs/,
+	])
+		assert.match(revised.text, expected);
+	assert.ok(revised.text.endsWith(second));
+	await s.answer("design", "approve");
+	const w = await s.work();
+	assert.notEqual(
+		(await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp,
+		reviewStamp,
+		"binding retires the reviewing turn",
+	);
+	const docs = (await s.entries()).filter((e) => e.kind === "keel.document");
+	assert.equal(docs.length, 2);
+	assert.equal(w?.design.bindings[0]?.document, docs[0]?.id);
+	assert.notEqual(w?.design.bindings[0]?.document, revised.basis);
+	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
+});
+
+test("reading, question and cancellation answers keep the owner in charge", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", {
+			...grounded,
+			route: "ambiguous",
+			readings: ["Export files", "Print pages"],
+		}),
+		idle,
+	);
+	await s.answer("reading", "second", [], idle);
+	assert.equal((await s.work())?.design.route, null);
+	const tagged = async () =>
+		JSON.stringify(
+			(await s.entries())
+				.filter((e) => e.kind === InputEntry.kind)
+				.map((e) => e.model),
+		);
+	assert.match(await tagged(), /Print pages/);
+	await s.run(
+		call("ground", grounded),
+		call("ask", { question: "Which format?", choices: ["CSV", "TSV"] }),
+		idle,
+	);
+	await s.answer("question", "TSV", [{ text: "Keep tabs" }], idle);
+	assert.match(await tagged(), /Keep tabs/);
+	await s.run(call("unpark", { item: 9 }), idle);
+	assert.deepEqual((await s.ask("unpark")).choices, ["start", "leave_parked"]);
+	await s.answer("unpark", "leave_parked");
+	await s.run(call("request_cancel", {}));
+	await s.answer("cancel", "continue");
+	assert.equal((await s.work())?.delivery.at, "unbuilt");
+	await s.run(call("request_cancel", {}));
+	await s.answer("cancel", "cancel");
+	assert.equal((await s.work())?.delivery.at, "closed");
+});
+
+test("Ground resolves exact immutable references before adopting", async (t) => {
+	const { root } = await tempRepo(t);
+	await symlink("book", join(root, "link"));
+	git(root, "add", "link");
+	git(root, "commit", "-m", "link");
+	const sha = git(root, "rev-parse", "HEAD");
+	const s = await setup(t, root);
+	const ground = (reference: string) =>
+		call("ground", { ...grounded, route: "reference", reference });
+	await s.run(
+		call("ground", { ...grounded, playbook: "missing" }),
+		ground("decision:absent#1"),
+		ground("entry:99/99"),
+		ground(`git:${sha}:link`),
+		ground(`git:${sha}:missing`),
+		idle,
+	);
+	assert.ok(!(await s.work())?.root);
+	await s.run(
+		ground(`git:${sha}:book`),
+		call("propose", { document: "The book format." }),
+	);
+	const ref = (await s.work())?.design.bindings[0];
+	assert.equal(ref?.route, "reference");
+	assert.ok(ref);
+	await s.run(ground(`entry:${s.root.id}/${ref.document}`), idle);
+	assert.equal((await s.work())?.design.route?.route, "reference");
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Another design" }),
+	);
+	const review = await s.ask("design");
+	await s.answer("design", "approve");
+	await s.run(ground(`decision:${review.id}`), idle);
+	assert.deepEqual((await s.work())?.design.route, {
+		route: "reference",
+		reference: `decision:${review.id}`,
+	});
+});
+
+test("a delayed first execution uses the stamp at its assistant, and replay uses its receipt", async (t) => {
+	let stale = false;
+	const replies: unknown[] = [];
+	const s = await setup(t, process.cwd(), {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "propose"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							if (stale)
+								await api.commit(async (tx) => {
+									// Reproduce the raw history a delayed tool sees after another situation was placed.
+									const seat = await tx.doc(SeatDoc, api.conversationId);
+									const stamp = seat.stamp! + 1;
+									seat.stamp = stamp;
+									await tx.appendEntry(InputEntry, api.conversationId, {
+										data: { stamp },
+									});
+								}, ctx);
+							const first = await tool.execute(args, api, ctx);
+							replies.push(first);
+							if (!stale) replies.push(await tool.execute(args, api, ctx));
+							return first;
+						},
+					},
+		),
+	});
+	await s.run(call("ground", grounded), call("propose", { document: "First" }));
+	assert.equal(replies.length, 2);
+	assert.deepEqual(replies[0], replies[1]);
+	stale = true;
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document: "Delayed" }),
+		idle,
+	);
+	assert.equal((replies.at(-1) as { isError: boolean }).isError, true);
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === "keel.document").length,
+		1,
+	);
+	assert.equal((await s.work())?.design.pending, null);
+});
+
+test("a delivery that cannot run opens a cause-specific stuck decision and retry redelivers the answer", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", grounded),
+		call("ask", { question: "Delimiter?", choices: ["tabs"] }),
+		idle,
+	);
+	await s.commit((tx) =>
+		options.set(tx, { ...s.opts, designer: "absent/unavailable" }),
+	);
+	await s.answer("question", "tabs", [{ text: "A unique owner note" }]);
+	const stuck = await s.ask("stuck");
+	assert.match(stuck.text, /model/i);
+	assert.deepEqual(stuck.choices, ["retry", "cancel"]);
+	await s.commit((tx) => options.set(tx, s.opts));
+	await s.answer("stuck", "retry", [], idle);
+	assert.deepEqual((await s.work())?.asked, {});
+	assert.ok(
+		(await s.entries()).filter((e) => e.kind === InputEntry.kind).length >= 2,
+	);
+});
+
+test("stopping a later owner-initiated designer run exposes retry and cancel", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.run(call("ground", grounded), idle);
+	const entered = latch<void>();
+	s.provider.setResponses([
+		async (_, opts) => {
+			entered.resolve();
+			await new Promise<void>((resolve) =>
+				opts?.signal?.addEventListener("abort", () => resolve(), {
+					once: true,
+				}),
+			);
+			return idle;
+		},
+	]);
+	await s.root.submit({ type: "input", content: "Design this" }, ctx);
+	await entered.promise;
+	await s.root.abort(ctx);
+	for (
+		let i = 0;
+		!Object.keys((await s.work())!.asked).some((k) => k.startsWith("stuck:"));
+		i++
+	) {
+		assert.ok(i < 100, "no stopped-run decision");
+		await new Promise((r) => setTimeout(r, 5));
+	}
+	await s.settle();
+	assert.match((await s.ask("stuck")).text, /abort|stop/i);
+});
+
+test("an owner answer stranded behind a failed designer run is reported with its cause", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", grounded),
+		call("ask", { question: "A colour?", choices: ["blue"] }),
+		idle,
+	);
+	const entered = latch<void>(),
+		release = latch<void>();
+	s.provider.setResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "Invalid request",
+			});
+		},
+	]);
+	await s.root.submit({ type: "input", content: "Another thought" }, ctx);
+	await entered.promise;
+	const d = await s.ask("question");
+	await fauxAnswer(s.store, d.id, {
+		basis: d.basis,
+		choice: "blue",
+		annotations: [],
+	});
+	for (let i = 0; ; i++) {
+		const stamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))?.stamp;
+		if (
+			stamp &&
+			(
+				await s.commit((tx) =>
+					tx.submissionByRequest(s.root.id, `keel:${s.root.id}:input:${stamp}`),
+				)
+			)?.status === "queued"
+		)
+			break;
+		assert.ok(i < 200);
+		await new Promise((r) => setTimeout(r, 5));
+	}
+	release.resolve();
+	await s.settle();
+	const stucks = Object.entries((await s.work())!.asked).filter(([key]) =>
+		key.startsWith("stuck:"),
+	);
+	const reasons = await s.commit(async (tx) =>
+		Promise.all(
+			stucks.map(async ([, id]) => {
+				const d = await decision(tx, id);
+				return (await tx.entry(d!.basis))?.data;
+			}),
+		),
+	);
+	assert.match(JSON.stringify(reasons), /queued|stranded/i);
+});
+
+test("open roles retain project extensions while closed seats cannot gain project tools", async (t) => {
+	const s = await setup(t);
+	const o = await s.commit((tx) => options.read(tx));
+	const agent = settings("designer", o, null, extension);
+	assert.deepEqual(agent.extensions, { add: [extension] });
+	assert.ok(agent.tools && "remove" in agent.tools);
+	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
+	assert.ok(!agent.tools.remove.some((t) => t.name === "ask"));
+	assert.ok(
+		Array.isArray(
+			settings("seat", { ...o, seat_1: "p/m" }, null, extension).extensions,
+		),
+	);
+});
+
+test("Ground requires a project directory and independent providers", async (t) => {
+	const s = await setup(t, null);
+	await s.run(call("ground", grounded), idle);
+	assert.ok(!(await s.work())?.root);
+	for (const invalid of [
+		{ verifier: "faux/v" },
+		{ seat_1: "p/1", seat_2: "p/2" },
+	])
+		await assert.rejects(
+			s.commit((tx) => options.set(tx, { ...s.opts, ...invalid })),
+		);
+});
+
+test("only the shell opens mutable work drafts and the machine imports only types", async () => {
+	const dir = new URL("../src/", import.meta.url);
+	for await (const file of glob("**/*.ts", { cwd: dir })) {
+		const source = await readFile(new URL(file, dir), "utf8");
+		if (file !== "shell.ts")
+			assert.doesNotMatch(source, /\.doc\(\s*WorkDoc\b/, file);
+		if (file === "machine.ts")
+			assert.doesNotMatch(source, /^import(?! type )/m);
+	}
+});
