@@ -1,0 +1,213 @@
+import type { DecisionId, EventData } from "tau";
+import {
+	type ConversationId,
+	defineDoc,
+	defineEntry,
+	type EntryId,
+	type TaskId,
+} from "tau/durable";
+import type { Procedure } from "./machine.ts";
+import type {
+	BranchName,
+	Check,
+	CheckReport,
+	RepoInfo,
+	Sha,
+	Worker,
+} from "./repo/index.ts";
+
+declare const brand: unique symbol;
+export type WorkId = ConversationId & { readonly [brand]: "work" };
+export type ItemId = number;
+export type Desk = "designer" | "coordinator";
+export type Role = (typeof all)[number];
+const designer = ["designer"] as const,
+	coordinator = ["coordinator"] as const;
+const desks = [...designer, ...coordinator] as const,
+	open = [...desks, "worker", "verifier"] as const;
+const all = [...open, "seat", "judge", "challenger"] as const;
+export const toolRoles = {
+	ground: designer,
+	propose: designer,
+	arena: designer,
+	request_cancel: designer,
+	route: designer,
+	unpark: designer,
+	assign: coordinator,
+	merge: coordinator,
+	finish: coordinator,
+	ask: desks,
+	file: open,
+	backlog: open,
+	verdict: ["verifier"],
+	judge: ["judge"],
+	principle: all,
+	playbook: all,
+} as const satisfies Record<string, readonly Role[]>;
+export type Judgement = {
+	base: string;
+	scores: Record<string, number>;
+	report: string;
+};
+export type Seat = {
+	work: WorkId | null;
+	role: Role | null;
+	label: string | null;
+	stamp: number | null;
+	verdict: { outcome: "pass" | "block"; text: string } | null;
+	judgement: Judgement | null;
+};
+export type Route =
+	| { route: "reference"; reference: string }
+	| { route: "precedent" };
+export type Binding = Route & {
+	document: EntryId;
+	decision: DecisionId | null;
+	at: number;
+};
+export type Pending =
+	| { at: "reading"; readings: [string, string] }
+	| { at: "challenge"; proposal: EntryId; arena: number }
+	| { at: "review"; proposal: EntryId };
+export type Design = {
+	playbook: string | null;
+	route: Route | null;
+	bindings: Binding[];
+	pending: Pending | null;
+	rounds: { proposal: EntryId; decision: DecisionId }[];
+	arena: { n: number; running: boolean; challenged: boolean } | null;
+};
+export const bound = (d: Design) => d.bindings.at(-1) ?? null;
+export type WorkerRecord = {
+	conversation: ConversationId | null;
+	worktree: Worker | null;
+	tasks: EntryId[];
+	busy: boolean;
+	merged: Sha | null;
+};
+export type Build = {
+	repo: RepoInfo;
+	branch: BranchName;
+	trunk: Sha;
+	checks: (Check & { argv: string[] })[];
+	head: Sha;
+	receipts: { sha: Sha; reports: CheckReport[] } | null;
+	coordinator: ConversationId;
+	workers: Record<string, WorkerRecord>;
+	merging: { id: number; worker: string } | null;
+	queue: string[];
+	takeTrunk: Sha | null;
+};
+export type Landed = { sha: Sha; from: Sha; changed: boolean };
+export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
+export type Delivery =
+	| { at: "unbuilt" }
+	| { at: "starting"; step: "queued" | "starting" | "blocked"; run: number }
+	| { at: "build"; build: Build }
+	| { at: "verify"; build: Build; run: number; verifier: ConversationId | null }
+	| {
+			at: "land";
+			build: Build;
+			run: number;
+			step: "queued" | "landing" | "cas" | "blocked";
+			returning: boolean;
+			verifier: ConversationId | null;
+	  }
+	| { at: "handover"; build: Build; landed: Landed }
+	| {
+			at: "closed";
+			outcome: Outcome;
+			build: Build | null;
+			landed: Landed | null;
+			cas: number | null;
+	  };
+export type AskKey =
+	| "reading"
+	| "design"
+	| "handover"
+	| "cancel"
+	| `question:${Desk}:${number}`
+	| `stuck:${number}`
+	| `unpark:${number}`;
+export type Retry = { agent: Desk } | { procedure: Procedure };
+export type Work = {
+	root: string;
+	name: string;
+	seq: number;
+	started: number;
+	design: Design;
+	delivery: Delivery;
+	stuck: Record<number, Retry>;
+	agents: ConversationId[];
+	asked: Record<string, DecisionId>;
+	procedures: TaskId[];
+};
+const latest = {
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+} as const;
+export const WorkDoc = defineDoc<Work>({
+	...latest,
+	kind: "keel.work",
+	version: 2,
+	initial: () => ({
+		root: "",
+		name: "",
+		seq: 0,
+		started: 0,
+		design: {
+			playbook: null,
+			route: null,
+			bindings: [],
+			pending: null,
+			rounds: [],
+			arena: null,
+		},
+		delivery: { at: "unbuilt" },
+		stuck: {},
+		agents: [],
+		asked: {},
+		procedures: [],
+	}),
+	migrate: () => {
+		throw Error(
+			"Finish this conversation in Keel v1 or start a new Keel conversation.",
+		);
+	},
+});
+export const SeatDoc = defineDoc<Seat>({
+	...latest,
+	kind: "keel.seat",
+	version: 1,
+	initial: () => ({
+		work: null,
+		role: null,
+		label: null,
+		stamp: null,
+		verdict: null,
+		judgement: null,
+	}),
+});
+export const ReceiptDoc = defineDoc<{
+	reply: string | null;
+	isError: boolean;
+	terminate: boolean;
+}>({
+	kind: "keel.receipt",
+	version: 1,
+	scope: "task",
+	initial: () => ({ reply: null, isError: false, terminate: false }),
+	checkpointWhen: () => true,
+});
+export const DocumentEntry = defineEntry<{ text: string }>("keel.document");
+export const TaskEntry = defineEntry<{ text: string; worker: string }>(
+	"keel.task",
+);
+export const ItemEntry = defineEntry<{ text: string; item: ItemId }>(
+	"keel.item",
+);
+export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
+export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
+export const KeelEvent = defineEntry<EventData>("keel.event");
