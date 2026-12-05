@@ -36,8 +36,8 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import { answer } from "../store/host.js";
-import { type DecisionId, decision } from "../store/index.js";
+import { answer, renameConversation } from "../store/host.js";
+import { conversationName, type DecisionId, decision } from "../store/index.js";
 import {
 	attachmentRefs,
 	decodeUpload,
@@ -56,6 +56,7 @@ import type { Devices } from "./devices.js";
 import { type Positions, scanFaults } from "./faults.js";
 import { watchInbox } from "./inbox.js";
 import { modelRef, thinkingLevels } from "./model-choice.js";
+import { watchNamed } from "./named-view.js";
 import { hasModel } from "./options.js";
 import { type OpenProject, PROJECT, type Projects } from "./projects.js";
 import { type Outcome, refuse } from "./refusals.js";
@@ -178,7 +179,7 @@ function inConversation<T extends { project: string; conversation: number }, R>(
 ): Run<T, R> {
 	return inProject(async (host, device, input, open) => {
 		if (writes && input.conversation === open.log)
-			return refuse("event_log", "Nothing may run in the event log.");
+			return refuse("event_log", "This call cannot change the event log.");
 		const conversation = await open.store.harness.conversation(
 			input.conversation as ConversationId,
 			context,
@@ -192,13 +193,16 @@ function inConversation<T extends { project: string; conversation: number }, R>(
 	});
 }
 const watchOf = async (
+	open: OpenProject,
 	conversation: Conversation,
 	after: number | undefined,
 ): Promise<Outcome<WatchHandle<JsonValue>>> => {
-	const watch = await conversation.watch(
-		context,
-		after === undefined ? undefined : { from: (after + 1) as EntryId },
-	);
+	const window =
+		after === undefined ? undefined : { from: (after + 1) as EntryId };
+	const watch =
+		conversation.id === open.log
+			? await conversation.watch(context, window)
+			: await watchNamed(open.store.harness, conversation.id, window);
 	return { result: watch as unknown as WatchHandle<JsonValue> };
 };
 const page = <T>(
@@ -427,9 +431,13 @@ export const calls: Readonly<Record<string, Call>> = {
 			const items = [];
 			for (const record of scanned.items) {
 				if (record.id === open.log) continue;
-				const live = await harness.snapshot(LiveDoc, record.id, context);
+				const [live, name] = await Promise.all([
+					harness.snapshot(LiveDoc, record.id, context),
+					conversationName(harness, record.id, context),
+				]);
 				items.push({
 					conversation: record.id,
+					...(name === undefined ? {} : { name }),
 					...(record.owner === undefined ? {} : { owner: record.owner }),
 					state:
 						live?.run !== undefined
@@ -446,10 +454,31 @@ export const calls: Readonly<Record<string, Call>> = {
 			return { result: page(items, next) };
 		}),
 	),
+	rename: unary(
+		obj({ project, conversation: id, name: str() }),
+		inConversation(true, async (_host, _device, { name }, conversation) => {
+			const renamed = await conversation.commit(
+				(tx) => renameConversation(tx, conversation.id, name),
+				context,
+			);
+			return renamed
+				? { result: {} }
+				: refuse("bad_request", "Invalid conversation name.", {
+						errors: [
+							{
+								path: "/name",
+								keyword: "name",
+								message:
+									"Use one nonblank line of at most 80 Unicode scalars without control characters.",
+							},
+						],
+					});
+		}),
+	),
 	open: stream(
 		obj({ project, conversation: id, after: opt(int({ minimum: 0 })) }),
-		inConversation(false, (_host, _device, input, conversation) =>
-			watchOf(conversation, input.after),
+		inConversation(false, (_host, _device, input, conversation, open) =>
+			watchOf(open, conversation, input.after),
 		),
 	),
 	history: unary(
@@ -763,7 +792,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			const log = await open.store.harness.conversation(open.log, context);
 			if (log === undefined)
 				throw new Error(`${input.project} has lost its event log`);
-			return watchOf(log, input.after);
+			return watchOf(open, log, input.after);
 		}),
 	),
 	telemetry: unary(obj({}), async (host) => ({

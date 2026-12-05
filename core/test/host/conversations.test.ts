@@ -581,11 +581,13 @@ test("the event log is read with history and timeline, and refuses every write c
 		await project(s);
 		const timeline = s.watch("timeline", { project: "p" });
 		await timeline.until((w) => w.value !== undefined, "the timeline");
+		assert.equal("name" in timeline.value, false);
 		const log: number = timeline.value.conversation.id;
 		for (const [name, body] of [
 			["input", { text: "x", requestId: "r" }],
 			["continue", { requestId: "r" }],
 			["stop", {}],
+			["rename", { name: "Log" }],
 			["setModel", { model: "faux/a" }],
 		] as const) {
 			const reply = await s.call(name, {
