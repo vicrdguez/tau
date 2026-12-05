@@ -685,7 +685,7 @@ test("cancel closes every phase without freeing a live writer's slot", () => {
 			const saved = accepted(close.work, late);
 			assert.ok(saved.work.delivery.at === "closed");
 			assert.deepEqual(saved.work.delivery.landed, landed);
-			assert.deepEqual(saved.actions, []);
+			assert.ok(saved.actions.some(a=>a.do==="slot" && a.op==="leave"));
 			ignored(saved.work, late);
 		} else ignored(close.work, late);
 	}

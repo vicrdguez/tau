@@ -153,7 +153,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			.map((e) => JSON.stringify(e.model))
 			.join("\n");
 	}
-	async function choice(key: string, answer: string) {
+	async function choice(key: string, answer: string, note?: string) {
 		const w = await work();
 		const id = Object.entries(w.asked).find(([k]) => k.startsWith(key))?.[1];
 		assert.ok(id, JSON.stringify(w));
@@ -165,7 +165,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 				await fauxAnswer(store, id, {
 					basis: d.basis,
 					choice: answer,
-					annotations: [],
+					annotations: note ? [{ text: note }] : [],
 				})
 			).kind,
 			"answered",
@@ -302,9 +302,99 @@ test("a worker and its verifier cannot bypass either publication gate", async (t
 	s.providers.verifier!.setResponses([pass]);
 	await s.coord("finish");
 	const d = (await s.work()).delivery;
-	assert.ok(d.at === "land" && d.step === "queued");
-	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	assert.ok(d.at === "handover");
+	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
+	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), b.trunk);
+	const basis = await s.choice("handover", "accept");
+	for (const fact of [d.landed.sha, b.trunk, candidate, "w1", "book-proof", "I reviewed", "git:", "Revise only the book."]) assert.ok(basis.includes(fact), fact);
+	assert.equal((await s.work()).delivery.at, "closed");
+	assert.equal(git(s.root, "show", w.tree.branch + ":book"), "revised book");
+	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
+});
+async function mergedBook(t: TestContext, sqlite = false) {
+	const s = await setup(t, true, sqlite);
+	await s.begin();
+	const b = await s.build(), w = await s.assign("Revise the book");
+	await writeFiles(w.tree.path, { book: "revised" });
+	git(w.tree.path, "commit", "-am", "Revise book");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", {worker:"w1"});
+	git(s.root, "switch", "-c", "independent", "trunk");
+	async function move(files: Record<string,string>) {
+		await writeFiles(s.root, files);
+		git(s.root, "add", ...Object.keys(files));
+		git(s.root, "commit", "-m", "Independent change");
+		git(s.root, "branch", "-f", "trunk", "HEAD");
+		return git(s.root, "rev-parse", "trunk");
+	}
+	return {s,b,move};
+}
+test("a competing CAS requires checks and a fresh review on each one-parent target", async t => {
+	const {s,b,move} = await mergedBook(t);
+	let trunk = await move({ ".keel/checks.json": JSON.stringify([{id:"new-check",argv:["true"],timeoutMs:5000}]) });
+	const seen: string[] = [];
+	s.providers.verifier!.setResponses([pass, ...[0,1].map(i => async () => {
+		const verifier = (await s.work()).agents.at(-1)!;
+		const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
+		seen.push(git(cwd, "rev-parse", "HEAD"));
+		assert.equal(git(cwd, "show","-s","--format=%P","HEAD"),trunk);
+		if (!i) trunk = await move({ second: "move" });
+		return pass;
+	})]);
+	await s.coord("finish");
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover", JSON.stringify(d));
+	assert.equal(seen.length,2);
+	assert.equal(d.landed.sha,seen[1]);
+	assert.equal(d.landed.from,trunk);
+	s.providers.designer!.setResponses([idle]);
+	assert.match(await s.choice("handover","reject","The index is missing."), /new-check/);
+	assert.equal(git(s.root,"rev-parse","trunk"),seen[1]);
+	assert.equal(git(s.root,"rev-parse","main"),b.trunk);
+	assert.match(JSON.stringify((await s.desk.entries({},200,undefined,ctx)).items.filter(e=>e.kind==="keel.item")), /The index is missing/);
+});
+test("hand-over reports a no-op when trunk already holds the tree",async t=>{
+	const {s,move}=await mergedBook(t);
+	const trunk=await move({book:"revised"});
+	s.providers.verifier!.setResponses([pass,pass]);
+	await s.coord("finish");
+	assert.match(await s.choice("handover","accept"),/already held/);
+	assert.equal(git(s.root,"rev-parse","trunk"),trunk);
+});
+test("a take conflict returns the opposing tip and paths without advancing trunk",async t=>{
+	const {s,b,move} = await mergedBook(t);
+	const trunk=await move({book:"conflicting edition"});
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish");
+	assert.equal((await s.work()).delivery.at,"build");
+	assert.equal((await s.build()).takeTrunk,trunk);
+	assert.match(await s.messages(b.coordinator), /conflict.*book/is);
+	assert.equal(git(s.root,"rev-parse","trunk"),trunk);
+});
+test("a landing block returns the combined head and receipts without moving trunk",async t=>{
+	const {s,b,move} = await mergedBook(t);
+	const trunk=await move({foreword:"new"});
+	s.providers.verifier!.setResponses([pass,call("verdict",{outcome:"block",text:"Missing attribution."})]);
+	await s.coord("finish");
+	assert.equal((await s.work()).delivery.at,"build");
+	assert.equal((await s.build()).receipts?.sha,git(s.root,"rev-parse",b.branch));
+	assert.match(await s.messages(b.coordinator), /Missing attribution/);
+	assert.equal(git(s.root,"rev-parse","trunk"),trunk);
+});
+test("landing resumes at each persisted boundary with one review and one trunk update",async t=>{
+	const {s,b,move}=await mergedBook(t,true);
+	const trunk=await move({foreword:"new"});
+	await s.h.close(ctx);
+	const probe=fileURLToPath(new URL("./fixtures/build-restart.ts",import.meta.url));
+	for(const phase of ["pin","take","prepare","reviewed","claim","publish","handover"]){
+		const child=promisify(execFile)(process.execPath,[probe,s.file,String(s.desk.id),phase,"land"],{timeout:15000});
+		if(phase==="handover") await child;
+		else await assert.rejects(child,{signal:"SIGKILL",stdout:phase+"\n"});
+	}
+	assert.equal(git(s.root,"show","-s","--format=%P","trunk"),trunk);
+	assert.equal(git(s.root,"rev-parse","main"),b.trunk);
+	assert.equal((await readFile(s.counter,"utf8")).trim().split("\n").length,2);
 });
 test("interrupted merge phases reuse the verifier, proof, and Git update", async (t) => {
 	const s = await setup(t, true, true);
@@ -400,7 +490,10 @@ test("cancelling while the item verifier runs leaves the build unchanged", {
 	await entered.promise;
 	await s.send(s.desk.id, "designer", call("request_cancel"));
 	await s.desk.waitForIdle(ctx);
+	await writeFiles(w.tree.path, { draft: "keep this file" });
 	await s.choice("cancel", "cancel");
+	assert.equal(await readFile(join(w.tree.path, "draft"), "utf8"), "keep this file");
+	assert.match(JSON.stringify((await s.desk.entries({}, 200, undefined, ctx)).items), /Kept:.*draft/);
 	assert.equal((await s.work()).delivery.at, "closed");
 	assert.equal(git(s.root, "rev-parse", b.branch), b.head);
 	assert.equal(

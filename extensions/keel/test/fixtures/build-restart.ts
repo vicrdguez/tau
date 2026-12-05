@@ -10,7 +10,7 @@ import { fauxAssistantMessage, fauxToolCall } from "tau/testing";
 import { WorkDoc } from "../../src/work.ts";
 import { buildStore } from "./build-store.ts";
 
-const [file, id, phase] = process.argv.slice(2);
+const [file, id, phase, mode] = process.argv.slice(2);
 assert.ok(file && id && phase);
 const sqlite = await openNodeSqliteStorage(file);
 function kill() {
@@ -26,6 +26,7 @@ const storage = new Proxy(sqlite, {
 		return async (...args: Parameters<Storage["commit"]>) => {
 			for (const w of args[0].flat()) {
 				if (w.type !== "task" || w.value.kind !== "keel.build") continue;
+				if (phase === "publish" && w.value.memos?.published) kill();
 				if (phase === "advance" && w.value.memos?.["merge-result"]) kill();
 				if (
 					phase === "cleanup" &&
@@ -39,6 +40,8 @@ const storage = new Proxy(sqlite, {
 				if (phase === "review" && w.type === "conversation") kill();
 				if (w.type !== "task" || w.value.kind !== "keel.build") continue;
 				if (
+					(mode === "land" && ["pin","take","prepare","claim"].includes(phase) && w.value.memos?.[phase]) ||
+					(phase === "reviewed" && w.value.memos?.prepare && w.value.memos?.verdict) ||
 					(phase === "plan" && w.value.memos?.plan) ||
 					(phase === "verdict" && w.value.memos?.verdict)
 				)
@@ -53,18 +56,17 @@ const { store, providers } = await buildStore(storage),
 const work = async () =>
 	(await h.snapshot(WorkDoc, Number(id) as ConversationId, ctx))!;
 const d = (await work()).delivery;
-assert.ok(d.at === "build");
-providers.verifier!.setResponses([
-	fauxAssistantMessage(
+assert.ok(d.at === "build" || (mode === "land" && d.at === "land"));
+const pass = fauxAssistantMessage(
 		[fauxToolCall("verdict", { outcome: "pass", text: "Reviewed." })],
 		{ stopReason: "toolUse" },
-	),
-]);
+	);
+providers.verifier!.setResponses([pass,pass]);
 const idle = fauxAssistantMessage("Waiting.");
 providers.coordinator!.setResponses(
-	phase === "plan"
+	phase === "plan" || phase === "pin"
 		? [
-				fauxAssistantMessage([fauxToolCall("merge", { worker: "w1" })], {
+				fauxAssistantMessage([mode === "land" ? fauxToolCall("finish", {}) : fauxToolCall("merge", { worker: "w1" })], {
 					stopReason: "toolUse",
 				}),
 				idle,
@@ -72,7 +74,7 @@ providers.coordinator!.setResponses(
 			]
 		: [idle, idle],
 );
-if (phase === "plan")
+if (phase === "plan" || phase === "pin")
 	await (await h.conversation(d.build.coordinator, ctx))!.submit(
 		{ type: "input", content: "Merge the book." },
 		ctx,
@@ -90,8 +92,15 @@ for (;;) {
 		assert.notEqual(outcome.status, "faulted", JSON.stringify(outcome));
 	}
 }
-assert.equal(phase, "complete");
 const w = await work();
-assert.equal(w.agents.length, 3);
-assert.ok(w.delivery.at === "build" && w.delivery.build.workers.w1?.merged);
+if(mode === "land") {
+	assert.equal(phase,"handover");
+	assert.equal(w.delivery.at,"handover", JSON.stringify(w));
+	assert.ok(w.asked.handover);
+	assert.equal(w.agents.length,5);
+} else {
+	assert.equal(phase, "complete");
+	assert.equal(w.agents.length, 3);
+	assert.ok(w.delivery.at === "build" && w.delivery.build.workers.w1?.merged);
+}
 await h.close(ctx);
