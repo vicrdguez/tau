@@ -11,9 +11,9 @@ import {
 } from "../src/machine.ts";
 import type { BranchName, Sha, Worker } from "../src/repo/index.ts";
 import {
-	bound,
 	type AskKey,
 	type Build,
+	bound,
 	type Delivery,
 	type Role,
 	toolRoles,
