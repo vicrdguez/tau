@@ -1,5 +1,12 @@
 import { defineExtension, type Extension, type Tx } from "tau/durable";
-import { answer, message, stop } from "./agent.ts";
+import {
+	answer,
+	enqueueName,
+	message,
+	nameDesigner,
+	nameDesignerHook,
+	stop,
+} from "./agent.ts";
 import { guidanceSection, playbookTool, principleTool } from "./guidance.ts";
 import { options } from "./options.ts";
 import { arena, arenaAttempt, challenge } from "./procedures/arena.ts";
@@ -14,6 +21,8 @@ export const extension: Extension = defineExtension({
 	tasks: [
 		answer,
 		message,
+		enqueueName,
+		nameDesigner,
 		stop,
 		buildTask,
 		close,
@@ -22,6 +31,7 @@ export const extension: Extension = defineExtension({
 		arenaAttempt,
 		challenge,
 	],
+	hooks: [nameDesignerHook],
 	tools: [...tools, principleTool, playbookTool],
 	sections: [guidanceSection],
 });

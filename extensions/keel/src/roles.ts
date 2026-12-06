@@ -1,5 +1,10 @@
 import { modelChoice, type RoleSettings } from "tau";
-import { Codemode, CodingTools, type Extension } from "tau/durable";
+import {
+	type AgentDoc,
+	Codemode,
+	CodingTools,
+	type Extension,
+} from "tau/durable";
 import { body } from "./guidance.ts";
 import type { KeelOptions } from "./options.ts";
 import { type Role, toolRoles } from "./work.ts";
@@ -19,6 +24,20 @@ const text = {
 	challenger:
 		"You challenge a design before the owner sees it. Find what it decides without saying so, what later work will copy, and where it conflicts with the project's principles. Name each objection and its consequence. Your final answer is your report; the owner reads it beside the design.",
 };
+export function isDesignerEntry(
+	agent: ReturnType<typeof AgentDoc.definition.initial>,
+) {
+	const { cwd, extensions, tools } = agent;
+	return Boolean(
+		cwd &&
+			extensions &&
+			!Array.isArray(extensions) &&
+			extensions.add?.includes("keel") &&
+			tools &&
+			!Array.isArray(tools) &&
+			!tools.remove.includes("ground"),
+	);
+}
 export function settings(
 	role: Role,
 	o: KeelOptions,

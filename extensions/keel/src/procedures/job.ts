@@ -18,7 +18,7 @@ import {
 	type RepoOp,
 } from "../repo/index.ts";
 import { settings } from "../roles.ts";
-import { transition } from "../shell.ts";
+import { transition, workTitle } from "../shell.ts";
 import { type Seat, SeatDoc, type Work, type WorkId } from "../work.ts";
 
 export type Input = { work: WorkId; procedure: Procedure };
@@ -95,7 +95,11 @@ export function job(runtime: Runtime, ctx: Context, input: Input, w: Work) {
 					stamp: runtime.taskId,
 					...(review && { review }),
 				});
-				await setConversationName(tx, id, `${w.name} · ${label}`);
+				await setConversationName(
+					tx,
+					id,
+					`${label} · ${await workTitle(tx, input.work)}`,
+				);
 				saved.id = id;
 				return id;
 			});

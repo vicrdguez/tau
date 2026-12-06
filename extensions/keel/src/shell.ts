@@ -50,13 +50,10 @@ import {
 } from "./work.ts";
 
 export class Refused extends Error {}
-export async function workRef(tx: Tx, id: WorkId, name?: string) {
-	const title =
-		name ||
-		(await tx.doc(WorkDoc, id)).name ||
-		(await conversationName(tx, id)) ||
-		"Work";
-	return `${JSON.stringify(title)} (#${id})`;
+export const workTitle = async (tx: Tx, id: WorkId) =>
+	(await conversationName(tx, id)) ?? "Work";
+export async function workRef(tx: Tx, id: WorkId) {
+	return `${JSON.stringify(await workTitle(tx, id))} (#${id})`;
 }
 export const background = (conversationId: WorkId) =>
 	({
@@ -318,8 +315,8 @@ export async function transition(
 	if ("refused" in result) throw new Refused(result.refused);
 	if (result.work === before) return;
 	const { work, actions } = result;
-	if (event.kind === "ground")
-		work.name = (await conversationName(tx, id)) ?? work.name;
+	if (event.kind === "ground") await setConversationName(tx, id, event.name);
+	work.name = (await conversationName(tx, id)) ?? "";
 	const place = background(id);
 
 	// Render first because transcript reads cannot follow a table write.
@@ -379,9 +376,6 @@ export async function transition(
 			case "stamp":
 				(await tx.doc(SeatDoc, id)).stamp = a.stamp;
 				await tx.appendEntry(InputEntry, id, { data: { stamp: a.stamp } });
-				break;
-			case "name":
-				await setConversationName(tx, id, a.text);
 				break;
 			case "tell": {
 				const b = "build" in doc.delivery && doc.delivery.build;

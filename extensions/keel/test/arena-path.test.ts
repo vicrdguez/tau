@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { conversationName, decision } from "tau";
+import { conversationName, decision, setConversationName } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
@@ -200,6 +200,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	timeout: 5000,
 }, async (t) => {
 	const s = await setup(t);
+	await s.commit((tx) => setConversationName(tx, s.root.id, "🌱".repeat(80)));
 	const first = latch<void>(),
 		second = latch<void>();
 	s.first.setResponses([
@@ -256,7 +257,11 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 		(
 			await Promise.all(agents.map((id) => conversationName(s.h, id, ctx)))
 		).sort(),
-		["Export books · judge", "Export books · seat 1", "Export books · seat 2"],
+		[
+			`judge · ${"🌱".repeat(71)}…`,
+			`seat 1 · ${"🌱".repeat(70)}…`,
+			`seat 2 · ${"🌱".repeat(70)}…`,
+		],
 	);
 	const seats = await Promise.all(
 		agents.map((id) => s.h.snapshot(SeatDoc, id, ctx)),
@@ -294,7 +299,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	const review = await s.review();
 	assert.equal(
 		await conversationName(s.h, (await s.work())!.agents.at(-1)!, ctx),
-		"Export books · challenger",
+		`challenger · ${"🌱".repeat(66)}…`,
 	);
 	assert.ok(
 		review.text.endsWith(

@@ -12,6 +12,7 @@ import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
 import { BasisEntry, ItemEntry, WorkDoc, type WorkId } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
+import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
 
@@ -66,8 +67,15 @@ async function setup(t: TestContext) {
 	type Response = Parameters<
 		(typeof providers)[string]["setResponses"]
 	>[0][number];
+	function designerName(
+		name: NamingResponse | undefined,
+		...steps: Response[]
+	) {
+		namingScript(providers.designer!, name, ...steps, idle, idle, idle, idle);
+	}
 	function responses(role: string, ...steps: Response[]) {
-		providers[role]!.setResponses([...steps, idle, idle, idle, idle]);
+		if (role === "designer") designerName(undefined, ...steps);
+		else providers[role]!.setResponses([...steps, idle, idle, idle, idle]);
 	}
 	async function settle() {
 		for (;;) {
@@ -179,6 +187,7 @@ async function setup(t: TestContext) {
 		submit,
 		settle,
 		responses,
+		designerName,
 		opened,
 		answer,
 		basis,
@@ -248,13 +257,14 @@ test("only the owner can start a parked item, even from a different desk", async
 	await s.send(other, "designer", call("unpark", { item: 1 }));
 	await s.send(s.desk, "designer", call("unpark", { item: 1 }));
 	const race = await s.opened("unpark");
-	s.responses(
-		"designer",
-		call("ground", {
-			name: "Parked follow-up",
-			playbook: "feature",
-			route: "precedent",
-		}),
+	let namingInput: unknown;
+	s.designerName(
+		(request) => {
+			namingInput = request.messages.find((m) => m.role === "user")?.content;
+			return fauxAssistantMessage("Resolve the parked finding");
+		},
+		call("backlog"),
+		idle,
 	);
 	await s.answer(await s.opened("unpark", other), "start");
 	await s.answer(race, "start");
@@ -265,16 +275,23 @@ test("only the owner can start a parked item, even from a different desk", async
 	assert.equal(spawned[0]!.owner, undefined);
 	assert.equal(spawned[0]!.parent, undefined);
 	assert.match(await s.inbox(spawned[0]!.id), /Park this finding/);
+	assert.match(
+		String(namingInput),
+		/Ground a new work for this backlog item.*Park this finding/s,
+	);
 	assert.equal(
 		await conversationName(s.h, spawned[0]!.id, ctx),
-		"Parked follow-up",
+		"Resolve the parked finding",
 	);
 	await s.send(
 		spawned[0]!.id,
 		"designer",
+		ground,
 		call("propose", { document: "Keep the parked finding." }),
 	);
-	const review = await s.basis(await s.opened("design", spawned[0]!.id));
+	const design = await s.opened("design", spawned[0]!.id);
+	assert.equal(design.title, "Resolve the parked finding · review 1");
+	const review = await s.basis(design);
 	assert.equal(
 		review.split("\n").filter(Boolean)[1],
 		`Started from parked item 1 at the owner's request, filed by the designer of "Edit the book" (#${s.desk}).`,

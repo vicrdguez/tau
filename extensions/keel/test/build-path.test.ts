@@ -14,7 +14,12 @@ import {
 	MemoryStorage,
 	openNodeSqliteStorage,
 } from "tau/durable";
-import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
+import {
+	fauxAnswer,
+	fauxAssistantMessage,
+	fauxRename,
+	fauxToolCall,
+} from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
 import { DocumentEntry, WorkDoc } from "../src/work.ts";
@@ -361,10 +366,19 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	await s.coord("playbook", { name: "verify" });
 	const tip = () => git(s.root, "rev-parse", b.branch);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	assert.equal(
+		await conversationName(s.h, b.coordinator, ctx),
+		"coordinator · Revise the book",
+	);
+	const name = "Restore the first edition";
+	assert.equal(
+		await s.h.commit((tx) => fauxRename(tx, s.desk.id, name), ctx),
+		true,
+	);
 	const w = await s.assign("Change the first page", undefined, failure);
 	assert.equal(git(w.tree.path, "rev-parse", "HEAD"), b.head);
 	assert.equal((await s.h.snapshot(AgentDoc, w.id, ctx))!.cwd, w.tree.path);
-	assert.match((await conversationName(s.h, w.id, ctx))!, /w1/);
+	assert.equal(await conversationName(s.h, w.id, ctx), `w1 · ${name}`);
 	assert.match(await s.messages(b.coordinator), /Invalid request/);
 	await s.send(
 		w.id,
@@ -430,6 +444,11 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	]);
 	await s.coord("merge", { worker: "w1" });
 	const mergeVerifier = (await s.work()).agents.at(-1)!;
+	assert.equal(
+		await conversationName(s.h, mergeVerifier, ctx),
+		`verify w1 · ${name}`,
+	);
+	assert.ok(evidence.includes(`Design for \\"${name}\\"`));
 	assert.equal(tip(), candidate);
 	assert.notEqual(candidate, b.head);
 	for (const fact of [
@@ -501,16 +520,17 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
 	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), b.trunk);
 	const { d: handover, text: basis } = await s.opened("handover");
-	assert.equal(handover.title, "Revise the book · hand-over");
+	assert.equal(handover.title, `${name} · hand-over`);
+	assert.equal(git(s.root, "show", "-s", "--format=%s", "trunk"), name);
 	assert.doesNotMatch(
 		basis,
 		/entry:|\bDesign \d+|keel:\d+:|Private design|Private verifier|Earlier report|Missing page numbers|Full book lacks/,
 	);
 	assert.ok(basis.length < 4000, String(basis.length));
 	assert.deepEqual(basis.split("\n\n"), [
-		"# Revise the book · hand-over",
+		`# ${name} · hand-over`,
 		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
-		`Design: settled by reference in "Revise the book" (#${s.desk.id}).`,
+		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",

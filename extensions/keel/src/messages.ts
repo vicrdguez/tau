@@ -2,7 +2,7 @@ import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
 import type { Action } from "./machine.ts";
-import { workRef } from "./shell.ts";
+import { workRef, workTitle } from "./shell.ts";
 import {
 	type ArenaResult,
 	BasisEntry,
@@ -87,8 +87,6 @@ export async function feedback(tx: Tx, id: DecisionId) {
 		)
 		.join("\n");
 }
-const workTitle = async (tx: Tx, id: WorkId, w: Work) =>
-	w.name || (await conversationName(tx, id)) || "Work";
 const reviewNumber = (id: DecisionId | null | undefined) =>
 	id ? Number(id.slice(id.lastIndexOf("#") + 1)) : 0;
 const reviewTitle = (w: Work, name: string) =>
@@ -141,7 +139,7 @@ export async function reviewText(
 	const changes = await designChanges(tx, previous, proposal);
 	const notes = id && (await feedback(tx, id));
 	return [
-		`# ${reviewTitle(w, await workTitle(tx, work, w))}`,
+		`# ${reviewTitle(w, await workTitle(tx, work))}`,
 		await originText(tx, w.origin),
 		reviewGuidance(w),
 		changes,
@@ -155,7 +153,7 @@ export async function reviewText(
 		.join("\n\n");
 }
 export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
-	const name = await workTitle(tx, id, w);
+	const name = await workTitle(tx, id);
 	switch (b.kind) {
 		case "design":
 			return {
@@ -274,7 +272,7 @@ export async function authority(tx: Tx, id: WorkId, w: Work, text?: string) {
 	const document =
 		text ??
 		buildDocument((await tx.entry(DocumentEntry, binding.document))!.data);
-	const work = await workRef(tx, id, w.name);
+	const work = await workRef(tx, id);
 	const header =
 		binding.route === "reference"
 			? `Design for ${work} settled by reference ${await referenceText(tx, binding.reference, false)}`

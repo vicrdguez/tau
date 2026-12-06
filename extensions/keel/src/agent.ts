@@ -1,8 +1,19 @@
-import { type DecisionInput, decision } from "tau";
+import {
+	conversationName,
+	type DecisionInput,
+	decision,
+	proposeConversationName,
+	setConversationName,
+} from "tau";
 import type { Context } from "tau/chord";
 import {
+	AgentDoc,
 	type ConversationId,
+	defineDoc,
 	defineTask,
+	GenerationTask,
+	hook,
+	hookTask,
 	LiveDoc,
 	type PhaseHandler,
 	type TaskRuntime,
@@ -10,7 +21,8 @@ import {
 } from "tau/durable";
 import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
-import { transition } from "./shell.ts";
+import { isDesignerEntry } from "./roles.ts";
+import { background, transition } from "./shell.ts";
 import { type AskKey, InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
@@ -186,6 +198,77 @@ export const answer = once<DecisionInput<string>>(
 			return done;
 		}, ctx),
 );
+const naming = defineDoc<{ queued?: true }>({
+	kind: "keel.naming",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({}),
+	checkpointWhen: () => true,
+});
+export const nameDesigner = once<Record<string, never>>(
+	"keel.name_designer",
+	async (_task, r, ctx) => {
+		const id = r.conversationId;
+		if (
+			(await conversationName(r, id, ctx)) !== undefined ||
+			(await r.memo<boolean>("started", ctx))
+		)
+			return r.commit(() => done, ctx);
+		// Losing an in-flight proposal to a restart is fine; Ground is the fallback.
+		await r.memo("started", true, ctx);
+		const name = await proposeConversationName(r, ctx);
+		await r.commit(async (tx) => {
+			if (name !== undefined) await setConversationName(tx, id, name);
+			return done;
+		}, ctx);
+	},
+);
+export const enqueueName = once<Record<string, never>>(
+	"keel.enqueue_name",
+	(_task, r, ctx) =>
+		r.commit(async (tx) => {
+			const id = r.conversationId as WorkId;
+			const record = await tx.conversation(id);
+			if (!record || record.owner || record.parent) return done;
+			const seat = await tx.doc(SeatDoc, id);
+			if (
+				seat.work
+					? seat.work !== id || seat.role !== "designer"
+					: !isDesignerEntry(await tx.doc(AgentDoc, id))
+			)
+				return done;
+			const state = await tx.doc(naming, id);
+			if (!state.queued && (await conversationName(tx, id)) === undefined) {
+				await tx.createTask(nameDesigner, {}, background(id));
+				state.queued = true;
+			}
+			return done;
+		}, ctx),
+);
+async function namingTasks(
+	api: Pick<
+		TaskRuntime<unknown, unknown, unknown, object>,
+		"conversationId" | "snapshot"
+	>,
+	ctx: Context,
+) {
+	const id = api.conversationId;
+	const seat = await api.snapshot(SeatDoc, id, ctx);
+	if (
+		(seat?.work && (seat.work !== id || seat.role !== "designer")) ||
+		(await api.snapshot(naming, id, ctx))?.queued ||
+		(await conversationName(api, id, ctx)) !== undefined
+	)
+		return undefined;
+	return { tasks: [hookTask(enqueueName, {})] };
+}
+export const nameDesignerHook = hook(GenerationTask, {
+	afterTools: (_assistant, _results, api, ctx) => namingTasks(api, ctx),
+	// A first run that never calls a tool still gets a name.
+	afterRun: (_run, api, ctx) => namingTasks(api, ctx),
+});
 export const stop = once<{ conversation: ConversationId }>(
 	"keel.stop",
 	async ({ input }, r, ctx) => {
