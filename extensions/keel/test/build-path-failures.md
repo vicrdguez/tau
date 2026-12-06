@@ -14,4 +14,5 @@
 - Full verification needs receipts on the build head. Block returns evidence to the coordinator. Pass starts landing, where only a successful trunk CAS can publish.
 - Coordinator, worker, and verifier records identify the work conversation as their owner. Coordinator and worker deliveries must complete after the creating job tasks become terminal. With both roles running, the work must be idle and the ordinary conversation abort used by the host's Stop must not signal either role. A subsequent cancellation or accepted hand-over must abort both roles.
 - The question's title uses the work name, not the question text; the basis retains the question. An entry-backed reference in a hand-over must not expose the entry's ID.
+- The coordinator's implementation arena gets a blind judgement and delivers its candidates and pick to the coordinator alone. Hand-over summarizes the kind, lead, seat models and pick without quoting candidate reports.
 - Provider independence and stamp checks also have coverage in the design-path suite. No idle detection (G10).

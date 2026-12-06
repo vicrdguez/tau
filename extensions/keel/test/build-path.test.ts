@@ -22,7 +22,7 @@ import {
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { DocumentEntry, WorkDoc } from "../src/work.ts";
+import { ArenaEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
@@ -74,15 +74,20 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	t.after(() => h.close(ctx));
 	await h.commit(
 		(tx) =>
-			options.set(
-				tx,
-				Object.fromEntries(
+			options.set(tx, {
+				...Object.fromEntries(
 					Object.entries(providers).map(([k, p]) => [
 						k,
 						k + "/" + p.getModel().id,
 					]),
 				),
-			),
+				architecture_seat_1: "seat/one",
+				architecture_seat_2: "seat/two",
+				architecture_judge: "judge/model",
+				implementation_seat_1: "worker/" + providers.worker!.getModel().id,
+				implementation_seat_2: "verifier/" + providers.verifier!.getModel().id,
+				implementation_judge: "designer/" + providers.designer!.getModel().id,
+			}),
 		ctx,
 	);
 	const desk = await h.root(ctx, {
@@ -363,6 +368,41 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		inbox,
 		/Builder details.*the design.*conflict.*Preserve the index/is,
 	);
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Use an explicit result."),
+	]);
+	s.providers.verifier!.setResponses([
+		fauxAssistantMessage("Throw on failure."),
+	]);
+	s.providers.designer!.setResponses([
+		(request) => {
+			const input = JSON.stringify(request.messages.at(-1)?.content);
+			assert.match(input, /Compare error handling.*Recoverability/);
+			assert.match(input, /Use an explicit result.*Throw on failure/);
+			assert.doesNotMatch(input, /implementation_seat|worker\/|verifier\//);
+			return call("judge", {
+				base: "A",
+				scores: [
+					{ candidate: "A", score: 9 },
+					{ candidate: "B", score: 5 },
+				],
+				report: "Prefer an explicit result.",
+			});
+		},
+	]);
+	await s.coord("arena", {
+		kind: "implementation",
+		task: "Compare error handling.",
+		rubric: "Recoverability",
+	});
+	const arenaId = (await s.work()).arenas![0]!;
+	assert.equal(
+		(await s.h.commit((tx) => tx.entry(ArenaEntry, arenaId), ctx))?.data
+			.judgement?.base,
+		"A",
+	);
+	assert.match(await s.messages(b.coordinator), /Prefer an explicit result/);
+	assert.doesNotMatch(await s.messages(s.desk.id), /Prefer an explicit result/);
 	await s.coord("playbook", { name: "verify" });
 	const tip = () => git(s.root, "rev-parse", b.branch);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
@@ -531,6 +571,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		`# ${name} · hand-over`,
 		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
 		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
+		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",

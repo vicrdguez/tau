@@ -2,7 +2,7 @@
 
 - Ground refuses a missing reference. A proposal needs a route.
 - A reference binds the proposal without a decision. A precedent opens review. Revising or superseding a review cannot turn it into a reference binding. Only the current decision binds its exact proposal once. Declining the first design closes the work. Declining a change keeps the old binding.
-- Ground and arena cannot displace a challenge or review. Only one arena runs, on precedent. Its first proposal waits for the challenger. Later rounds do not. An old arena or challenge result changes nothing.
+- Only one arena runs per lead. A coordinator arena does not block assigning or finishing and a designer gathering arena leaves the design desk open. Ground and a new designer architecture arena cannot displace a challenge or review. An architecture arena can run on either route. Only its first precedent proposal waits for a challenger. Old or cancelled arenas cannot register seats or record a result.
 - A tool event from an old situation cannot publish. Inputs carry distinct stamps. Only coordinators ask the owner about build blockers. Only the four open roles browse or file findings. Unpark asks the owner. Only the current `start` answer takes the item into a new work.
 - Build start begins directly. Invalid pinned checks or another setup failure asks the owner to retry or cancel. Retry starts a new attempt.
 - Assign needs Build and a known idle worker for rework. The coordinator chooses how many workers to start. Busy, unknown, queued, merging and unprepared workers cannot merge. A worker failure releases the worker and reports to the coordinator. A stale task completion must not release a busy worker.

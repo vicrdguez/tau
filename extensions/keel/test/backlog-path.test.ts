@@ -21,7 +21,7 @@ const call = (name: string, args: JsonObject = {}) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const ground = call("ground", {
 	name: "Edit the book",
-	playbook: "feature",
+	playbook: "refactoring",
 	route: "precedent",
 });
 const file = (text: string) => call("file", { text });
@@ -43,15 +43,17 @@ async function setup(t: TestContext) {
 	t.after(() => h.close(ctx));
 	await h.commit(
 		(tx) =>
-			options.set(
-				tx,
-				Object.fromEntries(
+			options.set(tx, {
+				...Object.fromEntries(
 					Object.entries(providers).map(([role, p]) => [
 						role,
 						role + "/" + p.getModel().id,
 					]),
 				),
-			),
+				architecture_seat_1: "seat/one",
+				architecture_seat_2: "seat/two",
+				architecture_judge: "judge/model",
+			}),
 		ctx,
 	);
 	const agent = { ...(await h.commit(entry, ctx)), cwd: root };
@@ -360,7 +362,7 @@ test("split work explains its origin at the start of every review and hand-over"
 		"designer",
 		call("ground", {
 			name: "Index the book",
-			playbook: "feature",
+			playbook: "refactoring",
 			route: "precedent",
 		}),
 		call("propose", { document: "Make an index." }),

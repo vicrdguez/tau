@@ -23,6 +23,20 @@ export type Origin = { item: ItemId; kind: "split" | "parked" | "filed" };
 export const routeActions = ["build", "take", "park", "split", "drop"] as const;
 export type RouteAction = (typeof routeActions)[number];
 export type Desk = "designer" | "coordinator";
+export const arenaKinds = [
+	"architecture",
+	"implementation",
+	"interrogate",
+	"explore",
+] as const;
+export type ArenaKind = (typeof arenaKinds)[number];
+export type ChoosingKind = "architecture" | "implementation";
+export type ArenaBrief =
+	| { kind: ChoosingKind; task: string; rubric: string }
+	| ({ kind: Exclude<ArenaKind, ChoosingKind> } & (
+			| { task: string }
+			| { tasks: string[] }
+	  ));
 export type Role = (typeof all)[number];
 export type GuidanceKind = "principle" | "playbook";
 export type Filer = Role | "owner";
@@ -34,7 +48,7 @@ const all = [...open, "seat", "judge", "challenger"] as const;
 export const toolRoles = {
 	ground: designer,
 	propose: designer,
-	arena: designer,
+	arena: desks,
 	request_cancel: designer,
 	route: designer,
 	unpark: designer,
@@ -55,8 +69,8 @@ export type Judgement = {
 	report: string;
 };
 export type ArenaResult = {
-	question: string;
-	rubric: string;
+	lead: Desk;
+	brief: ArenaBrief;
 	attempts: {
 		seat: string;
 		model: string;
@@ -95,10 +109,7 @@ export type Design = {
 	bindings: Binding[];
 	pending: Pending | null;
 	rounds: { proposal: EntryId; decision: DecisionId }[];
-	arena:
-		| { n: number; running: true }
-		| { n: number; running: false; result: EntryId | null; challenged: boolean }
-		| null;
+	arena: { n: number; result: EntryId | null; challenged: boolean } | null;
 };
 export const bound = (d: Design) => d.bindings.at(-1) ?? null;
 export type WorkerRecord = {
@@ -164,6 +175,9 @@ export type Work = {
 	seq: number;
 	started: number;
 	design: Design;
+	// Work recorded before the shared arena has neither field.
+	activeArenas?: Partial<Record<Desk, { n: number; kind: ArenaKind }>>;
+	arenas?: EntryId[];
 	delivery: Delivery;
 	stuck: Record<number, Retry>;
 	agents: ConversationId[];
@@ -194,6 +208,8 @@ export const WorkDoc = defineDoc<Work>({
 			rounds: [],
 			arena: null,
 		},
+		activeArenas: {},
+		arenas: [],
 		delivery: { at: "unbuilt" },
 		stuck: {},
 		agents: [],

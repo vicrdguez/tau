@@ -1,4 +1,4 @@
-import { role, setConversationName } from "tau";
+import { prose, role, setConversationName } from "tau";
 import type { Context } from "tau/chord";
 import {
 	type ConversationId,
@@ -13,12 +13,11 @@ import {
 	fanOut,
 } from "../dispatch/index.ts";
 import type { Procedure } from "../machine.ts";
-import { arenaFrame, candidatesByLetter, scorecard } from "../messages.ts";
+import { candidatesByLetter, scorecard } from "../messages.ts";
 import {
+	configuredSeats,
 	type KeelOptions,
-	options,
 	type SeatOption,
-	seatOptions,
 } from "../options.ts";
 import { settings } from "../roles.ts";
 import { completeArena, Refused, transition, workTitle } from "../shell.ts";
@@ -31,11 +30,27 @@ import {
 	type WorkId,
 } from "../work.ts";
 
+const dir = `${import.meta.dirname}/../prose/agents`;
+const seatInput = prose(dir, "seat-input.md", ["task"]);
+const judgeInput = prose(dir, "judge-input.md", [
+	"task",
+	"rubric",
+	"candidates",
+]);
+const challengeInput = prose(dir, "challenger-input.md", [
+	"task",
+	"rubric",
+	"candidates",
+	"scorecard",
+	"proposal",
+]);
+
+type SeatPrompt = { seat: SeatOption; task: string };
 type Input<K extends "arena" | "challenge"> = {
 	by: Extract<Procedure, { kind: K }>;
 	root: string;
+	config: KeelOptions;
 };
-type Batch = Input<"arena"> & { config: KeelOptions };
 type Runtime = TaskRuntime<unknown, unknown, unknown, object>;
 const terminal = <T>(result: T) =>
 	({ status: "terminal", outcome: { status: "completed", result } }) as const;
@@ -53,8 +68,8 @@ const work = (r: Runtime) => r.conversationId as WorkId;
 
 async function seats(
 	r: Runtime,
-	input: Batch,
-	selected: SeatOption[],
+	input: Input<"arena">,
+	selected: SeatPrompt[],
 	ctx: Context,
 ) {
 	const { config, root, by } = input;
@@ -92,14 +107,14 @@ async function seats(
 						await setConversationName(
 							tx,
 							id,
-							`${selected[i]!.replace("_", " ")} · ${name}`,
+							`seat ${selected[i]!.seat.at(-1)} · ${name}`,
 						);
 					}
 				},
 			},
-			selected.map((seat) => ({
+			selected.map(({ seat, task }) => ({
 				seat,
-				question: arenaFrame(by),
+				question: seatInput({ task }),
 				entry: { kind: InputEntry.kind, data: { stamp: by.n } },
 			})),
 			ctx,
@@ -110,7 +125,7 @@ async function seats(
 	}
 }
 export const arenaAttempt = once<
-	Batch & { selected: SeatOption[] },
+	Input<"arena"> & { selected: SeatPrompt[] },
 	DispatchResult[]
 >("keel.arena-attempt", async ({ input }, r, ctx) => {
 	const results = await seats(r, input, input.selected, ctx);
@@ -118,8 +133,7 @@ export const arenaAttempt = once<
 });
 async function single(
 	r: Runtime,
-	{ by, root }: Input<"arena"> | Input<"challenge">,
-	config: KeelOptions,
+	{ by, root, config }: Input<"arena"> | Input<"challenge">,
 	text: string,
 	candidates: string[],
 	ctx: Context,
@@ -131,7 +145,15 @@ async function single(
 			saved.child ??
 			(await role(
 				tx,
-				settings(kind, config, root, r.registry.extension("keel")!),
+				settings(
+					kind,
+					config,
+					root,
+					r.registry.extension("keel")!,
+					by.kind === "arena" && "rubric" in by.brief
+						? `${by.brief.kind}_judge`
+						: undefined,
+				),
 				{ kind: "task", taskId: r.taskId },
 			));
 		await transition(
@@ -186,76 +208,83 @@ async function block(
 	}, ctx);
 }
 
-export const arena = once<Batch>("keel.arena", async ({ input }, r, ctx) => {
-	const { by, config } = input;
-	let joined: DispatchResult[];
-	try {
-		joined = await seats(
-			r,
-			input,
-			seatOptions.filter((key) => config[key]),
-			ctx,
-		);
-		const selected = seatOptions.filter((key) =>
-			joined.some((a) => a.seat === key && a.error !== null),
-		);
-		if (selected.length) {
-			const retry = await commit(r, ctx, async (tx) => {
-				const saved = await tx.doc(plan, r.taskId);
-				saved.retry ??= await tx.createTask(
-					arenaAttempt,
-					{ ...input, selected },
-					{ ownership: { kind: "task", taskId: r.taskId } },
-				);
-				return saved.retry;
-			});
-			const {
-				state: { outcome },
-			} = await r.waitForTask(retry, ctx);
-			if (outcome.status === "completed") joined.push(...outcome.result);
-		}
-	} catch (error) {
-		return block(r, by, error, ctx);
-	}
-	if (!joined.length) return r.commit(() => terminal(null), ctx);
-	let letter = 0;
-	const attempts = joined.map((a) => ({
-		...a,
-		model: config[a.seat as SeatOption]!,
-		label: a.answer === null ? null : "ABC"[letter++]!,
-	}));
-	const candidates = attempts.flatMap(({ label }) => (label ? [label] : []));
-	const result: ArenaResult = {
-		question: by.question,
-		rubric: by.rubric,
-		attempts,
-		judgement: null,
-		judgeFailure: null,
-	};
-	if (candidates.length) {
+export const arena = once<Input<"arena">>(
+	"keel.arena",
+	async ({ input }, r, ctx) => {
+		const { by, config } = input;
+		const { brief } = by;
+		const roster = configuredSeats(brief.kind, config).flatMap((seat, i) => {
+			const task = "tasks" in brief ? brief.tasks[i] : brief.task;
+			return task === undefined ? [] : [{ seat, task }];
+		});
+		let joined: DispatchResult[];
 		try {
-			const { id, result: reply } = await single(
-				r,
-				input,
-				config,
-				`${arenaFrame(result)}\n\n${candidatesByLetter(attempts)}`,
-				candidates,
-				ctx,
+			joined = await seats(r, input, roster, ctx);
+			const selected = roster.filter(({ seat }) =>
+				joined.some((a) => a.seat === seat && a.error !== null),
 			);
-			if ("failure" in reply) result.judgeFailure = reply.failure;
-			else
-				result.judgement =
-					(await r.snapshot(SeatDoc, id, ctx))?.judgement ?? null;
+			if (selected.length) {
+				const retry = await commit(r, ctx, async (tx) => {
+					const saved = await tx.doc(plan, r.taskId);
+					saved.retry ??= await tx.createTask(
+						arenaAttempt,
+						{ ...input, selected },
+						{ ownership: { kind: "task", taskId: r.taskId } },
+					);
+					return saved.retry;
+				});
+				const {
+					state: { outcome },
+				} = await r.waitForTask(retry, ctx);
+				if (outcome.status === "completed") joined.push(...outcome.result);
+			}
 		} catch (error) {
-			r.signal.throwIfAborted();
-			result.judgeFailure = String(error);
+			return block(r, by, error, ctx);
 		}
-	}
-	await r.commit(async (tx) => {
-		await completeArena(tx, work(r), by.n, result, r.now());
-		return terminal(null);
-	}, ctx);
-});
+		if (!joined.length) return r.commit(() => terminal(null), ctx);
+		let letter = 0;
+		const attempts = joined.map((a) => ({
+			...a,
+			model: config[a.seat as SeatOption]!,
+			label:
+				a.answer === null || !("rubric" in brief) ? null : "ABC"[letter++]!,
+		}));
+		const candidates = attempts.flatMap(({ label }) => (label ? [label] : []));
+		const result: ArenaResult = {
+			lead: by.lead,
+			brief,
+			attempts,
+			judgement: null,
+			judgeFailure: null,
+		};
+		if ("rubric" in brief && candidates.length) {
+			try {
+				const { id, result: reply } = await single(
+					r,
+					input,
+					judgeInput({
+						task: brief.task,
+						rubric: brief.rubric,
+						candidates: candidatesByLetter(attempts),
+					}),
+					candidates,
+					ctx,
+				);
+				if ("failure" in reply) result.judgeFailure = reply.failure;
+				else
+					result.judgement =
+						(await r.snapshot(SeatDoc, id, ctx))?.judgement ?? null;
+			} catch (error) {
+				r.signal.throwIfAborted();
+				result.judgeFailure = String(error);
+			}
+		}
+		await r.commit(async (tx) => {
+			await completeArena(tx, work(r), by.n, result, r.now());
+			return terminal(null);
+		}, ctx);
+	},
+);
 
 export const challenge = once<Input<"challenge">>(
 	"keel.challenge",
@@ -266,17 +295,19 @@ export const challenge = once<Input<"challenge">>(
 			const arena = (await r.entry(ArenaEntry, by.result, ctx))!.data;
 			const proposal = (await r.entry(DocumentEntry, by.proposal, ctx))!.data
 				.text;
-			const config = await commit(r, ctx, (tx) => options.read(tx));
+			const { brief } = arena;
+			if (!("rubric" in brief))
+				throw Error("The challenger needs an architecture arena.");
 			const { result } = await single(
 				r,
 				input,
-				config,
-				[
-					arenaFrame(arena),
-					candidatesByLetter(arena.attempts),
-					scorecard(arena),
-					`Proposal\n${proposal}`,
-				].join("\n\n"),
+				challengeInput({
+					task: brief.task,
+					rubric: brief.rubric,
+					candidates: candidatesByLetter(arena.attempts),
+					scorecard: scorecard(arena),
+					proposal,
+				}),
 				[],
 				ctx,
 			);
