@@ -89,6 +89,7 @@ async function seats(
 						root,
 						r.registry.extension("keel")!,
 						seat,
+						r.registry.extension("webkit"),
 					) as Awaited<ReturnType<DispatchRoster["resolve"]>>,
 				async created(tx, ids) {
 					await transition(
@@ -153,6 +154,7 @@ async function single(
 					by.kind === "arena" && "rubric" in by.brief
 						? `${by.brief.kind}_judge`
 						: undefined,
+					r.registry.extension("webkit"),
 				),
 				{ kind: "task", taskId: r.taskId },
 			));

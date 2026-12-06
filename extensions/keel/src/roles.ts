@@ -39,6 +39,8 @@ export function settings(
 	cwd: string | null,
 	extension: Extension,
 	arenaModel?: SeatOption | JudgeOption,
+	// Closed roles get the web tools of a bound `webkit`, never other project tools such as memory.
+	web?: Extension,
 ): RoleSettings {
 	const model = arenaModel
 		? o[arenaModel]
@@ -57,14 +59,15 @@ export function settings(
 		? {
 				extensions:
 					role === "judge"
-						? [CodingTools, extension]
-						: [CodingTools, Codemode, extension],
+						? [CodingTools, extension, ...(web ? [web] : [])]
+						: [CodingTools, Codemode, extension, ...(web ? [web] : [])],
 				tools: [
 					...coding.filter(
 						(t) => t.name === "read" || (role !== "judge" && t.name === "bash"),
 					),
 					...(role === "judge" ? [] : (Codemode.tools ?? [])),
 					...keel.filter((t) => permitted(t.name)),
+					...(web?.tools ?? []),
 				],
 			}
 		: {
