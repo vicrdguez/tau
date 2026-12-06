@@ -4,12 +4,10 @@ description: Find the evidence guide for a category of historical sources.
 
 # Source playbooks
 
-The `why` playbook spawns one investigator per available evidence category, each reading a single source-specific playbook below. The playbooks are concrete examples for common MCPs. Adapt them for a different MCP in the same category.
+The `why` playbook gives each arena seat one reachable source to investigate. Name the guide the seat should load.
 
-| Category | Playbook | Example MCP it documents |
+| Category | Playbook | Tools |
 |---|---|---|
 | Source control history | `why/sources/code-archaeology` playbook | git, `gh` |
 
-Cross-cutting:
-
-- The `why/sources/incident-postmortem` playbook. Add this if the target code looks defensive (null checks, retry, timeout, rate limit, feature flag, egress guard, OOM handler).
+For defensive code such as retries, timeouts or rate limits, also ask the seat to load `why/sources/incident-postmortem`.
