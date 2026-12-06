@@ -81,9 +81,7 @@ export function job(runtime: Runtime, ctx: Context, input: Input, w: Work) {
 						cwd,
 						runtime.registry.extension("keel")!,
 					),
-					kind === "verifier"
-						? { kind: "task", taskId: runtime.taskId }
-						: { kind: "ownerless" },
+					{ kind: "task", taskId: runtime.taskId },
 				);
 				await event(tx, {
 					kind: "created",

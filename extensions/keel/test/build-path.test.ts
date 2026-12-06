@@ -104,7 +104,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		...steps: Parameters<(typeof providers)[string]["setResponses"]>[0]
 	) {
 		providers[role]!.setResponses(steps);
-		await (await h.conversation(id, ctx))!.submit(
+		return (await h.conversation(id, ctx))!.submit(
 			{ type: "input", content: "Continue." },
 			ctx,
 		);
@@ -189,6 +189,118 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		choice,
 	};
 }
+type Scenario = Awaited<ReturnType<typeof setup>>;
+async function holdRoles(
+	t: TestContext,
+	s: Scenario,
+	coordinator: ConversationId,
+	worker: ConversationId,
+) {
+	const release = latch<void>();
+	t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+	const roles = await Promise.all(
+		(
+			[
+				[coordinator, "coordinator"],
+				[worker, "worker"],
+			] as const
+		).map(async ([id, role]) => {
+			const entered = latch<AbortSignal>();
+			const submission = await s.send(id, role, async (_, opts) => {
+				assert.ok(opts?.signal);
+				const signal = opts.signal;
+				const aborted = latch<void>();
+				signal.addEventListener("abort", () => aborted.resolve(), {
+					once: true,
+				});
+				entered.resolve(signal);
+				await Promise.race([release.promise, aborted.promise]);
+				return fauxAssistantMessage(`${role} run completed normally.`);
+			});
+			return { signal: await entered.promise, submission };
+		}),
+	);
+	return { roles, release: release.resolve };
+}
+
+test("background build roles outlive Stop and terminal creators, but cancellation stops them", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const { coordinator } = await s.build();
+	const worker = (await s.assign("Edit the book")).id;
+	// Begin and assign drained the harness. Rework and its coordinator delivery are new Keel runs.
+	const delivered = latch<void>();
+	let reportInput = "";
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Rework verified the index."),
+	]);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Recheck the index", worker: "w1" }),
+		idle,
+		(context) => {
+			reportInput = JSON.stringify(context.messages.at(-1));
+			delivered.resolve();
+			return fauxAssistantMessage("Coordinator received the second report.");
+		},
+	);
+	await delivered.promise;
+	await s.settle();
+	assert.match(reportInput, /Rework verified the index/);
+	assert.equal(
+		(await s.build()).workers.w1!.report,
+		"Rework verified the index.",
+	);
+	const handle = (await s.h.conversation(coordinator, ctx))!;
+	assert.match(
+		JSON.stringify((await handle.context(ctx)).messages),
+		/Coordinator received the second report/,
+	);
+	assert.ok(
+		!Object.keys((await s.work()).asked).some((key) =>
+			key.startsWith("stuck:"),
+		),
+	);
+	for (const id of [coordinator, worker]) {
+		const record = await s.h.commit((tx) => tx.conversation(id), ctx);
+		assert.equal(record?.owner?.conversationId, s.desk.id);
+		const creator = await s.h.getTask(record!.owner!.taskId, ctx);
+		assert.equal(creator?.state.status, "terminal");
+	}
+
+	const stopped = await holdRoles(t, s, coordinator, worker);
+	try {
+		await s.desk.waitForIdle(ctx);
+		await s.desk.abort(ctx); // The same ordinary abort used by the host's Stop.
+		assert.ok(stopped.roles.every(({ signal }) => !signal.aborted));
+		stopped.release();
+		assert.deepEqual(
+			await Promise.all(
+				stopped.roles.map(
+					async ({ submission }) => (await submission.wait(ctx)).status,
+				),
+			),
+			["done", "done"],
+		);
+	} finally {
+		stopped.release();
+	}
+
+	const cancelling = await holdRoles(t, s, coordinator, worker);
+	try {
+		await s.send(s.desk.id, "designer", call("request_cancel"));
+		await s.desk.waitForIdle(ctx);
+		await s.choice("cancel", "cancel");
+		assert.equal((await s.work()).delivery.at, "closed");
+		assert.ok(cancelling.roles.every(({ signal }) => signal.aborted));
+	} finally {
+		cancelling.release();
+	}
+});
+
 test("a missing manifest asks for repair; retry pins the corrected commit", async (t) => {
 	const s = await setup(t, false);
 	await s.begin();
@@ -256,6 +368,8 @@ test("a worker and its verifier cannot bypass either publication gate", async (t
 		async (context) => {
 			evidence = JSON.stringify(context.messages.at(-1));
 			const verifier = (await s.work()).agents.at(-1)!;
+			const record = await s.h.commit((tx) => tx.conversation(verifier), ctx);
+			assert.equal(record?.owner?.conversationId, s.desk.id);
 			const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
