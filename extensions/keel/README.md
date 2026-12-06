@@ -1,5 +1,23 @@
 # Keel development workflow
 
+## Keel v2 options
+
+These options apply to the v2 pilot. The rest of this README describes v1.
+
+| Option | Requirement |
+| --- | --- |
+| `designer`, `coordinator`, `worker`, `verifier` | Set all four. Worker and verifier must use different providers. |
+| `architecture_seat_1`, `architecture_seat_2`, `architecture_seat_3`, `architecture_judge` | Set at least two seats and the judge. A feature on the review route requires an architecture arena. |
+| `implementation_seat_1`, `implementation_seat_2`, `implementation_seat_3`, `implementation_judge` | Set the seats you want and a judge if you set any seats. |
+| `interrogate_seat_1`, `interrogate_seat_2`, `interrogate_seat_3` | Optional seats for independent reviews. No judge. |
+| `explore_seat_1`, `explore_seat_2`, `explore_seat_3` | Optional seats for independent exploration. No judge. |
+| `challenger` | Optional setting. Set it before proposing an architecture result for owner review. |
+| `base`, `trunk` | Default to `main` and `trunk`. They must differ. |
+
+Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats, but sharing a provider is allowed.
+
+## Keel v1
+
 Start a Keel conversation in a Git project and describe a change. For a bug, performance issue or other change fully determined by an approved reference, the designer binds a small Mandate under the authority of the prompt. There is **no Mandate approval step** on this path. The reference, intent, labelled rules and probes, and timed proof commands are the starting record. You first see that bound Mandate at hand-over. If no approved reference settles a direction, seam, crossing, domain rule or first of its kind, the designer audits the code and documents against your intent. Keel runs an arena before asking you to settle the proposed Mandate.
 
 ## Before the first run

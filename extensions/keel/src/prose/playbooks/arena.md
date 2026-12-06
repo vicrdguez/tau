@@ -4,40 +4,26 @@ description: Compare independent candidates for a decision using a shared task a
 
 # Arena
 
-## Phase A: Frame
+## Phase A. Frame
 
-Every candidate gets the same prompt, so the prompt is the contract.
+The prompt is the contract. State what each candidate should produce and explain. Write a rubric of three to six criteria that distinguish a good result on this task.
 
-1. State the artifact each candidate is producing.
-2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Give each candidate its own output location, per the **separate-before-serializing-shared-state** principle.
+## Phase B. Fan out
 
-## Phase B: Fan out
+Call `arena` with kind `architecture` or `implementation`, a shared `task` and a `rubric`. Keel gives each seat the same task. Ask for the artifact in the answer, not on disk. Models from different providers are ideal. Seats on the same provider are allowed.
 
-Spawn all N subagents, each with the task, the path to the shared grounding, its own output path, and instructions to produce the artifact and a short rationale naming the alternatives it considered and what it rejected.
+## Phase C. Blind judge
 
-If a candidate produces no output, proceed with N-1 and note the dropout.
+Keel's judge sees the task, rubric and lettered candidates, not their authors or models. It scores each letter once and recommends a base. If a seat fails, Keel retries it once. Assess any remaining candidates if the judge cannot return a scorecard.
 
-## Phase C: Cross-judge
+## Phase D. Pick
 
-The judge sees the rubric and the candidates by path label, scores each criterion, and recommends a base with rationale.
+Read every answer. Compare each against the rubric and check your choice against the judge's recommendation. Favor the simpler boundary that preserves the invariants.
 
-## Phase D: Pick a base
+## Phase E. Graft
 
-Read every candidate end to end before picking. Score each against the rubric criterion by criterion, not on holistic feel, and compare with the cross-judge when Phase C ran one. Agreement on the base confirms the pick. Disagreement means one of you is biased or the rubric was ambiguous. Read both rationales before deciding.
+Bring over only the best ideas that fit the base. If the candidates converge, use the common shape. If they differ because the task was unclear, reframe and run another arena.
 
-Pick the base a future maintainer can extend most easily without breaking invariants. When two feel tied, prefer the cleaner boundary or smaller API, per the Laziness Protocol.
+## Phase F. Verify
 
-## Phase E: Graft
-
-Walk each losing candidate once more for what is worth porting into the base, usually one or two things per candidate, not most of it. Fold each graft in by hand, per the **redesign-from-first-principles** principle, so the result stays coherent under one mental model. Don't paste mechanically.
-
-If the candidates converge on one shape, that is strong agreement. Note it and ship the consensus shape. No graft is needed. If they wildly diverge, Phase A was under-specified. Reframe and re-run rather than averaging the divergence.
-
-## Phase F: Verify
-
-Verify the synthesized artifact like any other output, per the **prove-it-works** principle. If verification finds a problem the arena missed, either Phase A was wrong (re-frame and re-run) or a candidate caught it and you missed the graft (go back to Phase E). Don't paper over it.
-
-## Outputs
-
-One synthesized artifact, with a short synthesis note alongside naming the base and why, the cross-judge's verdict or that Phase C skipped the judge, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result.
+Write a short synthesis note naming the base, the judge's pick, what you took from other answers and why. Note dropouts and what would change your decision. Verify the synthesis on the surface it changes.

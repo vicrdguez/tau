@@ -8,6 +8,8 @@ Write a design the owner can decide from and the coordinator can build from. Use
 
 The review stands alone. Name other work by its title and #conversation, never by an internal ID.
 
+A feature on the review route needs an architecture arena before you propose. You can also run one on the reference route. If it finds a better design than the reference, use `file` to record the improvement and build what the reference settles, or Ground again on the review route.
+
 ## What you get
 
 Start with the owner's goal and what changes for the people who use or maintain the system. Say what stays the same when it bounds the proposal.
