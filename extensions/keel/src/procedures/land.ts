@@ -10,7 +10,6 @@ import {
 	type RepoOp,
 	type Sha,
 } from "../repo/index.ts";
-import { Refused } from "../shell.ts";
 import type { Build } from "../work.ts";
 import type { Job } from "./job.ts";
 import { verifyCommit } from "./verify.ts";
@@ -37,7 +36,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 	});
 	const moved = (): Event => ({ kind: "trunk_moved", run, took });
 	const returned = (
-		reason: "conflict" | "checks_failed" | "blocked" | "unsettled",
+		reason: "conflict" | "checks_failed" | "blocked",
 		detail: string,
 		takeTrunk: Sha | null = null,
 	) => finish({ kind: "returned", reason, detail, takeTrunk, took });
@@ -82,13 +81,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 			if ("invalid" in policy) throw Error(policy.invalid);
 			const checks = policy.map((c) => ({ ...c, argv: [...c.argv] }));
 			const r = await j.remember("take", async () => {
-				let recheck: "apply" | "recover" = "apply";
-				try {
-					await allow("take");
-				} catch (error) {
-					if (!(error instanceof Refused)) throw error;
-					recheck = "recover";
-				}
+				await allow("take");
 				const r = await apply({
 					kind: "take_trunk",
 					key,
@@ -97,10 +90,8 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 					expected: b.head,
 					trunk,
 					checks,
-					recheck,
+					checkContained: true,
 				});
-				if (recheck === "recover" && r.kind !== "combined")
-					throw new Refused("Landing superseded.");
 				if (r.kind === "combined")
 					return { kind: r.kind, head: r.sha, receipts: [...r.checks] };
 				if (
@@ -155,7 +146,6 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		);
 	} catch (error) {
 		if (j.runtime.signal.aborted) throw error;
-		if (error instanceof Refused) return returned("unsettled", error.message);
 		return finish({ kind: "obstructed", reason: String(error), took });
 	}
 }

@@ -7,7 +7,11 @@ import {
 	type TaskRuntime,
 } from "tau/durable";
 import { commit, once, runAgent } from "../agent.ts";
-import { type DispatchResult, fanOut } from "../dispatch/index.ts";
+import {
+	type DispatchResult,
+	type DispatchRoster,
+	fanOut,
+} from "../dispatch/index.ts";
 import type { Procedure } from "../machine.ts";
 import { arenaFrame, candidatesByLetter, scorecard } from "../messages.ts";
 import {
@@ -64,7 +68,13 @@ async function seats(
 			},
 			{
 				resolve: (_tx, _caller, { seat }) =>
-					settings("seat", config, root, r.registry.extension("keel")!, seat),
+					settings(
+						"seat",
+						config,
+						root,
+						r.registry.extension("keel")!,
+						seat,
+					) as Awaited<ReturnType<DispatchRoster["resolve"]>>,
 				async created(tx, ids) {
 					await transition(
 						tx,
@@ -140,7 +150,6 @@ async function single(
 			key: `keel:${r.taskId}:${kind}`,
 			text,
 			stamp: by.n,
-			pinned: true,
 		},
 		ctx,
 	);

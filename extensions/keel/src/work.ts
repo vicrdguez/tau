@@ -39,7 +39,7 @@ export const toolRoles = {
 	assign: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	ask: desks,
+	ask: coordinator,
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],
@@ -85,7 +85,6 @@ export type Binding = Route & {
 	at: number;
 };
 export type Pending =
-	| { at: "reading"; readings: [string, string] }
 	| { at: "challenge"; proposal: EntryId; arena: number }
 	| { at: "review"; proposal: EntryId };
 export type Design = {
@@ -127,15 +126,14 @@ export type Landed = { sha: Sha; from: Sha; changed: boolean };
 export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
 export type Delivery =
 	| { at: "unbuilt" }
-	| { at: "starting"; step: "queued" | "starting" | "blocked"; run: number }
+	| { at: "starting"; step: "starting" | "blocked"; run: number }
 	| { at: "build"; build: Build }
 	| { at: "verify"; build: Build; run: number; verifier: ConversationId | null }
 	| {
 			at: "land";
 			build: Build;
 			run: number;
-			step: "queued" | "landing" | "cas" | "blocked";
-			returning: boolean;
+			step: "landing" | "cas" | "blocked";
 			verifier: ConversationId | null;
 	  }
 	| { at: "handover"; build: Build; landed: Landed }
@@ -145,14 +143,12 @@ export type Delivery =
 			build: Build | null;
 			landed: Landed | null;
 			cas: number | null;
-			holder?: number;
 	  };
 export type AskKey =
-	| "reading"
 	| "design"
 	| "handover"
 	| "cancel"
-	| `question:${Desk}:${number}`
+	| `question:${number}`
 	| `stuck:${number}`
 	| `unpark:${number}`;
 export type Retry = { agent: Desk } | { procedure: Procedure };
@@ -228,9 +224,7 @@ export const ReceiptDoc = defineDoc<{
 	checkpointWhen: () => true,
 });
 export const DocumentEntry = defineEntry<{ text: string }>("keel.document");
-export const TaskEntry = defineEntry<{ text: string; worker: string }>(
-	"keel.task",
-);
+export const TaskEntry = defineEntry<{ text: string }>("keel.task");
 export const ProofEntry = defineEntry<{ text: string }>("keel.proof");
 export const ItemEntry = defineEntry<{
 	text: string;

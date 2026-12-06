@@ -83,9 +83,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	const work = async () => (await h.snapshot(WorkDoc, desk.id, ctx))!;
 	async function settle() {
 		for (;;) {
-			const tasks = (await h.inspect(ctx)).tasks.filter(
-				(t) => t.record.kind !== "keel.owner-watch",
-			);
+			const { tasks } = await h.inspect(ctx);
 			if (!tasks.length) return;
 			for (const { record } of tasks) {
 				const {

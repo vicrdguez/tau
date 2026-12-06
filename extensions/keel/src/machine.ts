@@ -16,7 +16,6 @@ import type {
 } from "./work.ts";
 
 type Choices = readonly [string, ...string[]];
-type SlotUse = "init-trunk" | "land";
 export type Took = Pick<Build, "head" | "trunk" | "checks"> & {
 	receipts: readonly CheckReport[];
 };
@@ -41,7 +40,7 @@ export type LandResult =
 	| { kind: "landed"; landed: Landed; took?: Took | null; review?: string }
 	| {
 			kind: "returned";
-			reason: "conflict" | "checks_failed" | "blocked" | "unsettled";
+			reason: "conflict" | "checks_failed" | "blocked";
 			detail: string;
 			takeTrunk: Sha | null;
 			took: Took | null;
@@ -59,27 +58,27 @@ type Command =
 			kind: "ground";
 			name: string;
 			playbook: string;
-			route: "reference" | "precedent" | "ambiguous";
+			route: "reference" | "precedent";
 			reference?: string;
-			readings?: readonly [string, string];
 	  }
-	| { kind: "propose"; document: EntryId }
+	| { kind: "propose"; document: EntryId; text?: string }
 	| { kind: "arena"; question: string; rubric: string }
-	| { kind: "ask"; from: Desk; question: string; choices: Choices }
+	| { kind: "ask"; question: string; choices: Choices }
 	| { kind: "request_cancel" }
 	| {
 			kind: "routed";
 			item: ItemId;
 			action: RouteAction;
 			filedByCoordinator: boolean;
+			text: string;
 	  }
-	| { kind: "unpark"; item: ItemId }
-	| { kind: "assign"; task: EntryId; worker?: string }
+	| { kind: "unpark"; item: ItemId; text: string }
+	| { kind: "assign"; task: EntryId; worker?: string; text: string }
 	| { kind: "merge"; worker: string }
 	| { kind: "finish" };
 export type Event =
 	| (Command & { stamp: number })
-	| { kind: "filed"; item: ItemId }
+	| { kind: "filed"; item: ItemId; text: string }
 	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
 	| { kind: "authorize"; by: Procedure; document?: EntryId; worktree?: Worker }
@@ -90,6 +89,7 @@ export type Event =
 			conversation: ConversationId;
 			worktree: Worker;
 			task: EntryId;
+			text: string;
 	  }
 	| {
 			kind: "settled";
@@ -99,7 +99,6 @@ export type Event =
 	  }
 	| { kind: "merged"; id: number; result: MergeResult }
 	| { kind: "verified"; run: number; outcome: "pass" | "block"; text: string }
-	| { kind: "slot_granted"; run: number; use: SlotUse }
 	| { kind: "landing"; run: number; step: "take" | "cas" }
 	| { kind: "trunk_moved"; run: number; took?: Took | null }
 	| { kind: "landed"; run: number; result: LandResult }
@@ -119,12 +118,11 @@ type Message =
 			| "challenged"
 	  >
 	| Extract<Command, { kind: "assign" | "routed" }>
-	| { kind: "continue" | "binding" }
+	| { kind: "binding"; text?: string }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
 type Basis =
 	| Of<"ask" | "unpark" | "request_cancel">
-	| { kind: "reading"; readings: readonly [string, string] }
-	| { kind: "design"; proposal: EntryId; report: string | null }
+	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover"; landed: Landed; review?: string };
 export type Action =
@@ -140,14 +138,12 @@ export type Action =
 	| { do: "withdraw"; key: AskKey }
 	| { do: "start"; procedure: Procedure }
 	| { do: "stop"; conversation: ConversationId }
-	| { do: "slot"; op: "join" | "leave"; use: SlotUse; run: number }
 	| { do: "items"; outcome: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId; decision: DecisionId }
 	| { do: "name" | "emit"; text: string };
 export type Facts = Readonly<{
 	now: number;
-	maxWorkers: number;
 	stamp: number | null;
 }>;
 export type Step =
@@ -169,12 +165,7 @@ function current(w: Work, p: Procedure) {
 		case "verify":
 			return d.at === "verify";
 		case "land":
-			return (
-				d.at === "land" &&
-				d.step !== "queued" &&
-				d.step !== "blocked" &&
-				!d.returning
-			);
+			return d.at === "land" && d.step !== "blocked";
 		case "merge": {
 			const m = d.at === "build" ? d.build.merging : null;
 			return m?.id === p.id && m.worker === p.worker;
@@ -210,8 +201,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 	const actions: Action[] = [];
 	const start = (procedure: Procedure) =>
 		actions.push({ do: "start", procedure });
-	const slot = (op: "join" | "leave", use: SlotUse, run: number) =>
-		actions.push({ do: "slot", op, use, run });
 	const ask = (key: AskKey, basis: Basis, choices: Choices) =>
 		actions.push({ do: "ask", key, basis, choices });
 	const tell = (about: About, message: Message) =>
@@ -228,13 +217,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		w.stuck[n] = retry;
 		ask(`stuck:${n}`, { kind: "stuck", reason }, ["retry", "cancel"]);
 	};
-	function queue(build: Build | null) {
-		const run = ++w.seq,
-			waiting = { step: "queued", run } as const;
+	function begin(build: Build | null) {
+		const run = ++w.seq;
 		w.delivery = build
-			? { at: "land", build, ...waiting, returning: false, verifier: null }
-			: { at: "starting", ...waiting };
-		slot("join", build ? "land" : "init-trunk", run);
+			? { at: "land", build, step: "landing", run, verifier: null }
+			: { at: "starting", step: "starting", run };
+		start({ kind: build ? "land" : "start", run });
 	}
 	const nextMerge = (b: Build) => {
 		if (b.merging) return;
@@ -249,8 +237,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
 			actions.push({ do: "stop", conversation });
-		if ((d.at === "starting" || d.at === "land") && d.step === "queued")
-			slot("leave", d.at === "land" ? "land" : "init-trunk", d.run);
 		w.asked = {};
 		w.stuck = {};
 		design.pending = null;
@@ -260,8 +246,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			build: b,
 			landed: d.at === "handover" ? d.landed : null,
 			cas: d.at === "land" && d.step === "cas" ? d.run : null,
-			...(d.at === "land" &&
-				["landing", "cas"].includes(d.step) && { holder: d.run }),
 		};
 		actions.push({
 			do: "items",
@@ -277,37 +261,44 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			actions.push({ do: "stop", conversation: d.verifier });
 			d.verifier = null;
 		}
-		if (d.at === "land") {
-			if (d.step === "landing") {
-				d.returning = true;
-				return;
-			}
-			if (d.step === "queued") slot("leave", "land", d.run);
-		}
 		w.delivery = { at: "build", build: d.build };
 	}
 	const stampDesigner = () => actions.push({ do: "stamp", stamp: ++w.seq });
-	function bind(route: Route, document: EntryId, decision: DecisionId | null) {
+	function bind(
+		route: Route,
+		document: EntryId,
+		decision: DecisionId | null,
+		text?: string,
+	) {
 		stampDesigner();
 		design.bindings.push({ ...route, document, decision, at: facts.now });
 		design.pending = null;
 		design.rounds = [];
 		design.arena = null;
 		design.route = null;
-		if (d.at === "unbuilt") queue(null);
+		if (d.at === "unbuilt") begin(null);
 		else {
 			rescope();
-			if (b) desk("coordinator", { kind: "binding" });
+			if (b)
+				desk("coordinator", {
+					kind: "binding",
+					...(text === undefined ? {} : { text }),
+				});
 		}
 	}
-	function review(proposal: EntryId, report: string | null) {
+	function review(proposal: EntryId, report: string | null, text?: string) {
 		stampDesigner();
 		design.pending = { at: "review", proposal };
-		ask("design", { kind: "design", proposal, report }, [
-			"approve",
-			"revise",
-			"decline",
-		]);
+		ask(
+			"design",
+			{
+				kind: "design",
+				proposal,
+				report,
+				...(text === undefined ? {} : { text }),
+			},
+			["approve", "revise", "decline"],
+		);
 	}
 	const unparking =
 		e.kind === "unpark" ||
@@ -316,20 +307,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		if (e.kind === "landing" && e.step === "cas" && d.cas === e.run)
 			return ignored;
 		if (
+			d.cas !== null &&
 			(e.kind === "landed" || e.kind === "trunk_moved") &&
-			e.run === d.holder
+			e.run === d.cas
 		) {
-			if (e.kind === "landed" && e.result.kind === "landed") {
-				if (e.run !== d.cas) return ignored;
+			if (e.kind === "landed" && e.result.kind === "landed")
 				d.landed = e.result.landed;
-			}
-			slot("leave", "land", e.run);
-			delete d.holder;
 			d.cas = null;
-		} else if (e.kind === "started") slot("leave", "init-trunk", e.run);
-		else if (e.kind === "blocked" && e.procedure.kind === "start")
-			slot("leave", "init-trunk", e.procedure.run);
-		else if (e.kind === "cleaned")
+		} else if (e.kind === "cleaned")
 			actions.push({
 				do: "emit",
 				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.`,
@@ -344,31 +329,26 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		else return ignored;
 		return { work: w, actions };
 	}
-	const locked = d.at === "handover" || (d.at === "land" && d.step === "cas");
+	const locked =
+		d.at === "handover" || (d.at === "land" && d.step !== "blocked");
+	if (
+		locked &&
+		(e.kind === "ground" ||
+			e.kind === "propose" ||
+			(e.kind === "routed" && (e.action === "take" || e.action === "build")))
+	)
+		return refuse("The design cannot change during landing or hand-over.");
 	switch (e.kind) {
 		case "ground": {
-			if (locked || design.pending || design.arena?.running)
+			if (design.pending || design.arena?.running)
 				return refuse("Ground needs an open design desk.");
-			const { route, reference, readings } = e;
+			const { route, reference } = e;
 			if (route === "reference") {
 				if (!reference?.trim()) return refuse("A reference is required.");
 				if (design.rounds.length || design.arena)
 					return refuse("Only the owner can bind this round.");
 				design.route = { route, reference };
-			} else if (route === "precedent") design.route = { route };
-			else {
-				const [a, b] = readings?.map((r) => r.trim()) ?? [];
-				if (!a || !b || a === b || readings?.length !== 2)
-					return refuse("Give two distinct readings.");
-				design.route = null;
-				design.pending = { at: "reading", readings: [...readings] };
-				ask("reading", { kind: "reading", readings }, [
-					"first",
-					"second",
-					"decline",
-				]);
-				rescope();
-			}
+			} else design.route = { route };
 			stampDesigner();
 			design.playbook = e.playbook;
 			w.name = e.name;
@@ -377,16 +357,16 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 		case "propose": {
 			const { pending, route, arena } = design;
-			if (locked || !route || arena?.running)
+			if (!route || arena?.running)
 				return refuse("Cannot propose until Ground and any arena finish.");
 			if (arena && !arena.result)
 				return refuse(
 					"The arena has no candidate. Run another arena before proposing.",
 				);
 			if (pending && pending.at !== "review")
-				return refuse("Wait for the reading or challenger.");
+				return refuse("Wait for the challenger.");
 			if (route.route === "reference") {
-				bind(route, e.document, null);
+				bind(route, e.document, null, e.text);
 				break;
 			}
 			if (pending && w.asked.design) {
@@ -409,7 +389,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					proposal: e.document,
 					result: arena.result,
 				});
-			} else review(e.document, null);
+			} else review(e.document, null, e.text);
 			break;
 		}
 		case "arena":
@@ -452,7 +432,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			desk("designer", e);
 			break;
 		case "ask":
-			ask(`question:${e.from}:${++w.seq}`, e, e.choices);
+			ask(`question:${++w.seq}`, e, e.choices);
 			break;
 		case "unpark":
 			ask(`unpark:${e.item}`, e, ["start", "leave_parked"]);
@@ -464,10 +444,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			desk("designer", e);
 			break;
 		case "routed":
-			if (e.action === "take" && locked)
-				return refuse("The design desk cannot take this item.");
 			if (e.action === "build") {
-				if (!b || locked) return refuse("The build cannot take this item.");
+				if (!b) return refuse("The build cannot take this item.");
 				rescope();
 			}
 			if (b && (e.action === "build" || e.filedByCoordinator))
@@ -480,11 +458,9 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const pending = design.pending;
 			if (key === "cancel") {
 				if (choice === "cancel") close("cancelled");
-			} else if (key === "reading" || key === "design") {
-				if (pending?.at !== (key === "design" ? "review" : "reading"))
-					return ignored;
-				if (pending.at === "review")
-					design.rounds.push({ proposal: pending.proposal, decision });
+			} else if (key === "design") {
+				if (pending?.at !== "review") return ignored;
+				design.rounds.push({ proposal: pending.proposal, decision });
 				design.pending = null;
 				if (choice === "decline") {
 					if (!design.bindings.length) close("declined");
@@ -494,21 +470,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 						design.arena = null;
 						desk("designer", e);
 					}
-				} else if (choice === "approve" && pending.at === "review")
+				} else if (choice === "approve")
 					bind({ route: "precedent" }, pending.proposal, decision);
-				else {
-					if (key === "reading") design.route = null;
-					desk("designer", e);
-				}
+				else desk("designer", e);
 			} else if (key === "handover" && d.at === "handover") {
 				if (choice !== "accept" && choice !== "reject") return ignored;
 				close(choice === "accept" ? "accepted" : "rejected");
 				if (choice === "reject") actions.push({ do: "follow_up", decision });
-			} else if (key.startsWith("question:"))
-				desk(
-					key.startsWith("question:designer:") ? "designer" : "coordinator",
-					e,
-				);
+			} else if (key.startsWith("question:")) desk("coordinator", e);
 			else if (key.startsWith("unpark:")) {
 				if (choice === "start")
 					actions.push({
@@ -523,34 +492,22 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				if (!r) return ignored;
 				if (choice === "cancel") close("cancelled");
 				else if (choice === "retry") {
-					if ("agent" in r) desk(r.agent, { kind: "continue" });
+					if ("agent" in r) desk(r.agent, e);
 					else if (
 						(d.at === "starting" || d.at === "land") &&
 						d.step === "blocked" &&
 						(r.procedure.kind === "start" || r.procedure.kind === "land") &&
 						d.run === r.procedure.run
 					)
-						queue(b);
+						begin(b);
 					else if (current(w, r.procedure)) start(r.procedure);
 				}
 			}
 			break;
 		}
-		case "slot_granted":
-			if (d.at !== "starting" && d.at !== "land") return ignored;
-			if (d.step !== "queued" || d.run !== e.run) return ignored;
-			if (d.at === "starting" && e.use === "init-trunk") {
-				d.step = "starting";
-				start({ kind: "start", run: e.run });
-			} else if (d.at === "land" && e.use === "land" && settled(w)) {
-				d.step = "landing";
-				start({ kind: "land", run: e.run });
-			} else return ignored;
-			break;
 		case "started":
 			if (d.at !== "starting" || d.step !== "starting" || d.run !== e.run)
 				return ignored;
-			slot("leave", "init-trunk", d.run);
 			if (!e.build.checks.length) {
 				d.step = "blocked";
 				stuck(
@@ -587,11 +544,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		case "assign": {
 			if (d.at !== "build")
 				return refuse("Workers can only be assigned during Build.");
-			const b = d.build,
-				workers = Object.values(b.workers);
-			if (workers.filter((r) => r.busy).length >= facts.maxWorkers)
-				return refuse("All worker slots are busy.");
-			const label = e.worker ?? `w${workers.length + 1}`;
+			const b = d.build;
+			const label = e.worker ?? `w${Object.keys(b.workers).length + 1}`;
 			if (e.worker !== undefined && !Object.hasOwn(b.workers, label))
 				return refuse("Unknown worker.");
 			const r = b.workers[label] ?? {
@@ -618,7 +572,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			r.conversation = e.conversation;
 			tell(
 				{ role: "worker", label: e.label, task: e.task },
-				{ kind: "assign", task: e.task },
+				{ kind: "assign", task: e.task, text: e.text },
 			);
 			break;
 		}
@@ -688,7 +642,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (d.at !== "verify" || d.run !== e.run) return ignored;
 			if (e.outcome === "pass" && settled(w)) {
 				d.build.fullPass = d.build.head;
-				queue(d.build);
+				begin(d.build);
 			} else {
 				w.delivery = { at: "build", build: d.build };
 				desk("coordinator", e);
@@ -706,7 +660,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				d.at !== "land" ||
 				d.step !== "landing" ||
 				d.run !== e.run ||
-				d.returning ||
 				!settled(w)
 			)
 				return refuse("This landing is no longer authorized.");
@@ -720,15 +673,9 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			)
 				return ignored;
 			applyTake(d.build, e.took);
-			if (d.returning) {
-				w.delivery = { at: "build", build: d.build };
-				slot("leave", "land", d.run);
-				desk("coordinator", { kind: "binding" });
-			} else {
-				d.step = "landing";
-				d.verifier = null;
-				start({ kind: "land", run: d.run });
-			}
+			d.step = "landing";
+			d.verifier = null;
+			start({ kind: "land", run: d.run });
 			break;
 		case "landed": {
 			if (
@@ -753,17 +700,16 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				);
 			} else {
 				const b = d.build;
-				if (r.kind === "obstructed" && !d.returning) {
+				if (r.kind === "obstructed") {
 					d.step = "blocked";
 					stuck({ procedure: { kind: "land", run: d.run } }, r.reason);
 				} else {
-					if (r.kind === "returned") b.takeTrunk = r.takeTrunk;
+					b.takeTrunk = r.takeTrunk;
 					w.delivery = { at: "build", build: b };
 					desk("coordinator", e);
 					nextMerge(b);
 				}
 			}
-			slot("leave", "land", d.run);
 			break;
 		}
 		case "blocked":
@@ -771,10 +717,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (
 				(e.procedure.kind === "start" || e.procedure.kind === "land") &&
 				(d.at === "starting" || d.at === "land")
-			) {
+			)
 				d.step = "blocked";
-				slot("leave", d.at === "land" ? "land" : "init-trunk", d.run);
-			}
 			stuck({ procedure: e.procedure }, e.reason);
 			break;
 		case "cleaned":

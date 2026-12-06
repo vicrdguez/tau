@@ -10,10 +10,10 @@ import {
 import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { moveSlot } from "../src/slot.ts";
 import { BasisEntry, ItemEntry, WorkDoc, type WorkId } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
+import { latch } from "./toy.ts";
 
 const idle = fauxAssistantMessage("Waiting.");
 const call = (name: string, args: JsonObject = {}) =>
@@ -71,9 +71,7 @@ async function setup(t: TestContext) {
 	}
 	async function settle() {
 		for (;;) {
-			const tasks = (await h.inspect(ctx)).tasks.filter(
-				({ record }) => record.kind !== "keel.owner-watch",
-			);
+			const { tasks } = await h.inspect(ctx);
 			if (!tasks.length) return;
 			for (const { record } of tasks) {
 				const {
@@ -83,7 +81,11 @@ async function setup(t: TestContext) {
 			}
 		}
 	}
-	async function send(id: ConversationId, role: string, ...steps: Response[]) {
+	async function submit(
+		id: ConversationId,
+		role: string,
+		...steps: Response[]
+	) {
 		responses(role, ...steps);
 		await (
 			await (await h.conversation(id, ctx))!.submit(
@@ -91,6 +93,9 @@ async function setup(t: TestContext) {
 				ctx,
 			)
 		).wait(ctx);
+	}
+	async function send(id: ConversationId, role: string, ...steps: Response[]) {
+		await submit(id, role, ...steps);
 		await settle();
 	}
 	const work = async (id = desk) => (await h.snapshot(WorkDoc, id, ctx))!;
@@ -167,6 +172,8 @@ async function setup(t: TestContext) {
 		build,
 		begin,
 		send,
+		submit,
+		settle,
 		responses,
 		opened,
 		answer,
@@ -356,7 +363,12 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	assert.ok((await s.reply(coordinator, "finish")).error);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
 	s.responses("coordinator");
-	await s.answer(await s.opened("design"), "approve");
+	await s.answer(
+		await s.opened("design"),
+		"approve",
+		"Prefer the two-page alternative.",
+	);
+	assert.match(await s.inbox(coordinator), /Prefer the two-page alternative/);
 	assert.match(await s.inbox(coordinator), /Changed: Pages/);
 	assert.match(await s.inbox(coordinator), /Keep the first two pages/);
 	const approved = (await s.work()).design.bindings.at(-1);
@@ -386,17 +398,25 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		route(4, "park", "Wait for artwork"),
 		file("Loose binding"),
 	);
-	const slot = { do: "slot", use: "land", run: 1 } as const;
-	await s.h.commit((tx) => moveSlot(tx, other, { ...slot, op: "join" }), ctx);
-	s.responses("verifier", pass);
-	await s.send(coordinator, "coordinator", call("finish"));
-	assert.equal((await s.work()).delivery.at, "land");
-	s.responses("coordinator");
-	await s.send(s.desk, "designer", route(2, "build", "Still within Pages"));
-	assert.equal((await s.work()).delivery.at, "build");
+	const verifying = latch<void>();
+	const release = latch<void>();
+	s.responses("verifier", async () => {
+		verifying.resolve();
+		await release.promise;
+		return pass;
+	});
+	await s.submit(coordinator, "coordinator", call("finish"));
+	await verifying.promise;
+	try {
+		assert.equal((await s.work()).delivery.at, "verify");
+		await s.submit(s.desk, "designer", route(2, "build", "Still within Pages"));
+		assert.equal((await s.work()).delivery.at, "build");
+		assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
 	assert.match(await s.inbox(coordinator), /Still within Pages/);
-	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
-	await s.h.commit((tx) => moveSlot(tx, other, { ...slot, op: "leave" }), ctx);
 	s.responses("verifier", pass);
 	await s.send(coordinator, "coordinator", call("finish"));
 	const d = await s.opened("handover");

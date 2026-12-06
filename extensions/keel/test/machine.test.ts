@@ -60,7 +60,7 @@ const build: Build = {
 };
 const fresh = () => WorkDoc.definition.initial();
 const stamp = 7,
-	facts = { now: 99, maxWorkers: 2, stamp };
+	facts = { now: 99, stamp };
 const ground = {
 	kind: "ground",
 	stamp,
@@ -73,11 +73,6 @@ const reference = {
 	route: "reference",
 	reference: "entry:1/2",
 } as const;
-const ambiguous = {
-	...ground,
-	route: "ambiguous",
-	readings: ["First", "Second"],
-} as const;
 const propose = { kind: "propose", stamp, document: doc } as const;
 const arena = {
 	kind: "arena",
@@ -86,7 +81,12 @@ const arena = {
 	rubric: "Cost",
 } as const;
 const finish = { kind: "finish", stamp } as const;
-const assign = { kind: "assign", stamp, task: doc } as const;
+const assign = {
+	kind: "assign",
+	stamp,
+	task: doc,
+	text: "Work on this.",
+} as const;
 const merge = { kind: "merge", stamp, worker: "w1" } as const;
 const routed = {
 	kind: "routed",
@@ -94,6 +94,7 @@ const routed = {
 	action: "build",
 	item: 2,
 	filedByCoordinator: false,
+	text: "Change scope.",
 } as const;
 const landed = { sha: candidate, from: sha, changed: true };
 const pass = { kind: "verified", run: 4, outcome: "pass", text: "ok" } as const;
@@ -141,12 +142,13 @@ const withBuild = (delivery: Delivery = { at: "build", build }): Work => ({
 	},
 });
 const atVerify = (): Delivery => ({ at: "verify", build, run: 4, verifier });
-const atLand = (step: "queued" | "landing" | "cas"): Delivery => ({
+const atLand = (
+	step: "landing" | "cas",
+): Extract<Delivery, { at: "land" }> => ({
 	at: "land",
 	step,
 	run: 4,
 	verifier,
-	returning: false,
 	build,
 });
 const review = (w: Work) => ({
@@ -160,25 +162,8 @@ test("Ground chooses a route before a proposal can bind", () => {
 	for (const e of [
 		{ ...reference, reference: " " },
 		{ ...ground, route: "reference" },
-		{ ...ambiguous, readings: ["a", " a "] },
-		{ ...ambiguous, readings: [" ", "b"] },
-		{ ...ground, route: "ambiguous" },
 	] satisfies Event[])
 		refused(w, e);
-	const reading = accepted(w, ambiguous);
-	assert.deepEqual(ask(reading.actions, "reading").choices, [
-		"first",
-		"second",
-		"decline",
-	]);
-	for (const e of [propose, ground, arena]) refused(reading.work, e);
-	const picked = answer(
-		{ ...reading.work, asked: { reading: "desk#1" } },
-		"reading",
-		"second",
-	);
-	refused(picked.work, propose);
-	assert.ok(picked.actions.some((a) => a.do === "tell" && a.to === "designer"));
 	const first = accepted(after(w, reference), propose);
 	assert.deepEqual(bound(first.work.design), {
 		route: "reference",
@@ -189,11 +174,7 @@ test("Ground chooses a route before a proposal can bind", () => {
 	});
 	assert.ok(!first.actions.some((a) => a.do === "ask"));
 	assert.equal(first.work.delivery.at, "starting");
-	assert.ok(
-		first.actions.some(
-			(a) => a.do === "slot" && a.op === "join" && a.use === "init-trunk",
-		),
-	);
+	assert.deepEqual(starts(first.actions), ["start"]);
 });
 test("only the current owner round binds, including after revise or supersession", () => {
 	const first = accepted(after(fresh(), ground), propose);
@@ -282,13 +263,13 @@ test("the first proposal after an arena waits for its own challenge", () => {
 });
 test("role permissions, input stamps and the owner's unpark decision", () => {
 	const open: Role[] = ["designer", "coordinator", "worker", "verifier"];
-	assert.deepEqual(toolRoles.ask, ["designer", "coordinator"]);
+	assert.deepEqual(toolRoles.ask, ["coordinator"]);
 	for (const key of ["file", "backlog"] as const)
 		assert.deepEqual(toolRoles[key], open);
 	assert.deepEqual(toolRoles.unpark, ["designer"]);
 	refused(after(fresh(), ground), { ...propose, stamp: stamp - 1 });
 	refused(pool(), { ...merge, stamp: stamp - 1 });
-	const e = { kind: "unpark", item: 3, stamp } as const;
+	const e = { kind: "unpark", item: 3, stamp, text: "Parked item." } as const;
 	const request = accepted(fresh(), e);
 	assert.deepEqual(ask(request.actions, "unpark:3").choices, [
 		"start",
@@ -312,7 +293,6 @@ test("role permissions, input stamps and the owner's unpark decision", () => {
 	const q1 = accepted(withBuild(), {
 		kind: "ask",
 		stamp,
-		from: "coordinator",
 		question: "Which?",
 		choices: ["one", "two"],
 	});
@@ -334,13 +314,10 @@ test("role permissions, input stamps and the owner's unpark decision", () => {
 		tell.stamp,
 	);
 });
-test("a setup failure releases the start slot and retry queues a new start", () => {
-	const queued = after(fresh(), reference, propose);
-	assert.ok(queued.delivery.at === "starting");
-	const run = queued.delivery.run;
-	const grant = { kind: "slot_granted", use: "init-trunk", run } as const;
-	ignored(queued, { ...grant, use: "land" });
-	const start = accepted(queued, grant);
+test("a setup failure asks for retry and starts a fresh attempt", () => {
+	const start = accepted(after(fresh(), reference), propose);
+	assert.ok(start.work.delivery.at === "starting");
+	const run = start.work.delivery.run;
 	const p = start.actions.find((a) => a.do === "start")!.procedure;
 	assert.equal(p.kind, "start");
 	const blocked = accepted(start.work, {
@@ -351,32 +328,25 @@ test("a setup failure releases the start slot and retry queues a new start", () 
 	const q = blocked.actions.find((a) => a.do === "ask")!;
 	assert.deepEqual(q.choices, ["retry", "cancel"]);
 	assert.match(JSON.stringify(q.basis), /missing .keel\/checks.json/);
-	assert.ok(
-		blocked.actions.some(
-			(a) => a.do === "slot" && a.op === "leave" && a.use === "init-trunk",
-		),
-	);
 	const retry = answer(
 		{ ...blocked.work, asked: { [q.key]: "desk#6" } },
 		q.key,
 		"retry",
 	);
-	assert.ok(
-		retry.actions.some(
-			(a) => a.do === "slot" && a.op === "join" && a.use === "init-trunk",
-		),
-	);
-	ignored(retry.work, grant);
+	assert.deepEqual(starts(retry.actions), ["start"]);
+	ignored(retry.work, { kind: "started", run, build });
+	refused(retry.work, { kind: "created", by: p, conversations: [coordinator] });
 	const created = accepted(start.work, {
 		kind: "created",
 		by: p,
 		conversations: [coordinator],
 	});
 	assert.deepEqual(created.work.agents, [coordinator]);
-	refused(queued, { kind: "created", by: p, conversations: [coordinator] });
 	const ready = accepted(created.work, { kind: "started", run, build });
 	assert.equal(ready.work.delivery.at, "build");
-	assert.ok(ready.actions.some((a) => a.do === "slot" && a.op === "leave"));
+	assert.ok(
+		ready.actions.some((a) => a.do === "tell" && a.to === "coordinator"),
+	);
 });
 const idleWorker = {
 	conversation: 4 as ConversationId,
@@ -398,7 +368,7 @@ test("only available workers take rework; a failed task frees exactly its own wo
 	refused(one, { ...assign, worker: "w1" });
 	refused(one, merge);
 	const two = after(one, assign);
-	refused(two, assign);
+	assert.deepEqual(starts(accepted(two, assign).actions), ["worker"]);
 	refused(two, { ...merge, worker: "unknown" });
 	refused(
 		withBuild({
@@ -413,6 +383,7 @@ test("only available workers take rework; a failed task frees exactly its own wo
 		conversation: idleWorker.conversation,
 		worktree: tree,
 		task: doc,
+		text: assign.text,
 	});
 	const failed = {
 		kind: "settled",
@@ -509,70 +480,40 @@ test("finish requires a settled build with a merge and an empty queue", () => {
 	] as const) {
 		const r = accepted(state, { ...pass, run, outcome });
 		assert.equal(r.work.delivery.at, "build");
-		assert.ok(!r.actions.some((a) => a.do === "slot"));
+		assert.deepEqual(starts(r.actions), []);
 		assert.ok(r.actions.some((a) => a.do === "tell" && a.to === "coordinator"));
 	}
-	const q = accepted(verify.work, { ...pass, run });
-	assert.ok(q.work.delivery.at === "land" && q.work.delivery.step === "queued");
+	const land = accepted(verify.work, { ...pass, run });
 	assert.ok(
-		q.actions.some(
-			(a) => a.do === "slot" && a.use === "land" && a.op === "join",
-		),
+		land.work.delivery.at === "land" && land.work.delivery.step === "landing",
 	);
-	const grant = {
-		kind: "slot_granted",
-		use: "land",
-		run: q.work.delivery.run,
-	} as const;
-	ignored(q.work, { ...grant, use: "init-trunk" });
-	assert.deepEqual(starts(accepted(q.work, grant).actions), ["land"]);
+	assert.deepEqual(starts(land.actions), ["land"]);
 });
-test("scope changes revoke verification or queue membership, but drain a held landing", () => {
-	const scoped = [ambiguous, propose, routed] as const;
-	for (const delivery of [atVerify(), atLand("queued"), atLand("landing")])
-		for (const e of [...scoped, { ...propose, document: next }]) {
-			let w = withBuild(delivery);
-			if ("document" in e && e.document === next) w = after(w, reference);
-			const changed = accepted(w, e);
-			if ("document" in e && e.document === next) {
-				assert.equal(changed.work.design.bindings.length, 2);
-				assert.equal(bound(changed.work.design)?.document, next);
-			}
-			const d = changed.work.delivery;
-			if (delivery.at === "land" && delivery.step === "landing") {
-				assert.ok(d.at === "land" && d.returning);
-				assert.ok(!changed.actions.some((a) => a.do === "slot"));
-				for (const op of ["take", "cas"] as const)
-					refused(changed.work, { kind: "landing", run: 4, step: op });
-			} else {
-				assert.equal(d.at, "build");
-				ignored(changed.work, pass);
-				if (delivery.at === "land")
-					assert.ok(
-						changed.actions.some((a) => a.do === "slot" && a.op === "leave"),
-					);
-			}
-			if (
-				delivery.at === "verify" ||
-				(delivery.at === "land" && delivery.step === "landing")
-			)
-				assert.ok(
-					changed.actions.some(
-						(a) => a.do === "stop" && a.conversation === verifier,
-					),
-				);
+test("scope changes revoke full verification and its old pass", () => {
+	for (const e of [propose, routed, { ...propose, document: next }]) {
+		let w = withBuild(atVerify());
+		if ("document" in e && e.document === next) w = after(w, reference);
+		const changed = accepted(w, e);
+		if ("document" in e && e.document === next) {
+			assert.equal(changed.work.design.bindings.length, 2);
+			assert.equal(bound(changed.work.design)?.document, next);
 		}
-	const holding = withBuild({
-		at: "land",
-		step: "landing",
-		run: 4,
-		verifier,
-		returning: false,
+		assert.equal(changed.work.delivery.at, "build");
+		ignored(changed.work, pass);
+		assert.ok(
+			changed.actions.some(
+				(a) => a.do === "stop" && a.conversation === verifier,
+			),
+		);
+	}
+});
+test("a failed landing returns the actual build head, receipts and opposing tip", () => {
+	const landing = withBuild({
+		...atLand("landing"),
 		build: { ...build, workers, queue: ["w2"] },
 	});
-	const returning = after(holding, propose);
-	refused(returning, merge);
-	const r = accepted(returning, {
+	refused(landing, merge);
+	const r = accepted(landing, {
 		kind: "landed",
 		run: 4,
 		result: {
@@ -589,18 +530,30 @@ test("scope changes revoke verification or queue membership, but drain a held la
 	assert.equal(b.takeTrunk, itemHead);
 	assert.deepEqual(b.receipts, { sha: candidate, reports: merged.reports });
 	assert.equal(b.merging?.worker, "w2");
-	assert.ok(r.actions.some((a) => a.do === "slot" && a.op === "leave"));
 });
 test("only a current, settled landing can write; hand-over accepts or rejects once", () => {
 	const w = withBuild(atLand("landing"));
 	for (const op of ["take", "cas"] as const) {
 		const e = { kind: "landing", run: 4, step: op } as const;
 		refused(w, { ...e, run: 5 });
-		refused({ ...w, design: review(w).design }, e);
+		refused({ ...w, design: review(withBuild()).design }, e);
 		accepted(w, e);
 	}
 	const cas = after(w, { kind: "landing", run: 4, step: "cas" });
-	for (const e of [ground, propose, routed, arena]) refused(cas, e);
+	for (const work of [w, cas]) {
+		for (const e of [
+			ground,
+			propose,
+			routed,
+			{ ...routed, action: "take" },
+		] as const) {
+			assert.match(
+				(step(work, e, facts) as { refused: string }).refused,
+				/landing/i,
+			);
+		}
+		refused(work, arena);
+	}
 	const success = {
 		kind: "landed",
 		run: 4,
@@ -634,14 +587,12 @@ test("only a current, settled landing can write; hand-over accepts or rejects on
 		});
 	}
 });
-test("cancel closes every phase without freeing a live writer's slot", () => {
+test("cancel closes every phase and still records a claimed CAS", () => {
 	for (const delivery of [
 		fresh().delivery,
-		{ at: "starting", step: "queued", run: 4 },
 		{ at: "starting", step: "starting", run: 4 },
 		{ at: "build", build },
 		atVerify(),
-		atLand("queued"),
 		atLand("landing"),
 		atLand("cas"),
 		{ at: "handover", build, landed },
@@ -649,7 +600,7 @@ test("cancel closes every phase without freeing a live writer's slot", () => {
 		const w = {
 			...withBuild(delivery),
 			agents: [coordinator, verifier],
-			asked: { cancel: "desk#2", "question:designer:2": "desk#3" },
+			asked: { cancel: "desk#2", "question:2": "desk#3" },
 		} satisfies Work;
 		const close = answer(w, "cancel", "cancel");
 		assert.ok(
@@ -658,9 +609,7 @@ test("cancel closes every phase without freeing a live writer's slot", () => {
 		);
 		assert.deepEqual(close.work.asked, {});
 		assert.ok(
-			close.actions.some(
-				(a) => a.do === "withdraw" && a.key === "question:designer:2",
-			),
+			close.actions.some((a) => a.do === "withdraw" && a.key === "question:2"),
 		);
 		assert.deepEqual(
 			close.actions.filter((a) => a.do === "stop").map((a) => a.conversation),
@@ -668,10 +617,6 @@ test("cancel closes every phase without freeing a live writer's slot", () => {
 		);
 		assert.ok(
 			close.actions.some((a) => a.do === "items" && a.outcome === "parked"),
-		);
-		assert.equal(
-			close.actions.some((a) => a.do === "slot" && a.op === "leave"),
-			"step" in delivery && delivery.step === "queued",
 		);
 		refused(close.work, ground);
 		ignored(close.work, pass);
@@ -685,7 +630,6 @@ test("cancel closes every phase without freeing a live writer's slot", () => {
 			const saved = accepted(close.work, late);
 			assert.ok(saved.work.delivery.at === "closed");
 			assert.deepEqual(saved.work.delivery.landed, landed);
-			assert.ok(saved.actions.some((a) => a.do === "slot" && a.op === "leave"));
 			ignored(saved.work, late);
 		} else ignored(close.work, late);
 	}
@@ -707,7 +651,7 @@ test("agent failures ask to continue that role or cancel", () => {
 		assert.ok(
 			retry.actions.some(
 				(a) =>
-					a.do === "tell" && a.to === role && a.message.kind === "continue",
+					a.do === "tell" && a.to === role && a.message.kind === "answered",
 			),
 		);
 		assert.equal(answer(w, q.key, "cancel").work.delivery.at, "closed");
@@ -733,7 +677,6 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 			const events: Event[] = [
 				ground,
 				reference,
-				ambiguous,
 				arena,
 				propose,
 				merge,
@@ -745,17 +688,13 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 			if (d.at === "verify") events.push({ ...pass, run: d.run });
 			if (d.at === "land")
 				events.push(
-					{ kind: "slot_granted", use: "land", run: d.run },
 					{ kind: "landing", run: d.run, step: "cas" },
 					{ kind: "landed", run: d.run, result: { kind: "landed", landed } },
 				);
 			if (d.at === "build" && d.build.merging)
 				events.push({ kind: "merged", id: d.build.merging.id, result: merged });
 			if (d.at === "starting")
-				events.push(
-					{ kind: "slot_granted", use: "init-trunk", run: d.run },
-					{ kind: "started", run: d.run, build },
-				);
+				events.push({ kind: "started", run: d.run, build });
 			for (const [key, decision] of Object.entries(w.asked))
 				events.push({
 					kind: "answered",
@@ -766,9 +705,7 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 							? "cancel"
 							: key === "design"
 								? "approve"
-								: key === "reading"
-									? "first"
-									: "accept",
+								: "accept",
 				});
 			const before = structuredClone(w);
 			const r = step(w, events[draw(events.length)]!, facts);
@@ -784,10 +721,7 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 			seen.add(w.delivery.at);
 			const current = w.delivery;
 			if (d.at === "closed") assert.equal(current.at, "closed");
-			if (
-				current.at === "verify" ||
-				(current.at === "land" && !current.returning)
-			)
+			if (current.at === "verify" || current.at === "land")
 				assert.ok(settled(w));
 			assert.deepEqual(bound(w.design), w.design.bindings.at(-1) ?? null);
 			if ("build" in current && current.build) {
@@ -801,10 +735,6 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 			assert.equal(
 				!!w.asked.design,
 				w.design.pending?.at === "review" && current.at !== "closed",
-			);
-			assert.equal(
-				!!w.asked.reading,
-				w.design.pending?.at === "reading" && current.at !== "closed",
 			);
 			assert.equal(!!w.asked.handover, current.at === "handover");
 			if (current.at === "closed") assert.deepEqual(w.asked, {});
