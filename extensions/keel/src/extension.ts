@@ -7,7 +7,6 @@ import { buildTask } from "./procedures/build.ts";
 import { close, followUp } from "./procedures/close.ts";
 import { settings } from "./roles.ts";
 import { tools } from "./tools.ts";
-import { SeatDoc } from "./work.ts";
 
 export { telemetry } from "./procedures/arena.ts";
 export { options };
@@ -27,12 +26,7 @@ export const extension: Extension = defineExtension({
 		challenge,
 	],
 	tools: [...tools, principleTool, playbookTool],
-	sections: [
-		guidanceSection(
-			async ({ read, conversationId }, ctx) =>
-				(await read.snapshot(SeatDoc, conversationId, ctx))?.role ?? null,
-		),
-	],
+	sections: [guidanceSection],
 });
 export async function entry(tx: Tx) {
 	return settings("designer", await options.read(tx), null, extension);

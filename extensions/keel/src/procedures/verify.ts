@@ -1,5 +1,4 @@
 import { runAgent } from "../agent.ts";
-import { boundByPath } from "../guidance.ts";
 import { authority } from "../messages.ts";
 import { Git } from "../repo/git.ts";
 import { type CheckReport, layout, nodeExec, type Sha } from "../repo/index.ts";
@@ -63,9 +62,6 @@ export async function verifyCommit(j: Job, b: Build, t: Target) {
 						worker && worker.report,
 						`Check receipts: ${JSON.stringify(t.reports)}`,
 						`Changed .keel paths: ${JSON.stringify(changed.filter((p) => p.toLowerCase().startsWith(".keel/")))}`,
-						...boundByPath(target.path, changed).map(
-							(p) => p.name + "\n" + p.body,
-						),
 					]
 						.filter(Boolean)
 						.join("\n\n"),
