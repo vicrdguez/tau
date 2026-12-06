@@ -80,7 +80,7 @@ const arena = {
 	question: "How?",
 	rubric: "Cost",
 } as const;
-const finish = { kind: "finish", stamp } as const;
+const finish = { kind: "finish", stamp, report: next } as const;
 const assign = {
 	kind: "assign",
 	stamp,

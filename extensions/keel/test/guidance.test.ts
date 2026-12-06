@@ -27,6 +27,7 @@ import {
 	playbookTool,
 	principleTool,
 } from "../src/guidance.ts";
+import { WorkDoc } from "../src/work.ts";
 
 async function checkout(t: TestContext) {
 	const cwd = await mkdtemp(join(tmpdir(), "keel-guidance-"));
@@ -268,6 +269,11 @@ test("the guidance tools and section serve the offered tools in a real request",
 			ctx,
 		);
 		assert.equal((await submission.wait(ctx)).status, "done");
+		assert.deepEqual(
+			(await harness.snapshot(WorkDoc, conversation.id, ctx))?.guidance ?? [],
+			[],
+			"unseated calls do not record guidance",
+		);
 		if (!call) {
 			assert.equal(standing, undefined);
 			continue;
