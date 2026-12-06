@@ -22,7 +22,6 @@ import {
 } from "tau/testing";
 import {
 	body,
-	boundByPath,
 	guidanceSection,
 	index,
 	playbookTool,
@@ -48,7 +47,7 @@ const prose = (description: string, text: string) =>
 
 test("project guidance extends a matching name and appends new names after Keel's", async (t) => {
 	const { cwd, put } = await checkout(t);
-	assert.equal(index(cwd, "designer"), index(null, "designer"));
+	assert.equal(index(cwd), index(null));
 	for (const [kind, name] of [
 		["principle", "model-the-domain"],
 		["playbook", "verify"],
@@ -66,7 +65,7 @@ test("project guidance extends a matching name and appends new names after Keel'
 		);
 		assert.equal(body(cwd, kind, `project/${name}`), undefined);
 		assert.equal(
-			index(cwd, "designer")
+			index(cwd)
 				.split("\n")
 				.filter((line) => line.startsWith(`${name}: `)).length,
 			1,
@@ -80,7 +79,7 @@ test("project guidance extends a matching name and appends new names after Keel'
 		".keel/playbooks/000-local.md",
 		prose("Local procedure.", "Hidden procedure body."),
 	);
-	const standing = index(cwd, "designer");
+	const standing = index(cwd);
 	assert.match(
 		standing,
 		/type-system-discipline:[^\n]*\n000-local: Local policy\./,
@@ -89,55 +88,15 @@ test("project guidance extends a matching name and appends new names after Keel'
 	assert.doesNotMatch(standing, /Hidden (?:policy|procedure) body/);
 });
 
-test("CRLF, quoted scalars, flow lists and block lists preserve bindings and text", async (t) => {
+test("CRLF descriptions preserve the text for on-demand loading", async (t) => {
 	const { cwd, put } = await checkout(t);
 	await put(
 		".keel/principles/risk.md",
-		[
-			"---",
-			"description: 'Review the owner''s risk.'",
-			"roles: [verifier]",
-			"paths:",
-			'  - "src/risk/**"',
-			"---",
-			"",
-			"Risk policy.",
-		].join("\r\n"),
+		prose("Review the owner's risk.", "Risk policy.").replaceAll("\n", "\r\n"),
 	);
-	await put(
-		".keel/principles/money.md",
-		[
-			"---",
-			'description: "Use the \\"cent\\" rule."',
-			"roles:",
-			"  - worker",
-			'paths: ["src/money,ledger/**", "src/billing.ts"]',
-			"---",
-			"",
-			"Cent rule.",
-		].join("\n"),
-	);
-	assert.match(index(cwd, "designer"), /risk: Review the owner's risk\./);
-	assert.match(index(cwd, "designer"), /money: Use the "cent" rule\./);
-	assert.doesNotMatch(index(cwd, "designer"), /Risk policy|Cent rule/);
-	assert.match(index(cwd, "verifier"), /Risk policy\./);
-	assert.doesNotMatch(index(cwd, "verifier"), /Cent rule\./);
-	assert.match(index(cwd, "worker"), /Cent rule\./);
-	assert.deepEqual(
-		boundByPath(cwd, [
-			"src/risks/main.ts",
-			"src/money/ledger/main.ts",
-			"src/billing.ts.bak",
-		]),
-		[],
-	);
-	assert.deepEqual(boundByPath(cwd, ["src/risk/nested/main.ts"]), [
-		{ name: "risk", body: "Risk policy." },
-	]);
-	assert.deepEqual(
-		boundByPath(cwd, ["src/money,ledger/main.ts", "src/billing.ts"]),
-		[{ name: "money", body: "Cent rule." }],
-	);
+	assert.match(index(cwd), /risk: Review the owner's risk\./);
+	assert.doesNotMatch(index(cwd), /Risk policy/);
+	assert.equal(body(cwd, "principle", "risk"), "Risk policy.");
 });
 
 test("invalid project files are diagnosed individually and a repair takes effect immediately", async (t) => {
@@ -156,13 +115,13 @@ test("invalid project files are diagnosed individually and a repair takes effect
 	);
 	await put(
 		".keel/principles/healthy.md",
-		"---\ndescription: Valid statement.\nroles: [worker]\n---\nGood body.",
+		prose("Valid statement.", "Good body."),
 	);
-	const standing = index(cwd, "worker");
-	assert.match(standing, /unavailable[^\n]*broken[^\n]*list/i);
-	assert.match(standing, /unavailable[^\n]*wrong[^\n]*unknown[^\n]*workre/i);
+	const standing = index(cwd);
+	assert.match(standing, /unavailable[^\n]*broken[^\n]*description/i);
+	assert.match(standing, /unavailable[^\n]*wrong[^\n]*description/i);
 	assert.match(standing, /unavailable[^\n]*verify[^\n]*description/i);
-	assert.match(standing, /healthy: Valid statement\.[\s\S]+Good body\./);
+	assert.match(standing, /healthy: Valid statement\./);
 	assert.equal(body(cwd, "principle", "broken"), undefined);
 	assert.equal(body(cwd, "principle", "wrong"), undefined);
 	assert.equal(
@@ -171,11 +130,11 @@ test("invalid project files are diagnosed individually and a repair takes effect
 	);
 	await put(
 		".keel/principles/broken.md",
-		"---\ndescription: Recovered.\nroles: [worker]\n---\nRepaired body.",
+		prose("Recovered.", "Repaired body."),
 	);
-	const repaired = index(cwd, "worker");
+	const repaired = index(cwd);
 	assert.doesNotMatch(repaired, /unavailable[^\n]*broken/i);
-	assert.match(repaired, /broken: Recovered\.[\s\S]+Repaired body\./);
+	assert.match(repaired, /broken: Recovered\./);
 	assert.equal(body(cwd, "principle", "broken"), "Repaired body.");
 });
 
@@ -210,7 +169,7 @@ test("names never escape the guidance directories through path syntax or symlink
 
 test("every bundled document parses, and playbook references resolve by name", async () => {
 	const proseDir = new URL("../src/prose/", import.meta.url);
-	const standing = index(null, "designer");
+	const standing = index(null);
 	for (const kind of ["principle", "playbook"] as const) {
 		const dir = new URL(`${kind}s/`, proseDir);
 		for await (const file of glob("**/*.md", { cwd: dir })) {
@@ -250,12 +209,12 @@ test("the guidance tools and section serve the offered tools in a real request",
 	const { cwd, put } = await checkout(t);
 	await put(
 		".keel/principles/designer-policy.md",
-		"---\ndescription: Design policy.\nroles: [designer]\n---\nDesigner body.",
+		prose("Design policy.", "Designer body."),
 	);
 	const extension = defineExtension({
 		name: "test-keel-guidance",
 		tools: [principleTool, playbookTool],
-		sections: [guidanceSection(() => null)],
+		sections: [guidanceSection],
 	});
 	const registry = createRegistry();
 	registry.install(extension);
@@ -319,7 +278,10 @@ test("the guidance tools and section serve the offered tools in a real request",
 			.find((message) => message.role === "toolResult");
 		assert.ok(result);
 		if (call[0] === "principle") {
-			assert.match(standing, /principle[\s\S]+Designer body\./);
+			assert.match(
+				standing,
+				/principle[\s\S]+designer-policy: Design policy\./,
+			);
 			assert.doesNotMatch(standing, /architect:/);
 			assert.equal(result.isError, true);
 			assert.match(JSON.stringify(result.content), /model-the-domain/);

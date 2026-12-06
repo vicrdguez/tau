@@ -52,8 +52,6 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	async function policy() {
 		await writeFiles(root, {
 			".keel/checks.json": JSON.stringify(checks),
-			".keel/principles/book.md":
-				"---\ndescription: Books\npaths: [book]\n---\nKeep every page.",
 		});
 		git(root, "add", ".keel");
 		git(root, "commit", "-m", "set checks");
@@ -276,7 +274,6 @@ test("a worker and its verifier cannot bypass either publication gate", async (t
 		"book-proof",
 		"revised book",
 		".keel/checks.json",
-		"Keep every page.",
 		"Revise only the book.",
 		"Change the first page",
 		"Keep the index",

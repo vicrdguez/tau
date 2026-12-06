@@ -1,90 +1,20 @@
 import { globSync, lstatSync, readFileSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { defineTool, type Extension } from "tau/durable";
 import { obj, str } from "tau/schema";
 
 const kinds = ["principle", "playbook"] as const;
-const roles = [
-	"designer",
-	"coordinator",
-	"worker",
-	"verifier",
-	"seat",
-	"judge",
-	"challenger",
-] as const;
-export type Kind = (typeof kinds)[number];
-type Role = (typeof roles)[number];
-type Guidance = {
-	description: string;
-	body: string;
-	roles: string[];
-	paths: string[];
-};
+type Kind = (typeof kinds)[number];
+type Guidance = { description: string; body: string };
 
-function scalar(value: string): string {
-	const v = value.trim();
-	if (v.startsWith('"')) return JSON.parse(v);
-	if (!v.startsWith("'")) return v;
-	if (v.length < 2 || !v.endsWith("'")) throw Error("Expected a closing quote");
-	return v.slice(1, -1).replaceAll("''", "'");
-}
-
-function parse(source: string, kind: Kind): Guidance {
-	const [, header, text] =
-		/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(source) ?? [];
-	if (header === undefined || text === undefined)
-		throw Error("Expected frontmatter with a description");
-	const doc: Guidance = {
-		description: "",
-		body: text.trim(),
-		roles: [],
-		paths: [],
-	};
-	let block: string[] | undefined;
-	for (const line of header.split(/\r?\n/)) {
-		if (!line.trim() || line.trimStart().startsWith("#")) continue;
-		const item = /^\s*-\s+(.+)$/.exec(line)?.[1];
-		if (block && item) {
-			block.push(scalar(item));
-			continue;
-		}
-		block = undefined;
-		const [, key, raw] = /^(description|roles|paths):\s*(.*)$/.exec(line) ?? [];
-		if (raw === undefined) throw Error(`Invalid frontmatter: ${line}`);
-		const value = raw.trim();
-		if (key === "description") {
-			doc.description = scalar(value).trim();
-			continue;
-		}
-		if (kind !== "principle") throw Error(`Only principles can bind ${key}`);
-		const list = key === "roles" ? doc.roles : doc.paths;
-		if (!value) {
-			block = list;
-			continue;
-		}
-		if (!value.startsWith("[") || !value.endsWith("]"))
-			throw Error(`Expected a list: ${line}`);
-		const inside = value.slice(1, -1).trim();
-		if (!inside) continue;
-		const items: unknown = inside.startsWith('"')
-			? JSON.parse(value)
-			: inside.split(",").map(scalar);
-		if (
-			!Array.isArray(items) ||
-			!items.every((item) => typeof item === "string" && item)
-		)
-			throw Error(`Expected a list of strings: ${line}`);
-		list.push(...items);
-	}
-	if (!doc.description || !doc.body)
-		throw Error("Expected a description and a body");
-	const unknown = doc.roles.find(
-		(name) => !roles.some((role) => role === name),
-	);
-	if (unknown !== undefined)
-		throw Error(`Unknown role ${JSON.stringify(unknown)}`);
-	return doc;
+function parse(source: string): Guidance {
+	const [, description, text] =
+		/^---\r?\ndescription:[ \t]*([^\r\n]+)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(
+			source,
+		) ?? [];
+	if (!description?.trim() || !text?.trim())
+		throw Error("Expected a single description line and a body");
+	return { description: description.trim(), body: text.trim() };
 }
 
 function load(root: string, kind: Kind, source: "bundled" | "project") {
@@ -109,7 +39,7 @@ function load(root: string, kind: Kind, source: "bundled" | "project") {
 		for (const path of paths) {
 			const name = relative(dir, path).slice(0, -3).split(sep).join("/");
 			try {
-				docs.set(name, parse(readFileSync(path, "utf8"), kind));
+				docs.set(name, parse(readFileSync(path, "utf8")));
 			} catch (error) {
 				unavailable(path, error);
 			}
@@ -152,80 +82,47 @@ export function body(
 
 export function index(
 	cwd: string | null,
-	role: Role,
 	offered: readonly Kind[] = kinds,
 ): string {
 	return offered
 		.map((kind) => {
 			const { docs, errors } = catalog(cwd, kind);
 			const lines = [`Use ${kind}({name}) to read a ${kind} by name.`];
-			const bound: string[] = [];
-			for (const [name, doc] of docs) {
+			for (const [name, doc] of docs)
 				if (!name.includes("/")) lines.push(`${name}: ${doc.description}`);
-				if (doc.roles.includes(role)) bound.push(`### ${name}\n\n${doc.body}`);
-			}
-			return [lines.join("\n"), ...errors, ...bound].join("\n\n");
+			return [lines.join("\n"), ...errors].join("\n\n");
 		})
 		.join("\n\n");
 }
 
-export function boundByPath(
-	cwd: string,
-	changed: readonly string[],
-): readonly { name: string; body: string }[] {
-	return [...catalog(cwd, "principle").docs].flatMap(([name, doc]) =>
-		doc.paths.some((pattern) =>
-			changed.some((path) => posix.matchesGlob(path, pattern)),
-		)
-			? [{ name, body: doc.body }]
-			: [],
-	);
-}
-
 function tool(kind: Kind) {
-	return {
-		...defineTool({
-			name: kind,
-			description: `Read a ${kind} by name.`,
-			parameters: obj({ name: str({ minLength: 1 }) }),
-			callers: ["model"],
-			replay: "safe",
-			executionMode: "sequential",
-			async execute({ name }, api, ctx) {
-				const { docs } = catalog((await api.agent(ctx)).cwd ?? null, kind);
-				const text = docs.get(name)?.body;
-				if (text !== undefined) return { output: [{ type: "text", text }] };
-				const known = [...docs.keys()].join(", ");
-				const error = `Unknown ${kind} ${JSON.stringify(name)}. Known names: ${known}.`;
-				return { isError: true, output: [{ type: "text", text: error }] };
-			},
-		}),
-		roles,
-	};
+	return defineTool({
+		name: kind,
+		description: `Read a ${kind} by name.`,
+		parameters: obj({ name: str({ minLength: 1 }) }),
+		callers: ["model"],
+		replay: "safe",
+		executionMode: "sequential",
+		async execute({ name }, api, ctx) {
+			const { docs } = catalog((await api.agent(ctx)).cwd ?? null, kind);
+			const text = docs.get(name)?.body;
+			if (text !== undefined) return { output: [{ type: "text", text }] };
+			const known = [...docs.keys()].join(", ");
+			const error = `Unknown ${kind} ${JSON.stringify(name)}. Known names: ${known}.`;
+			return { isError: true, output: [{ type: "text", text: error }] };
+		},
+	});
 }
 
 export const principleTool = tool("principle");
 export const playbookTool = tool("playbook");
 
-type Section = NonNullable<Extension["sections"]>[number];
-export function guidanceSection(
-	roleFor: (
-		...args: Parameters<Section["render"]>
-	) => Role | null | Promise<Role | null>,
-): Section {
-	return {
-		key: "keel-guidance",
-		async render(input, ctx) {
-			const { agent } = input;
-			const offered = kinds.filter((kind) =>
-				agent.tools.some(({ name }) => name === kind),
-			);
-			if (!offered.length) return undefined;
-			return index(
-				agent.cwd ?? null,
-				(await roleFor(input, ctx)) ?? "designer",
-				offered,
-			);
-		},
-	};
-}
+export const guidanceSection: NonNullable<Extension["sections"]>[number] = {
+	key: "keel-guidance",
+	render({ agent }) {
+		const offered = kinds.filter((kind) =>
+			agent.tools.some(({ name }) => name === kind),
+		);
+		return offered.length ? index(agent.cwd ?? null, offered) : undefined;
+	},
+};
