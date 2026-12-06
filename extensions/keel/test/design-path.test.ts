@@ -187,6 +187,88 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
 });
 
+test("reviews describe builder details without exposing them, including details-only revisions", async (t) => {
+	const { root } = await tempRepo(t);
+	const s = await setup(t, root);
+	const document = "# Format\nUse TSV.";
+	const first = "Retain all existing headers.";
+	const revision = "Retain only supported headers.";
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document, details: first }),
+	);
+	assert.match(
+		(await s.ask("design")).text,
+		/# Format\nUse TSV\.\n\nBuilder details \(4 words\) go to the build with this design\.$/,
+	);
+	assert.doesNotMatch((await s.ask("design")).text, /Retain all/);
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document, details: revision }),
+	);
+	const next = await s.ask("design");
+	assert.equal(next.title, "Export books · review 2");
+	assert.match(next.text, /Changes\nBuilder details changed\./);
+	assert.doesNotMatch(next.text, /Retain (all|only)|Changed: Format/);
+	await s.answer("design", "approve");
+	const approved = (await s.work())?.design.bindings.at(-1)?.document;
+	assert.ok(approved);
+	assert.deepEqual((await s.commit((tx) => tx.entry(approved)))?.data, {
+		text: document,
+		details: revision,
+	});
+});
+
+test("review guidance distinguishes the Ground choice from successful designer reads", async (t) => {
+	let replays = 0;
+	const s = await setup(t, process.cwd(), {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "playbook"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							const first = await tool.execute(args, api, ctx);
+							assert.deepEqual(await tool.execute(args, api, ctx), first);
+							replays++;
+							return first;
+						},
+					},
+		),
+	});
+	await s.run(
+		call("ground", grounded),
+		call("playbook", { name: "design-guide" }),
+		call("playbook", { name: "feature" }),
+		call("playbook", { name: "design-guide" }),
+		call("playbook", { name: "not-a-playbook" }),
+		call("propose", { document: "Use tabs." }),
+	);
+	assert.equal(replays, 4);
+	assert.deepEqual((await s.work())?.guidance, [
+		{ role: "designer", kind: "playbook", name: "design-guide" },
+		{ role: "designer", kind: "playbook", name: "feature" },
+	]);
+	assert.equal(
+		(await s.ask("design")).text.split("\n").filter(Boolean)[1],
+		"Guidance: playbook feature, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
+	);
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("principle", { name: "model-the-domain" }),
+		call("propose", { document: "Use spaces." }),
+	);
+	assert.match(
+		(await s.ask("design")).text,
+		/Principles read: model-the-domain\./,
+	);
+});
+
 test("Ground rejects 51 characters and accepts a 50-character work name", async (t) => {
 	const s = await setup(t);
 	const name = "X".repeat(50);

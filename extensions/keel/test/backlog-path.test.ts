@@ -384,7 +384,11 @@ test("split work explains its origin at the start of every review and hand-over"
 		call("merge", { worker: "w1" }),
 	);
 	s.responses("verifier", pass, pass);
-	await s.send(delivery.build.coordinator, "coordinator", call("finish"));
+	await s.send(
+		delivery.build.coordinator,
+		"coordinator",
+		call("finish", { report: "The book now has an index." }),
+	);
 	const handover = await s.basis(await s.opened("handover", spawned.id));
 	assert.equal(handover.split("\n").filter(Boolean)[1], origin);
 	assert.doesNotMatch(handover, /entry:|\bDesign \d+|keel:\d+:/);
@@ -420,7 +424,14 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	const s = await setup(t);
 	const b = await s.begin();
 	const coordinator = b.coordinator;
-	s.responses("worker", file("An unrelated worker finding"));
+	const finish = call("finish", {
+		report: "The first page is revised as agreed.",
+	});
+	const details = "Number the new pages before rebuilding the index.";
+	s.responses(
+		"worker",
+		file("An unrelated worker finding. Do not repeat this background."),
+	);
 	await s.send(
 		coordinator,
 		"coordinator",
@@ -437,7 +448,10 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		"designer",
 		route(1, "take"),
 		ground,
-		propose("# Pages\nKeep the first two pages."),
+		call("propose", {
+			document: "# Pages\nKeep the first two pages.",
+			details,
+		}),
 	);
 	assert.deepEqual((await s.work()).design.bindings.at(-1), first);
 	s.responses(
@@ -452,7 +466,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		/verifier.*An unrelated verifier finding/,
 	);
 	assert.notEqual(git(s.root, "rev-parse", b.branch), b.head);
-	await s.send(coordinator, "coordinator", call("finish"));
+	await s.send(coordinator, "coordinator", finish);
 	assert.ok((await s.reply(coordinator, "finish")).error);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
 	s.responses("coordinator");
@@ -463,7 +477,10 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	);
 	assert.match(await s.inbox(coordinator), /Prefer the two-page alternative/);
 	assert.match(await s.inbox(coordinator), /Changed: Pages/);
-	assert.match(await s.inbox(coordinator), /Keep the first two pages/);
+	assert.match(
+		await s.inbox(coordinator),
+		/Keep the first two pages.*Builder details.*Number the new pages/is,
+	);
 	const approved = (await s.work()).design.bindings.at(-1);
 	assert.notDeepEqual(approved, first);
 	await s.send(
@@ -498,7 +515,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		await release.promise;
 		return pass;
 	});
-	await s.submit(coordinator, "coordinator", call("finish"));
+	await s.submit(coordinator, "coordinator", finish);
 	await verifying.promise;
 	try {
 		assert.equal((await s.work()).delivery.at, "verify");
@@ -511,35 +528,30 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	await s.settle();
 	assert.match(await s.inbox(coordinator), /Still within Pages/);
 	s.responses("verifier", pass);
-	await s.send(coordinator, "coordinator", call("finish"));
+	await s.send(coordinator, "coordinator", finish);
 	const d = await s.opened("handover");
 	const basis = await s.basis(d);
 	assert.equal(d.title, "Edit the book · hand-over");
-	assert.ok(
-		basis.includes(
-			`Approved design for "Edit the book" (#${s.desk}), review 1 · playbook feature`,
-		),
-	);
-	assert.ok(
-		basis.includes(
-			`Item 1, filed by the worker of "Edit the book" (#${s.desk})`,
-		),
-	);
-	assert.ok(
-		basis.includes(`"Edit the book" (#${s.desk}): take: A routing reason`),
-	);
-	assert.doesNotMatch(basis, /entry:|\bDesign \d+|keel:\d+:/);
 	assert.match(
 		basis,
-		/An unrelated worker finding\n[^\n]*take[^\n]*A routing reason/,
+		/Design: approved in review 1\.\nDesign: approved in review 2, with your notes\./,
+	);
+	assert.match(basis, /Filed during this work/);
+	assert.ok(
+		basis.includes(
+			`Item 1, filed by the worker of "Edit the book" (#${s.desk}): An unrelated worker finding. · taken by "Edit the book" (#${s.desk})`,
+		),
 	);
 	assert.match(
 		basis,
-		/An unrelated verifier finding\n[^\n]*build[^\n]*Still within Pages/,
+		/Item 2, filed by the verifier .*: An unrelated verifier finding · taken by/,
 	);
-	assert.match(basis, /New cover\n[^\n]*park[^\n]*Wait for artwork/);
-	assert.match(basis, /Loose binding/);
-	assert.doesNotMatch(basis, /Another book/);
+	assert.match(basis, /Item 4, filed by the designer .*: New cover · parked/);
+	assert.match(basis, /Item 5, filed by the designer .*: Loose binding · open/);
+	assert.doesNotMatch(
+		basis,
+		/entry:|\bDesign \d+|keel:\d+:|Do not repeat|Still within Pages|Wait for artwork|Another book|Number the new pages/,
+	);
 
 	const before = (await s.conversations()).map((c) => c.id);
 	const landed = git(s.root, "rev-parse", "trunk");

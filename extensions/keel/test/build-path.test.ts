@@ -23,6 +23,10 @@ import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
 
 const idle = fauxAssistantMessage("Waiting.");
+const report = "The revised book is ready as designed. Nothing is left.";
+const longDesign = "Private design text. ".repeat(1000).trim();
+const longVerdict = "Private verifier evidence. ".repeat(2000).trim();
+const details = "Preserve the index before moving page one.";
 const call = (tool: string, args: JsonObject = {}) =>
 	fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" });
 const pass = call("verdict", {
@@ -111,6 +115,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	}
 	async function begin(
 		reference = "git:" + git(root, "rev-parse", "HEAD") + ":book",
+		proposal: JsonObject = { document: "Revise only the book." },
 	) {
 		providers.coordinator!.setResponses([idle]);
 		await send(
@@ -122,7 +127,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 				route: "reference",
 				reference,
 			}),
-			call("propose", { document: "Revise only the book." }),
+			call("propose", proposal),
 		);
 		await settle();
 	}
@@ -341,8 +346,18 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			}),
 		ctx,
 	);
-	await s.begin(`entry:${s.desk.id}/${source.id}`);
+	await s.begin(`entry:${s.desk.id}/${source.id}`, {
+		document: longDesign,
+		details,
+	});
 	const b = await s.build();
+	const inbox = await s.messages(b.coordinator);
+	assert.ok(inbox.includes(longDesign));
+	assert.match(
+		inbox,
+		/Builder details.*the design.*conflict.*Preserve the index/is,
+	);
+	await s.coord("playbook", { name: "verify" });
 	const tip = () => git(s.root, "rev-parse", b.branch);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
 	const w = await s.assign("Change the first page", undefined, failure);
@@ -350,6 +365,13 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.equal((await s.h.snapshot(AgentDoc, w.id, ctx))!.cwd, w.tree.path);
 	assert.match((await conversationName(s.h, w.id, ctx))!, /w1/);
 	assert.match(await s.messages(b.coordinator), /Invalid request/);
+	await s.send(
+		w.id,
+		"worker",
+		call("principle", { name: "prove-it-works" }),
+		idle,
+	);
+	await s.settle();
 	const again = await s.assign(
 		"Keep the index",
 		"w1",
@@ -388,6 +410,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			2,
 		);
 	}
+	const blockedMergeVerifier = (await s.work()).agents.at(-1)!;
 	let candidate = "";
 	let evidence = "";
 	s.providers.verifier!.setResponses([
@@ -400,10 +423,12 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
 			assert.equal(tip(), b.head);
-			return pass;
+			return call("playbook", { name: "verify" });
 		},
+		call("verdict", { outcome: "pass", text: longVerdict }),
 	]);
 	await s.coord("merge", { worker: "w1" });
+	const mergeVerifier = (await s.work()).agents.at(-1)!;
 	assert.equal(tip(), candidate);
 	assert.notEqual(candidate, b.head);
 	for (const fact of [
@@ -412,7 +437,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		"book-proof",
 		"revised book",
 		".keel/checks.json",
-		"Revise only the book.",
+		longDesign,
 		"Change the first page",
 		"Keep the index",
 		"Index kept.",
@@ -429,21 +454,68 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			?.length,
 		2,
 	);
+	assert.match(
+		evidence,
+		/Builder details.*the design.*conflict.*Preserve the index/is,
+	);
+	const beforeFinish = (await s.work()).agents;
+	await s.coord("finish");
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.deepEqual((await s.work()).agents, beforeFinish);
+	const replies = (
+		await (await s.h.conversation(b.coordinator, ctx))!.entries(
+			{},
+			200,
+			undefined,
+			ctx,
+		)
+	).items;
+	assert.ok(
+		replies
+			.flatMap(({ model }) => model ?? [])
+			.some(
+				(m) =>
+					m.role === "toolResult" &&
+					m.toolName === "finish" &&
+					m.isError &&
+					/report/i.test(JSON.stringify(m.content)),
+			),
+	);
 	s.providers.verifier!.setResponses([
 		call("verdict", { outcome: "block", text: "Full book lacks a cover." }),
 	]);
-	await s.coord("finish");
+	await s.coord("finish", {
+		report: "Earlier report, which should be replaced.",
+	});
 	assert.equal((await s.work()).delivery.at, "build");
 	assert.match(await s.messages(b.coordinator), /Full book lacks a cover/);
-	s.providers.verifier!.setResponses([pass]);
-	await s.coord("finish");
-	const d = (await s.work()).delivery;
+	const blockVerifier = (await s.work()).agents.at(-1)!;
+	s.providers.verifier!.setResponses([
+		call("verdict", { outcome: "pass", text: longVerdict }),
+	]);
+	await s.coord("finish", { report });
+	const finished = await s.work();
+	const d = finished.delivery;
 	assert.ok(d.at === "handover");
 	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
 	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), b.trunk);
 	const { d: handover, text: basis } = await s.opened("handover");
 	assert.equal(handover.title, "Revise the book · hand-over");
-	assert.doesNotMatch(basis, /entry:|\bDesign \d+|keel:\d+:/);
+	assert.doesNotMatch(
+		basis,
+		/entry:|\bDesign \d+|keel:\d+:|Private design|Private verifier|Earlier report|Missing page numbers|Full book lacks/,
+	);
+	assert.ok(basis.length < 4000, String(basis.length));
+	assert.deepEqual(basis.split("\n\n"), [
+		"# Revise the book · hand-over",
+		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
+		`Design: settled by reference in "Revise the book" (#${s.desk.id}).`,
+		"Checks at landing: book-proof pass.",
+		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
+		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
+		"## Coordinator's report",
+		report,
+	]);
 	const closing = await holdRoles(t, s, b.coordinator, w.id);
 	try {
 		await s.choice("handover", "accept");
@@ -451,17 +523,6 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	} finally {
 		closing.release();
 	}
-	for (const fact of [
-		d.landed.sha,
-		b.trunk,
-		candidate,
-		"w1",
-		"book-proof",
-		"I reviewed",
-		`Design for "Revise the book" (#${s.desk.id}) settled by reference`,
-		"Revise only the book.",
-	])
-		assert.ok(basis.includes(fact), fact);
 	assert.equal((await s.work()).delivery.at, "closed");
 	assert.equal(git(s.root, "show", w.tree.branch + ":book"), "revised book");
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
@@ -494,28 +555,31 @@ test("a competing CAS requires checks and a fresh review on each one-parent targ
 		]),
 	});
 	const seen: string[] = [];
+	const verifiers: ConversationId[] = [];
 	s.providers.verifier!.setResponses([
 		pass,
 		...[0, 1].map((i) => async () => {
 			const verifier = (await s.work()).agents.at(-1)!;
 			const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
+			verifiers.push(verifier);
 			seen.push(git(cwd, "rev-parse", "HEAD"));
 			assert.equal(git(cwd, "show", "-s", "--format=%P", "HEAD"), trunk);
 			if (!i) trunk = await move({ second: "move" });
 			return pass;
 		}),
 	]);
-	await s.coord("finish");
+	await s.coord("finish", { report });
 	const d = (await s.work()).delivery;
 	assert.ok(d.at === "handover", JSON.stringify(d));
 	assert.equal(seen.length, 2);
 	assert.equal(d.landed.sha, seen[1]);
 	assert.equal(d.landed.from, trunk);
 	s.providers.designer!.setResponses([idle]);
-	assert.match(
-		await s.choice("handover", "reject", "The index is missing."),
-		/new-check/,
-	);
+	const basis = await s.choice("handover", "reject", "The index is missing.");
+	assert.match(basis, /Checks at landing: new-check pass\./);
+	assert.doesNotMatch(basis, /book-proof/);
+	for (const verifier of verifiers)
+		assert.ok(basis.includes(`- Landing: pass (#${verifier}).`));
 	assert.equal(git(s.root, "rev-parse", "trunk"), seen[1]);
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
 	assert.match(
@@ -540,7 +604,7 @@ test("a moved trunk already in the build ancestry still requires checks and a la
 			text: "Reject landing on the new trunk.",
 		}),
 	]);
-	await s.coord("finish");
+	await s.coord("finish", { report });
 	assert.equal((await s.work()).delivery.at, "build");
 	assert.match(
 		await s.messages((await s.build()).coordinator),
@@ -562,8 +626,12 @@ test("hand-over reports a no-op when trunk already holds the tree", async (t) =>
 	);
 	await s.settle();
 	s.providers.verifier!.setResponses([pass, pass]);
-	await s.coord("finish");
-	assert.match(await s.choice("handover", "accept"), /already held/);
+	await s.coord("finish", { report });
+	assert.ok(
+		(await s.choice("handover", "accept")).includes(
+			`Trunk already held this change at ${trunk.slice(0, 7)}.`,
+		),
+	);
 	assert.equal(
 		await s.h.commit(async (tx) => (await itemAt(tx, 1))?.routing.status, ctx),
 		"done",
@@ -574,7 +642,7 @@ test("a take conflict returns the opposing tip and paths without advancing trunk
 	const { s, b, move } = await mergedBook(t);
 	const trunk = await move({ book: "conflicting edition" });
 	s.providers.verifier!.setResponses([pass]);
-	await s.coord("finish");
+	await s.coord("finish", { report });
 	assert.equal((await s.work()).delivery.at, "build");
 	assert.equal((await s.build()).takeTrunk, trunk);
 	assert.match(await s.messages(b.coordinator), /conflict.*book/is);
@@ -585,7 +653,7 @@ test("retry after an obstructed CAS cannot publish a different prepared commit u
 	const trunk = await move({ foreword: "new" });
 	git(s.root, "switch", "trunk");
 	s.providers.verifier!.setResponses([pass, pass]);
-	await s.coord("finish");
+	await s.coord("finish", { report });
 	git(s.root, "switch", "independent");
 	s.providers.verifier!.setResponses([
 		call("verdict", { outcome: "block", text: "Rejected replacement SHA." }),
@@ -601,7 +669,7 @@ test("a landing block returns the combined head and receipts without moving trun
 		pass,
 		call("verdict", { outcome: "block", text: "Missing attribution." }),
 	]);
-	await s.coord("finish");
+	await s.coord("finish", { report });
 	assert.equal((await s.work()).delivery.at, "build");
 	assert.equal(
 		(await s.build()).receipts?.sha,
