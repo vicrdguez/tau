@@ -26,9 +26,9 @@ import {
 	fauxAnswer,
 	fauxAssistantMessage,
 	fauxProvider,
-	fauxRename,
 	fauxToolCall,
 	openStore,
+	renameConversation,
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { settings } from "../src/roles.ts";
@@ -366,7 +366,7 @@ test("an owner rename wins over an in-flight proposal and Ground", {
 		await naming.promise; // A run with no tools still asks for a name.
 		assert.equal((await run.wait(ctx)).status, "done");
 		assert.equal(
-			await s.commit((tx) => fauxRename(tx, s.root.id, "Owner's name")),
+			await s.commit((tx) => renameConversation(tx, s.root.id, "Owner's name")),
 			true,
 		);
 		release.resolve();
@@ -379,7 +379,9 @@ test("an owner rename wins over an in-flight proposal and Ground", {
 	assert.equal((await s.work())?.name, "Owner's name");
 	assert.equal(await conversationName(s.h, s.root.id, ctx), "Owner's name");
 
-	await s.commit((tx) => fauxRename(tx, s.root.id, "Renamed after Ground"));
+	await s.commit((tx) =>
+		renameConversation(tx, s.root.id, "Renamed after Ground"),
+	);
 	await s.run(call("propose", { document: "Export CSV." }));
 	assert.equal(
 		(await s.ask("design")).title,

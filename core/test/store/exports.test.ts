@@ -49,10 +49,10 @@ test("the testing entry exports store fixtures and the pi-ai test names", async 
 		"fauxAnswer",
 		"fauxAssistantMessage",
 		"fauxProvider",
-		"fauxRename",
 		"fauxText",
 		"fauxToolCall",
 		"openStore",
+		"renameConversation",
 	]);
 	assert.equal("answer" in testing, false);
 });

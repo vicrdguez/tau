@@ -6,7 +6,7 @@ export {
 	fauxText,
 	fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-export { renameConversation as fauxRename } from "../store/names.js";
+export { renameConversation } from "../store/names.js";
 export {
 	type AnswerInput,
 	type AnswerResult,

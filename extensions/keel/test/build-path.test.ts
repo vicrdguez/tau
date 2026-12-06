@@ -17,8 +17,8 @@ import {
 import {
 	fauxAnswer,
 	fauxAssistantMessage,
-	fauxRename,
 	fauxToolCall,
+	renameConversation,
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
@@ -372,7 +372,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	);
 	const name = "Restore the first edition";
 	assert.equal(
-		await s.h.commit((tx) => fauxRename(tx, s.desk.id, name), ctx),
+		await s.h.commit((tx) => renameConversation(tx, s.desk.id, name), ctx),
 		true,
 	);
 	const w = await s.assign("Change the first page", undefined, failure);
