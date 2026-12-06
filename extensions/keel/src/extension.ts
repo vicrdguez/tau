@@ -8,7 +8,6 @@ import { close, followUp } from "./procedures/close.ts";
 import { settings } from "./roles.ts";
 import { tools } from "./tools.ts";
 
-export { telemetry } from "./procedures/arena.ts";
 export { options };
 export const extension: Extension = defineExtension({
 	name: "keel",
