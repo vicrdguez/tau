@@ -336,7 +336,8 @@ test("a missing manifest asks for repair; retry pins the corrected commit", asyn
 	assert.equal(git(s.root, "rev-parse", "main"), base);
 });
 test("a worker and its verifier cannot bypass either publication gate", {
-	timeout: 15000,
+	// About 4 s alone; the acceptance gate runs it beside the other real-Git suites.
+	timeout: 30000,
 }, async (t) => {
 	const s = await setup(t);
 	const source = await s.h.commit(
