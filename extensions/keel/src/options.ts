@@ -1,6 +1,6 @@
 import { modelChoice, options as projectOptions } from "tau";
 import type { Tx } from "tau/durable";
-import { int, obj, opt, str } from "tau/schema";
+import { obj, opt, str } from "tau/schema";
 
 const model = str({ format: "model" }),
 	optional = opt(model);
@@ -18,7 +18,6 @@ const stored = projectOptions(
 		challenger: optional,
 		base: str({ minLength: 1, default: "main" }),
 		trunk: str({ minLength: 1, default: "trunk" }),
-		max_workers: int({ minimum: 1, default: 4 }),
 	}),
 );
 export const seatOptions = ["seat_1", "seat_2", "seat_3"] as const;

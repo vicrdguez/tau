@@ -70,9 +70,7 @@ async function setup(
 		(await root.entries({}, 200, undefined, ctx)).items;
 	async function settle() {
 		for (;;) {
-			const tasks = (await h.inspect(ctx)).tasks.filter(
-				({ record }) => record.kind !== "keel.owner-watch",
-			);
+			const { tasks } = await h.inspect(ctx);
 			if (!tasks.length) return;
 			for (const { record } of tasks) {
 				const end = await h.waitForTask(record.id, ctx);
@@ -181,7 +179,7 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
 });
 
-test("reading, question and cancellation answers keep the owner in charge", async (t) => {
+test("Ground refuses ambiguous and the designer reaches review without asking the owner first", async (t) => {
 	const s = await setup(t);
 	await s.run(
 		call("ground", {
@@ -191,22 +189,16 @@ test("reading, question and cancellation answers keep the owner in charge", asyn
 		}),
 		idle,
 	);
-	await s.answer("reading", "second", [], idle);
-	assert.equal((await s.work())?.design.route, null);
-	const tagged = async () =>
-		JSON.stringify(
-			(await s.entries())
-				.filter((e) => e.kind === InputEntry.kind)
-				.map((e) => e.model),
-		);
-	assert.match(await tagged(), /Print pages/);
+	assert.ok(!(await s.work())?.root);
 	await s.run(
 		call("ground", grounded),
 		call("ask", { question: "Which format?", choices: ["CSV", "TSV"] }),
-		idle,
+		call("propose", {
+			document: "# Format\nRecommend CSV; TSV is also possible.",
+		}),
 	);
-	await s.answer("question", "TSV", [{ text: "Keep tabs" }], idle);
-	assert.match(await tagged(), /Keep tabs/);
+	assert.deepEqual(Object.keys((await s.work())!.asked), ["design"]);
+	await s.answer("design", "revise", [], idle);
 	await s.run(call("request_cancel", {}));
 	await s.answer("cancel", "continue");
 	assert.equal((await s.work())?.delivery.at, "unbuilt");
@@ -228,11 +220,13 @@ test("Ground resolves exact immutable references before adopting", async (t) => 
 		call("ground", { ...grounded, playbook: "missing" }),
 		ground("decision:absent#1"),
 		ground("entry:99/99"),
-		ground(`git:${sha}:link`),
+		ground(`git:${sha}:`),
 		ground(`git:${sha}:missing`),
 		idle,
 	);
 	assert.ok(!(await s.work())?.root);
+	await s.run(ground(`git:${sha}:link`), idle);
+	assert.equal((await s.work())?.design.route?.route, "reference");
 	await s.run(
 		ground(`git:${sha}:book`),
 		call("propose", { document: "The book format." }),
@@ -303,58 +297,41 @@ test("a delayed first execution uses the stamp at its assistant, and replay uses
 	assert.equal((await s.work())?.design.pending, null);
 });
 
-test("a delivery that cannot run opens a cause-specific stuck decision and retry redelivers the answer", async (t) => {
+test("a failed delivery opens one cause-specific stuck decision and retry can propose", async (t) => {
 	const s = await setup(t);
 	await s.run(
 		call("ground", grounded),
-		call("ask", { question: "Delimiter?", choices: ["tabs"] }),
-		idle,
+		call("propose", { document: "First draft" }),
 	);
 	await s.commit((tx) =>
 		options.set(tx, { ...s.opts, designer: "absent/unavailable" }),
 	);
-	await s.answer("question", "tabs", [{ text: "A unique owner note" }]);
-	const stuck = await s.ask("stuck");
-	assert.match(stuck.text, /model/i);
-	assert.deepEqual(stuck.choices, ["retry", "cancel"]);
-	await s.commit((tx) => options.set(tx, s.opts));
-	await s.answer("stuck", "retry", [], idle);
-	assert.deepEqual((await s.work())?.asked, {});
-	assert.ok(
-		(await s.entries()).filter((e) => e.kind === InputEntry.kind).length >= 2,
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "A unique owner note" }],
+		fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "Invalid request",
+		}),
 	);
-});
-
-test("stopping a later owner-initiated designer run exposes retry and cancel", {
-	timeout: 5000,
-}, async (t) => {
-	const s = await setup(t);
-	await s.run(call("ground", grounded), idle);
-	const entered = latch<void>();
-	s.provider.setResponses([
-		async (_, opts) => {
-			entered.resolve();
-			await new Promise<void>((resolve) =>
-				opts?.signal?.addEventListener("abort", () => resolve(), {
-					once: true,
-				}),
-			);
-			return idle;
-		},
-	]);
-	await s.root.submit({ type: "input", content: "Design this" }, ctx);
-	await entered.promise;
-	await s.root.abort(ctx);
-	for (
-		let i = 0;
-		!Object.keys((await s.work())!.asked).some((k) => k.startsWith("stuck:"));
-		i++
-	) {
-		assert.ok(i < 100, "no stopped-run decision");
-		await new Promise((r) => setTimeout(r, 5));
-	}
-	await s.settle();
-	assert.match((await s.ask("stuck")).text, /abort|stop/i);
+	const stuck = await s.ask("stuck");
+	assert.match(stuck.text, /Invalid request/i);
+	assert.match(stuck.text, /A unique owner note/);
+	assert.equal(Object.keys((await s.work())!.asked).length, 1);
+	assert.deepEqual(stuck.choices, ["retry", "cancel"]);
+	await s.answer(
+		"stuck",
+		"retry",
+		[],
+		call("propose", { document: "Second draft" }),
+	);
+	assert.deepEqual(Object.keys((await s.work())!.asked), ["design"]);
+	assert.match((await s.ask("design")).text, /Second draft/);
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === "keel.document").length,
+		2,
+	);
 });
 
 test("an owner answer stranded behind a failed designer run is reported with its cause", {
@@ -363,8 +340,7 @@ test("an owner answer stranded behind a failed designer run is reported with its
 	const s = await setup(t);
 	await s.run(
 		call("ground", grounded),
-		call("ask", { question: "A colour?", choices: ["blue"] }),
-		idle,
+		call("propose", { document: "Use green." }),
 	);
 	const entered = latch<void>(),
 		release = latch<void>();
@@ -380,10 +356,10 @@ test("an owner answer stranded behind a failed designer run is reported with its
 	]);
 	await s.root.submit({ type: "input", content: "Another thought" }, ctx);
 	await entered.promise;
-	const d = await s.ask("question");
+	const d = await s.ask("design");
 	await fauxAnswer(s.store, d.id, {
 		basis: d.basis,
-		choice: "blue",
+		choice: "revise",
 		annotations: [],
 	});
 	for (let i = 0; ; i++) {
@@ -423,7 +399,7 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	assert.deepEqual(agent.extensions, { add: [extension] });
 	assert.ok(agent.tools && "remove" in agent.tools);
 	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
-	assert.ok(!agent.tools.remove.some((t) => t.name === "ask"));
+	assert.ok(agent.tools.remove.some((t) => t.name === "ask"));
 	assert.ok(
 		Array.isArray(
 			settings("seat", { ...o, seat_1: "p/m" }, null, extension).extensions,

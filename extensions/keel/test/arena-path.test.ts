@@ -121,9 +121,7 @@ async function setup(t: TestContext) {
 	};
 	async function settle() {
 		for (;;) {
-			const tasks = (await h.inspect(ctx)).tasks.filter(
-				({ record }) => record.kind !== "keel.owner-watch",
-			);
+			const { tasks } = await h.inspect(ctx);
 			if (!tasks.length) return;
 			for (const { record } of tasks) {
 				const end = await h.waitForTask(record.id, ctx);

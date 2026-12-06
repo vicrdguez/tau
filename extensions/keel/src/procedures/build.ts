@@ -3,7 +3,7 @@ import { readChecks } from "../checks.ts";
 import type { Event } from "../machine.ts";
 import { options } from "../options.ts";
 import { layout, nodeExec, readRepo, type Worker } from "../repo/index.ts";
-import { WorkDoc } from "../work.ts";
+import { TaskEntry, WorkDoc } from "../work.ts";
 import { type Input, type Job, job } from "./job.ts";
 import { land } from "./land.ts";
 import { merge } from "./merge.ts";
@@ -73,6 +73,7 @@ async function run(j: Job): Promise<Event> {
 			worktree: tree,
 			task: p.task,
 			label: p.label,
+			text: (await j.commit((tx) => tx.entry(TaskEntry, p.task)))!.data.text,
 		};
 	}
 	if (p.kind === "land") return land(j, b, p.run);

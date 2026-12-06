@@ -1,5 +1,5 @@
 import { defineExtension, type Extension, type Tx } from "tau/durable";
-import { answer, message, ownerWatch, stop, watch } from "./agent.ts";
+import { answer, message, stop } from "./agent.ts";
 import { guidanceSection, playbookTool, principleTool } from "./guidance.ts";
 import { options } from "./options.ts";
 import { arena, arenaAttempt, challenge } from "./procedures/arena.ts";
@@ -14,8 +14,6 @@ export const extension: Extension = defineExtension({
 	tasks: [
 		answer,
 		message,
-		ownerWatch,
-		watch,
 		stop,
 		buildTask,
 		close,

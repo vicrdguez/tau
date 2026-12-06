@@ -60,7 +60,8 @@ export type Integrate =
 	  }>
 	| Readonly<{
 			kind: "take_trunk";
-			recheck?: "apply" | "recover";
+			/** A moved trunk requires fresh checks even if its commit is already in the build. */
+			checkContained?: true;
 			key: string;
 			integration: string;
 			build: BranchName;

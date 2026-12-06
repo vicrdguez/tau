@@ -10,10 +10,9 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
-import { ownerWatch } from "./agent.ts";
 import { body } from "./guidance.ts";
 import { Git, nodeExec } from "./repo/git.ts";
-import { adopt, background, type Command, publish, Refused } from "./shell.ts";
+import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
 	BasisEntry,
 	InputEntry,
@@ -28,7 +27,6 @@ import {
 
 type Caller = {
 	id: WorkId;
-	role: Role;
 	stamp: number;
 	assistant: EntryId;
 	cwd: string;
@@ -60,15 +58,7 @@ async function callStamp(tx: Tx, api: ToolExecutionApi) {
 		const page = await tx.scanEntries(query, 32, cursor);
 		for (const e of page.items) {
 			if (e.kind !== InputEntry.kind) continue;
-			const d = e.data;
-			if (
-				!d ||
-				typeof d !== "object" ||
-				!("stamp" in d) ||
-				typeof d.stamp !== "number"
-			)
-				throw new Refused("Malformed situation stamp.");
-			return { stamp: d.stamp, assistant };
+			return { stamp: (e.data as { stamp: number }).stamp, assistant };
 		}
 		cursor = page.next;
 	} while (cursor);
@@ -103,7 +93,7 @@ async function caller(
 			agent.tools.remove.includes("ground")
 		)
 			throw new Refused("This tool needs an ownerless Keel entry.");
-		return { id: to as WorkId, role: "designer", cwd: agent.cwd, ...situation };
+		return { id: to as WorkId, cwd: agent.cwd, ...situation };
 	}
 	if (
 		!seat.role ||
@@ -113,7 +103,7 @@ async function caller(
 		throw new Refused(`This role cannot call ${name}.`);
 	if (seat.stamp !== stamp)
 		throw new Refused("This turn belongs to an older situation.");
-	return { id: seat.work, role: seat.role, cwd: agent.cwd, ...situation };
+	return { id: seat.work, cwd: agent.cwd, ...situation };
 }
 type Args<P extends object> = Parameters<ToolRegistration<P>["execute"]>[0];
 function keelTool<P extends object>(
@@ -182,8 +172,6 @@ function keelTool<P extends object>(
 						c.stamp,
 						api.now(),
 					);
-					if (first)
-						await tx.createTask(ownerWatch, { work: c.id }, background(c.id));
 					return finish(tx, published ?? reply, false);
 				}, ctx);
 			} catch (error) {
@@ -197,32 +185,15 @@ const words = str({ pattern: "\\S" });
 async function gitReference(ref: string, cwd: string) {
 	const match = /^git:([a-f0-9]{40}|[a-f0-9]{64}):(.+)$/.exec(ref);
 	if (match) {
-		const sha = match[1]!,
-			path = match[2]!;
+		const [, sha, path] = match;
 		const g = new Git(nodeExec, cwd);
-		try {
-			if ((await g.output("cat-file", "-t", sha)).trim() === "commit") {
-				const file = await g.output(
-					"--literal-pathspecs",
-					"ls-tree",
-					"--full-tree",
-					"-z",
-					sha,
-					"--",
-					path,
-				);
-				const blob = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)\0$/.exec(file);
-				if (
-					blob?.[2] === path &&
-					(await g.run("cat-file", "-e", blob[1]!)).code === 0
-				)
-					return;
-			}
-		} catch (error) {
-			throw new Refused(`Cannot resolve ${ref}: ${error}`);
-		}
+		if (
+			(await g.run("rev-parse", "--verify", `${sha}^{commit}`)).code === 0 &&
+			(await g.run("cat-file", "-t", `${sha}:${path}`)).stdout.trim() === "blob"
+		)
+			return;
 	}
-	throw new Refused(`Not a regular blob at the cited commit: ${ref}`);
+	throw new Refused(`Not a blob at the cited commit: ${ref}`);
 }
 async function storeReference(tx: Tx, ref: string) {
 	if (ref.startsWith("git:")) return;
@@ -285,18 +256,13 @@ export const tools = [
 		obj({
 			name: words,
 			playbook: words,
-			route: oneOf(["reference", "precedent", "ambiguous"]),
+			route: oneOf(["reference", "precedent"]),
 			reference: opt(words),
-			readings: opt(arr(words, { minItems: 2, maxItems: 2 })),
 		}),
-		"Ground recorded. Wait for a reading if requested; otherwise read design-guide and propose.",
-		async ({ readings, ...a }, _c, tx) => {
+		"Ground recorded. Read design-guide and propose.",
+		async (a, _c, tx) => {
 			if (a.route === "reference") await storeReference(tx, a.reference ?? "");
-			return {
-				kind: "ground",
-				...a,
-				...(readings && { readings: readings as [string, string] }),
-			};
+			return { kind: "ground", ...a };
 		},
 		async (a, cwd) => {
 			if (!body(cwd, "playbook", a.playbook))
@@ -335,17 +301,16 @@ export const tools = [
 	),
 	keelTool(
 		"ask",
-		"Ask the owner to choose.",
+		"Ask the owner to resolve a build blocker.",
 		obj({
 			question: words,
 			choices: arr(words, { minItems: 1, maxItems: 6, uniqueItems: true }),
 		}),
 		"Keel will deliver the owner's answer.",
-		(a, c) => ({
+		(a) => ({
 			kind: "ask",
 			question: a.question,
 			choices: a.choices as [string, ...string[]],
-			from: c.role === "coordinator" ? "coordinator" : "designer",
 		}),
 	),
 	keelTool(

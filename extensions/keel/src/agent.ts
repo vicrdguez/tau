@@ -1,33 +1,21 @@
-import { addAbortListener } from "node:events";
 import { type DecisionInput, decision } from "tau";
 import type { Context } from "tau/chord";
 import {
-	AgentDoc,
 	type ConversationId,
-	configure,
 	defineTask,
 	LiveDoc,
 	type PhaseHandler,
-	type TaskId,
 	type TaskRuntime,
 	type Tx,
 } from "tau/durable";
 import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
-import { options } from "./options.ts";
-import { settings } from "./roles.ts";
 import { transition } from "./shell.ts";
-import {
-	type AskKey,
-	InputEntry,
-	SeatDoc,
-	WorkDoc,
-	type WorkId,
-} from "./work.ts";
+import { type AskKey, InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
-	"commit" | "conversation" | "waitForTask" | "signal" | "registry"
+	"commit" | "conversation" | "waitForTask" | "signal"
 >;
 type Input = {
 	work: WorkId;
@@ -120,9 +108,7 @@ async function settlement(
 }
 export async function runAgent(
 	r: Runtime,
-	input: Pick<Input, "work" | "to" | "text" | "stamp" | "key"> & {
-		pinned?: true;
-	},
+	input: Omit<Input, "about">,
 	ctx: Context,
 ): Promise<Outcome> {
 	const { to, work, text, stamp, key } = input;
@@ -135,16 +121,6 @@ export async function runAgent(
 			const seat = await tx.doc(SeatDoc, to);
 			if (!seat.role || seat.work !== work || seat.stamp !== stamp)
 				throw Error("The recipient no longer holds this situation.");
-			if (!input.pinned) {
-				const cwd = (await tx.doc(AgentDoc, to)).cwd ?? null;
-				const keel = r.registry.extension("keel");
-				if (!keel) throw Error("Keel is not installed.");
-				await configure(
-					tx,
-					to,
-					settings(seat.role, await options.read(tx), cwd, keel),
-				);
-			}
 			return handle.admit(tx, {
 				type: "input",
 				content: text,
@@ -163,137 +139,26 @@ export const message = once<Input, Outcome>(
 	"keel.message",
 	async ({ input }, r, ctx) => {
 		const result = await runAgent(r, input, ctx);
-		await r.commit(
-			() => ({ status: "terminal", outcome: { status: "completed", result } }),
-			ctx,
-		);
+		await r.commit(async (tx) => {
+			if ("failure" in result || input.about.role === "worker")
+				await transition(
+					tx,
+					input.work,
+					{
+						kind: "settled",
+						about: input.about,
+						answer: "answer" in result ? result.answer : null,
+						failure:
+							"failure" in result
+								? `${result.failure}\n\n${input.key}\n${input.text}`
+								: null,
+					},
+					r.now(),
+				);
+			return { status: "terminal", outcome: { status: "completed", result } };
+		}, ctx);
 	},
 );
-type Delivery = Input & { delivery: TaskId<Outcome> };
-export const watch = defineTask<
-	Delivery,
-	{ phase: "wait" } | { phase: "report" },
-	null
->({
-	name: "keel.watch",
-	version: 1,
-	initial: () => ({ phase: "wait" }),
-	abort,
-	phases: {
-		wait: ({ input }, r, ctx) =>
-			r.commit(
-				() => ({
-					status: "waiting",
-					on: [input.delivery],
-					policy: "allSettled",
-					checkpoint: { phase: "report" },
-				}),
-				ctx,
-			),
-		async report({ input }, r, ctx) {
-			const [o] = await r.outcomes([input.delivery], ctx);
-			const result =
-				o?.status === "completed"
-					? o.result
-					: { failure: o?.error?.message ?? `Delivery ${o?.status}` };
-			await r.commit(async (tx) => {
-				if ("failure" in result || input.about.role === "worker")
-					await transition(
-						tx,
-						input.work,
-						{
-							kind: "settled",
-							about: input.about,
-							answer: "answer" in result ? result.answer : null,
-							failure:
-								"failure" in result
-									? `${result.failure}\n\n${input.key}\n${input.text}`
-									: null,
-						},
-						r.now(),
-					);
-				return done;
-			}, ctx);
-		},
-	},
-});
-
-// afterRun does not fire on failure or Stop. Owner chat submissions have no Keel delivery task.
-export const ownerWatch = defineTask<
-	{ work: WorkId },
-	{ phase: "observe"; last: TaskId | null },
-	null
->({
-	name: "keel.owner-watch",
-	version: 1,
-	initial: () => ({ phase: "observe", last: null }),
-	abort,
-	phases: {
-		async observe({ input: { work }, state }, r, ctx) {
-			const live = await r.watchDoc(LiveDoc, work, ctx),
-				desk = await r.watchDoc(WorkDoc, work, ctx);
-			if (!live || !desk) throw Error("Missing designer");
-			type Failure = NonNullable<typeof live.value.runFailure>;
-			let notify!: (failure: Failure | null) => void;
-			const next = new Promise<Failure | null>((resolve) => {
-				notify = resolve;
-			});
-			const inspect = (failure: Failure | undefined) => {
-				if (failure && failure.taskId !== state.checkpoint.last)
-					notify(failure);
-			};
-			const listener = addAbortListener(r.signal, () => notify(null));
-			try {
-				live.start(async (call) => {
-					if (call.kind === "value") inspect(call.value.runFailure);
-					else notify(null);
-				});
-				desk.start(async (call) => {
-					if (call.kind !== "value" || call.value.delivery.at === "closed")
-						notify(null);
-				});
-				if (desk.value.delivery.at === "closed") notify(null);
-				inspect(live.value.runFailure);
-				const failure = await next;
-				await r.commit(async (tx) => {
-					if (!failure) return done;
-					const submissions = await Promise.all(
-						failure.inputs.map((id) => tx.submission(id)),
-					);
-					if (
-						!submissions.some((s) =>
-							s?.requestId?.startsWith(`keel:${work}:input:`),
-						)
-					) {
-						const cause = submissions.find((s) => s?.status === "unanswered");
-						const reason =
-							cause?.status === "unanswered"
-								? await submissionFailure(tx, cause)
-								: failure.reason;
-						await transition(
-							tx,
-							work,
-							{
-								kind: "settled",
-								about: { role: "designer" },
-								answer: null,
-								failure: `Designer run ${failure.taskId}: ${reason}`,
-							},
-							r.now(),
-						);
-					}
-					return {
-						status: "running",
-						checkpoint: { phase: "observe", last: failure.taskId },
-					};
-				}, ctx);
-			} finally {
-				listener[Symbol.dispose]();
-				await Promise.all([live.stop(), desk.stop()]);
-			}
-		},
-	},
-});
 export const answer = once<DecisionInput<string>>(
 	"keel.answer",
 	({ input }, r, ctx) =>

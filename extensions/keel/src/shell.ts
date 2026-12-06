@@ -7,7 +7,7 @@ import {
 	withdraw,
 } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
-import { answer, message, ownerWatch, stop, watch } from "./agent.ts";
+import { answer, message, stop } from "./agent.ts";
 import {
 	browse,
 	describeItem,
@@ -28,7 +28,6 @@ import { options, seatOptions } from "./options.ts";
 import { arena, challenge } from "./procedures/arena.ts";
 import { buildTask } from "./procedures/build.ts";
 import { close, followUp } from "./procedures/close.ts";
-import { moveSlot } from "./slot.ts";
 import {
 	ArenaEntry,
 	type ArenaResult,
@@ -54,10 +53,14 @@ export const background = (conversationId: WorkId) =>
 	}) as const;
 type Unstamped<T> = T extends { stamp: number } ? Omit<T, "stamp"> : never;
 export type Command =
-	| Exclude<Unstamped<Event>, { kind: "propose" | "assign" | "routed" }>
+	| Exclude<
+			Unstamped<Event>,
+			{ kind: "propose" | "assign" | "routed" | "unpark" }
+	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
 	| { kind: "backlog"; query?: string; before?: ItemId }
+	| { kind: "unpark"; item: ItemId }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
 	| { kind: "propose"; text: string }
@@ -95,7 +98,7 @@ export async function publish(
 			return `Filed #${item}. Started work ${next}.`;
 		}
 		if (from !== id)
-			await transition(tx, id, { kind: "filed", item }, now, null, text);
+			await transition(tx, id, { kind: "filed", item, text }, now);
 		return `Filed #${item}.`;
 	}
 	if (command.kind === "verdict") {
@@ -168,13 +171,13 @@ export async function publish(
 				kind: "routed",
 				item,
 				action,
+				text,
 				stamp,
 				filedByCoordinator:
 					entry.data.from === id && entry.data.role === "coordinator",
 			},
 			now,
 			current,
-			text,
 		);
 		const taking =
 			action === "split" ? await spawn(tx, work.root, item, text, now) : id;
@@ -196,31 +199,25 @@ export async function publish(
 		return transition(
 			tx,
 			id,
-			{ ...command, stamp },
+			{ ...command, stamp, text: describeItem(await filing(tx, row)) },
 			now,
 			current,
-			describeItem(await filing(tx, row)),
 		);
 	}
 	if (command.kind === "assign") {
-		const b = work.delivery.at === "build" && work.delivery.build;
-		if (!b) throw new Refused("No build.");
-		const label = command.worker ?? `w${Object.keys(b.workers).length + 1}`;
 		const task = await tx.appendEntry(TaskEntry, from, {
-			data: { worker: label, text: command.text },
+			data: { text: command.text },
 		});
 		return transition(
 			tx,
 			id,
 			{
-				kind: "assign",
+				...command,
 				task: task.id,
-				...(command.worker && { worker: command.worker }),
 				stamp,
 			},
 			now,
 			current,
-			command.text,
 		);
 	}
 	if (command.kind !== "propose")
@@ -245,10 +242,9 @@ export async function publish(
 	return transition(
 		tx,
 		id,
-		{ kind: "propose", document: entry.id, stamp },
+		{ kind: "propose", document: entry.id, stamp, text: basis },
 		now,
 		current,
-		basis,
 	);
 }
 export async function transition(
@@ -257,16 +253,10 @@ export async function transition(
 	event: Event,
 	now: number,
 	stamp: number | null = null,
-	prepared?: string,
 ) {
 	const doc = await tx.doc(WorkDoc, id);
 	const before = JSON.parse(JSON.stringify(doc));
-	const result = step(before, event, {
-		now,
-		stamp,
-		maxWorkers:
-			event.kind === "assign" ? (await options.read(tx)).max_workers : 0,
-	});
+	const result = step(before, event, { now, stamp });
 	if ("refused" in result) throw new Refused(result.refused);
 	if (result.work === before) return;
 	const { work, actions } = result;
@@ -280,21 +270,12 @@ export async function transition(
 			if (a.do === "tell")
 				return {
 					...a,
-					text: await renderMessage(
-						tx,
-						a.message.kind === "answered" || a.message.kind === "continue"
-							? doc
-							: work,
-						a.message.kind === "continue" && event.kind === "answered"
-							? event
-							: a.message,
-						prepared,
-					),
+					text: await renderMessage(tx, work, a.message),
 				};
 			if (a.do === "ask")
 				return {
 					...a,
-					...(await renderBasis(tx, id, work, a.basis, prepared)),
+					...(await renderBasis(tx, id, work, a.basis)),
 				};
 			if (a.do === "take_parked") {
 				const row = await itemAt(tx, a.item);
@@ -370,19 +351,7 @@ export async function transition(
 					text: a.text,
 					about: a.about,
 				};
-				const delivery = await tx.createTask(message, input, place);
-				await tx.createTask(watch, { ...input, delivery }, place);
-				break;
-			}
-			case "slot": {
-				const next = await moveSlot(tx, id, a);
-				if (next)
-					await transition(
-						tx,
-						next.work,
-						{ kind: "slot_granted", use: next.use, run: next.run },
-						now,
-					);
+				await tx.createTask(message, input, place);
 				break;
 			}
 			case "start":
@@ -464,8 +433,7 @@ export async function completeArena(
 ) {
 	const work = await tx.doc(WorkDoc, id);
 	const arena = work.design.arena;
-	if (work.delivery.at === "closed" || arena?.n !== n || !arena.running)
-		return false;
+	if (work.delivery.at === "closed" || arena?.n !== n || !arena.running) return;
 	const entry = await tx.appendEntry(ArenaEntry, id, { data: result });
 	await transition(
 		tx,
@@ -473,7 +441,6 @@ export async function completeArena(
 		{ kind: "arena_done", n, entry: entry.id, result },
 		now,
 	);
-	return true;
 }
 export async function spawn(
 	tx: Tx,
@@ -491,12 +458,13 @@ export async function spawn(
 	await transition(
 		tx,
 		id,
-		{ kind: "filed", item },
+		{
+			kind: "filed",
+			item,
+			text: `Ground a new work for this backlog item.\n\n${text}`,
+		},
 		now,
-		null,
-		`Ground a new work for this backlog item.\n\n${text}`,
 	);
-	await tx.createTask(ownerWatch, { work: id }, background(id));
 	return id;
 }
 export async function adopt(tx: Tx, id: WorkId, cwd: string, now: number) {

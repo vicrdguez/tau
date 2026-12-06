@@ -106,10 +106,9 @@ export async function integrate(
 	if (at === null) moved(null);
 	await ownedBranch(g, into);
 	if (taking && at === op.expected) {
-		if (op.recheck === "recover") moved(at);
 		const trunk = await g.head(repo.trunk);
 		if (trunk !== other) moved(trunk);
-		if (!op.recheck && (await g.ancestor(other, op.expected))) {
+		if (!op.checkContained && (await g.ancestor(other, op.expected))) {
 			return {
 				kind: "combined",
 				sha: at,

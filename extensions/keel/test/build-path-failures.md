@@ -1,10 +1,10 @@
 # Build path failure cases
 
-- Start from the pinned trunk, or create a missing trunk under the project slot. Never write base. A divergent trunk, unavailable repository, or missing or invalid checks opens a stuck decision. Retry reads a new pin.
+- Start from the pinned trunk, or create a missing trunk with CAS. Two starts pinned before trunk exists can both start from the same Keel-created trunk; neither writes base or accepts a foreign creation. A divergent trunk, unavailable repository, or missing or invalid checks opens a stuck decision. Retry reads a new pin.
 - An assignment starts from the head at assignment. Workers get distinct branches, names and working directories. Rework reuses the worker. Return its report or run failure to the coordinator.
 - Refuse dirty, foreign, or non-descending worker heads. Report conflicting paths, failed receipts, or verifier evidence without advancing the build.
-- The verifier sees the exact candidate in a detached checkout, its previous head, bound design and authority, receipts, changed policy paths, path-bound principles, and the worker's tasks and report.
+- The verifier sees the exact candidate in a detached checkout, its previous head, bound design and authority, receipts, changed policy paths, and the worker's tasks and report.
 - A missing verdict or failed verifier run blocks. A stale turn cannot pass. Cancellation during review stops the verifier and cannot authorize an advance.
 - Serialize queued merges against successive build heads. Advance only the checked candidate by CAS. Replay must reuse the pinned op, receipts, verifier and advance. Remove both disposable checkouts after all outcomes; leave worker checkouts for rework.
-- Full verification needs receipts on the build head. Block returns evidence to the coordinator. Pass joins the landing queue without writing trunk.
+- Full verification needs receipts on the build head. Block returns evidence to the coordinator. Pass starts landing, where only a successful trunk CAS can publish.
 - Provider independence and stamp checks also have coverage in the design-path suite. No idle detection (G10).

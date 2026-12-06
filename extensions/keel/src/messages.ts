@@ -8,7 +8,6 @@ import {
 	bound,
 	DocumentEntry,
 	ProofEntry,
-	TaskEntry,
 	type Work,
 	type WorkId,
 } from "./work.ts";
@@ -101,17 +100,11 @@ export async function reviewText(
 		.filter(Boolean)
 		.join("\n\n");
 }
-export async function renderBasis(
-	tx: Tx,
-	id: WorkId,
-	w: Work,
-	b: Basis,
-	prepared?: string,
-) {
+export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 	switch (b.kind) {
 		case "design": {
 			const text =
-				prepared ??
+				b.text ??
 				(await reviewText(
 					tx,
 					w,
@@ -145,11 +138,6 @@ export async function renderBasis(
 				.join("\n\n");
 			return { title: `Hand-over: ${w.name}`, text };
 		}
-		case "reading":
-			return {
-				title: `Choose a reading for ${w.name}`,
-				text: `First: ${b.readings[0]}\nSecond: ${b.readings[1]}`,
-			};
 		case "ask":
 			return { title: b.question, text: b.question };
 		case "request_cancel":
@@ -160,7 +148,7 @@ export async function renderBasis(
 		case "unpark":
 			return {
 				title: `Start parked item ${b.item}?`,
-				text: `Start a new work for parked item ${b.item}, or leave it parked.\n\n${prepared}`,
+				text: `Start a new work for parked item ${b.item}, or leave it parked.\n\n${b.text}`,
 			};
 		case "stuck":
 			return { title: `${w.name} is stuck`, text: b.reason };
@@ -206,7 +194,6 @@ export async function renderMessage(
 	tx: Tx,
 	w: Work,
 	m: Message,
-	taskText?: string,
 ): Promise<string> {
 	const b = "build" in w.delivery && w.delivery.build;
 
@@ -214,10 +201,10 @@ export async function renderMessage(
 		case "binding": {
 			if (!b) throw Error("No build for binding");
 			const document =
-				taskText ??
+				m.text ??
 				(await tx.entry(DocumentEntry, bound(w.design)!.document))!.data.text;
 			return [
-				taskText === undefined &&
+				m.text === undefined &&
 					(await designChanges(
 						tx,
 						w.design.bindings.at(-2)?.document,
@@ -231,7 +218,7 @@ export async function renderMessage(
 		}
 		case "filed":
 		case "routed":
-			return taskText!;
+			return m.text;
 		case "assign": {
 			const worker =
 				b &&
@@ -239,10 +226,7 @@ export async function renderMessage(
 			if (!worker || !worker[1].worktree)
 				throw Error("Missing worker checkout");
 			const { path, branch, base, from } = worker[1].worktree;
-			return [
-				taskText ?? (await tx.entry(TaskEntry, m.task))!.data.text,
-				`${worker[0]} · ${path} · ${branch} from ${from} at ${base}`,
-			].join("\n\n");
+			return `${m.text}\n\n${worker[0]} · ${path} · ${branch} from ${from} at ${base}`;
 		}
 		case "settled":
 			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;
@@ -265,20 +249,15 @@ export async function renderMessage(
 			].join("\n\n");
 		case "challenged":
 			return `The owner's review is open.\n\nChallenger\n${m.report}`;
-		case "continue":
-			return "Continue the work from the last owner request.";
 		case "answered": {
 			const d = await decision(tx, m.decision);
 			if (!d) throw Error("Missing decision");
 			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
 			const notes = await feedback(tx, d.id);
-			const reading = w.design.pending;
 			const context =
-				m.key === "reading" && reading?.at === "reading"
-					? reading.readings[m.choice === "first" ? 0 : 1]
-					: m.key.startsWith("question:") || m.key.startsWith("stuck:")
-						? basis
-						: d.title;
+				m.key.startsWith("question:") || m.key.startsWith("stuck:")
+					? basis
+					: d.title;
 			return [`Owner chose ${m.choice}: ${context}`, notes]
 				.filter(Boolean)
 				.join("\n\n");
