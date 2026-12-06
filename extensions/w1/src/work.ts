@@ -1,9 +1,11 @@
 import {
 	type Annotation,
+	conversationName,
 	type DecisionId,
 	decision,
 	type EventData,
 	options,
+	setConversationName,
 } from "tau";
 import type { Draft } from "tau/chord";
 import {
@@ -96,6 +98,17 @@ export const Owner = defineDoc<{ work?: ConversationId }>({
 	initial: () => ({}),
 	checkpointWhen: () => true,
 });
+
+export async function assignRole(
+	tx: Tx,
+	k: ConversationId,
+	child: ConversationId,
+	job: "Implement" | "Review",
+) {
+	(await tx.doc(Owner, child)).work = k;
+	const subject = (await conversationName(tx, k)) ?? `W1 #${k}`;
+	await setConversationName(tx, child, `${job}: ${subject}`);
+}
 
 export type Reply = { annotation: number; text: string };
 

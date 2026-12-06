@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
 	type AgentChange,
@@ -9,10 +10,12 @@ import {
 	defineDoc,
 	type JsonObject,
 	type ModelRef,
+	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { compile, type Schema } from "@earendil-works/pi-schema";
 import { parseModelChoice } from "../host/model-choice.js";
+import { fitName } from "../store/names.js";
 
 export type RoleSettings = AgentChange & {
 	readonly model: ModelRef;
@@ -72,6 +75,68 @@ export function options<T extends JsonObject>(
 			return value as T;
 		},
 	};
+}
+
+const OPENING_ENTRIES = 20;
+
+type NamingRuntime = Pick<
+	TaskRuntime<unknown, unknown, unknown, object>,
+	"entries" | "agent" | "models" | "now" | "signal"
+>;
+
+export async function proposeConversationName(
+	runtime: NamingRuntime,
+	context: Context,
+	options?: { model?: ModelRef },
+): Promise<string | undefined> {
+	const opening = await runtime.entries(
+		{ order: "ascending" },
+		OPENING_ENTRIES,
+		undefined,
+		context,
+	);
+	const first = opening.items.find((entry) => entry.kind === "pi.user");
+	const content = first?.model?.find((m) => m.role === "user")?.content;
+	const leading =
+		typeof content === "string"
+			? content
+			: content?.[0]?.type === "text"
+				? content[0].text
+				: "";
+	const excerpt = [...leading].slice(0, 2000).join("");
+	if (!excerpt.trim() || runtime.signal.aborted) return undefined;
+	const ref = options?.model ?? (await runtime.agent(context)).model;
+	if (!ref) return undefined;
+	try {
+		const model = runtime.models.getModel(ref.provider, ref.modelId);
+		if (!model) return undefined;
+		const timestamp = runtime.now();
+		const reply = await runtime.models.completeSimple(
+			model,
+			{
+				messages: [
+					{
+						role: "system",
+						content:
+							"Name the work described in the user message in three to seven words. Return only the label, without quotes.",
+						timestamp,
+					},
+					{ role: "user", content: excerpt, timestamp },
+				],
+			},
+			{ maxTokens: 48, maxRetries: 0, timeoutMs: 5000, signal: runtime.signal },
+		);
+		if (reply.stopReason !== "stop" || runtime.signal.aborted) return undefined;
+		return (
+			fitName(
+				reply.content
+					.flatMap((part) => (part.type === "text" ? [part.text] : []))
+					.join(" "),
+			) || undefined
+		);
+	} catch {
+		return undefined;
+	}
 }
 
 export function modelChoice(value: string): {

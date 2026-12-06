@@ -28,6 +28,7 @@ import * as host from "../../src/host/index.js";
 import * as loader from "../../src/host/loader.js";
 import * as decisions from "../../src/store/decisions.js";
 import * as events from "../../src/store/events.js";
+import * as names from "../../src/store/names.js";
 import * as projectSnapshots from "../../src/store/project-snapshots.js";
 import * as storeTesting from "../../src/store/testing.js";
 
@@ -178,6 +179,7 @@ test("extension re-exports preserve Tau and pi object identity", () => {
 		"../host/catalogue.js": catalogue,
 		"../store/decisions.js": decisions,
 		"../store/events.js": events,
+		"../store/names.js": names,
 		"../store/project-snapshots.js": projectSnapshots,
 		"../store/testing.js": storeTesting,
 		"./host/admin.js": admin,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { DecisionId } from "tau";
+import { conversationName, type DecisionId } from "tau";
 import type { ConversationId, EntryRecord } from "tau/durable";
 import {
 	answered,
@@ -227,6 +227,19 @@ describe("W1 rows 0 to 19 on one piece of work", () => {
 		await w.settle();
 		I = await named(w, "building");
 		R = await named(w, "reviewing");
+		assert.equal(
+			await conversationName(w.harness, I, context),
+			`Implement: W1 #${k}`,
+		);
+		assert.equal(
+			await conversationName(w.harness, R, context),
+			`Review: W1 #${k}`,
+		);
+		assert.ok(
+			w.requests
+				.filter((r) => r.role === "other")
+				.every((r) => r.seen.includes("Add a --json flag")),
+		);
 	});
 
 	test("row 8: the plan names the path, the branch w1/k, the base, and its SHA, and the event says so", async () => {

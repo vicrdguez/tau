@@ -21,6 +21,7 @@ The designer is an open role that follows the project default with a tool filter
 | Tool | `publish_review` | Submit a review verdict |
 | Tasks | `w1.design_answer`, `w1.prepare`, `w1.review_start`, `w1.fix_start` | Continue design, preparation, and review |
 | Tasks | `w1.handoff`, `w1.retry`, `w1.stop`, `w1.ensure_handoff` | Handle handoff, retry, stop, and missing handoffs |
+| Tasks | `w1.enqueue_name`, `w1.name_designer` | Ask for a designer name in the background |
 | Decision | Design | Approve, revise, or abort |
 | Decision | Merge | Approve or abort |
 | Decision | Stuck | Retry or abort |
@@ -29,6 +30,10 @@ The designer is an open role that follows the project default with a tool filter
 2. On approval, W1 prepares a Git worktree and starts an implementer.
 3. The implementer publishes a build. A reviewer inspects it and can send it back for fixes.
 4. A passing review leads to a human merge decision. W1 hands over the work rather than merging it.
+
+After an answered designer run, W1 asks the designer's model for a short name based on the opening prompt. This request does not hold the designer busy. If it fails, a later answered run tries again while the designer is unnamed. An owner's rename always wins.
+
+W1 names the other roles when it creates them: `Implement: <designer name>` and `Review: <designer name>`. If the designer has no name yet, W1 uses `W1 #<designer conversation ID>` as the subject. Later designer renames do not change those role names.
 
 ### Design figures and review screenshots
 

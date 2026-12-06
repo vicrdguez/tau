@@ -1,4 +1,4 @@
-# Decisions and events
+# Decisions, events, and conversation names
 
 A decision is a durable request for a human answer. An event is an entry that a client can show in a timeline without knowing which extension wrote it. Extensions create these records in their own commits.
 
@@ -142,6 +142,16 @@ An extension defines an entry kind and calls `emit(tx, kind, data)`. The data in
 `emit` appends the event in the caller's commit, together with the change it describes. Each store has an ownerless conversation for its event log, created when the store opens. `eventLog(tx)` returns the conversation ID. Extensions use pi-durable entry reads to read that conversation.
 
 The core does not emit events for decisions. An extension can emit its own event in the same commit.
+
+## Conversation names
+
+A conversation has one optional display name in the conversation-scoped `tau.name` document, `{ text?: string }`. The store keeps the latest value. Forks start unnamed. The event log cannot have a name.
+
+An extension can fill an empty name with `setConversationName(tx, id, text)`. A paired device can replace any name with `rename`. Commit order decides which extension fills an empty name first. An extension cannot overwrite an owner's rename, even if its proposal started earlier.
+
+Owner input must fit on one line of at most 80 Unicode scalars after trimming. Control characters, line and paragraph separators, and unpaired surrogates are invalid even at the ends. Blank input is not a clear. For extension input, the setter replaces unpaired surrogates with U+FFFD, collapses whitespace and control runs to one space, and trims the ends. It shortens longer names to 79 scalars followed by `…`. An empty result writes nothing.
+
+Setting a name is a document operation. It can follow `tx.createConversation` in the same commit, so a role and its name commit or roll back together.
 
 ## Commit order
 

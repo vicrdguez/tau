@@ -1,10 +1,13 @@
 import { defineExtension } from "tau/durable";
 import {
 	designAnswer,
+	enqueueName,
 	ensureHandoff,
 	ensureHandoffHook,
 	fixStart,
 	handoff,
+	nameDesigner,
+	nameDesignerHook,
 	prepare,
 	retry,
 	reviewStart,
@@ -30,6 +33,8 @@ export const W1 = defineExtension({
 		retry,
 		stop,
 		ensureHandoff,
+		enqueueName,
+		nameDesigner,
 	],
-	hooks: [ensureHandoffHook],
+	hooks: [ensureHandoffHook, nameDesignerHook],
 });

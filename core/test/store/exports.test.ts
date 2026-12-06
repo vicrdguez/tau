@@ -22,17 +22,20 @@ test("the core exposes exactly the eight tau entries", () => {
 test("the root exports the extension functions and helpers", async () => {
 	const root = await import("tau");
 	assert.deepEqual(Object.keys(root).sort(), [
+		"conversationName",
 		"decision",
 		"emit",
 		"eventLog",
 		"modelChoice",
 		"options",
+		"proposeConversationName",
 		"prose",
 		"readProjectSnapshot",
 		"request",
 		"role",
 		"saveProjectSnapshot",
 		"saveWorkspaceSnapshot",
+		"setConversationName",
 		"withAnnotationImages",
 		"withdraw",
 	]);

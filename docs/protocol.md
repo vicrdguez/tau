@@ -43,7 +43,7 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `image_unsupported` | 409 | The conversation's current model does not accept image input or is not in the server's catalog. |
 | `busy` | 409 | The conversation is busy or the server is stopping. |
 | `idle` | 409 | Input requiring a running conversation found none. |
-| `event_log` | 409 | A call tried to run work in the event log. |
+| `event_log` | 409 | A call tried to change the event log. |
 | `telemetry_unavailable` | 409 | The project opened without telemetry. |
 | `too_large` | 413 | The request body or the decoded attachment bytes exceed the call's limit. |
 | `model_refresh_failed` | 503 | `models` with `refresh: true` could not complete. Clients can retry. The refusal omits provider error details. |
@@ -138,7 +138,7 @@ An end frame has the form `data: {"end":{"reason":"stopping"}}`, followed by a b
 
 ### Conversation windows
 
-`open` returns a pi-durable `ConversationView` containing the conversation, entries, `before`, and documents. The entries are a window rather than the complete transcript. The window starts with the newest 50 entries and drops old entries when it would exceed 100. If an `after` ID has at most 100 entries after it, the window starts after that ID. Otherwise, it starts with the newest 50 entries. The documents still show current state.
+`open` returns a pi-durable `ConversationView` with an optional top-level `name` alongside the conversation, entries, `before`, and documents. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries are a window rather than the complete transcript. The window starts with the newest 50 entries and drops old entries when it would exceed 100. If an `after` ID has at most 100 entries after it, the window starts after that ID. Otherwise, it starts with the newest 50 entries. The documents still show current state.
 
 Clients keep entries by ID. If `before` is newer than the newest entry the client holds, `history` can fetch the gap with inclusive bounds `minEntryId: lastHeld + 1` and `maxEntryId: before`. On reconnect, the newest held entry ID in `after` requests entries after that ID.
 
@@ -223,7 +223,7 @@ type OpenDecisions = Record<string, {
 }>;
 ```
 
-`history` returns `EntryRecord` items. `open` and `timeline` stream `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name. Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
+`history` returns `EntryRecord` items. `open` streams `ConversationView & { name?: string }`. `timeline` streams the plain `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name. Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
 
 The `input` and `continue` results contain a submission. `requestId`, when present, is the prefixed ID stored by the host. The `trace` field is optional telemetry context.
 
