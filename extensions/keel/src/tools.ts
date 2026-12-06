@@ -254,7 +254,12 @@ export const tools = [
 		"ground",
 		"Name the work, choose its playbook and ground its route.",
 		obj({
-			name: words,
+			name: str({
+				pattern: "\\S",
+				maxLength: 50,
+				description:
+					'Short title for the whole work (at most 50 characters). It names every conversation and decision of the work. For example: "Showing agent prompts in tau-app".',
+			}),
 			playbook: words,
 			route: oneOf(["reference", "precedent"]),
 			reference: opt(words),

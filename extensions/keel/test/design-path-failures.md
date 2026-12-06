@@ -1,6 +1,8 @@
 # Design path failure cases
 
 - An ownerless Keel entry with a project directory may Ground. A fork, owned child, bare chat, missing directory, or v1 work must not adopt. Regrounding requires a known playbook and must preserve the owner's conversation name.
+- Ground must refuse a 51-character title without naming or adopting the work; a 50-character title must fit. A decision before Ground uses the existing conversation name or a short fallback.
+- Every decision title leads with the work name. Review titles number the rounds, and stuck bases retain the actionable cause and owner notes, not Keel's internal delivery key.
 - A missing entry, an entry from another conversation, a missing Git object or non-blob path, and a decision other than an approved Keel design must not authorize the reference route.
 - Tool visibility does not authorize a role. A delayed first execution must use its originating assistant's stamp, even after another input or a return to the same phase. Replaying a completed call must not publish a second document or decision.
 - Ground rejects the removed ambiguous route. The designer has no ask tool but can request cancellation. Cancel and unpark decisions carry their actual choices. Continue must not cancel, and only the owner may start a parked item.

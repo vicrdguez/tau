@@ -140,6 +140,10 @@ async function setup(t: TestContext) {
 		await answer(await opened("design"), "approve");
 		return build();
 	}
+	async function basis(d: Awaited<ReturnType<typeof opened>>) {
+		return (await h.commit((tx) => tx.entry(BasisEntry, d.basis), ctx))!.data
+			.text;
+	}
 	const entries = async (id: ConversationId) =>
 		(await (await h.conversation(id, ctx))!.entries({}, 500, undefined, ctx))
 			.items;
@@ -177,6 +181,7 @@ async function setup(t: TestContext) {
 		responses,
 		opened,
 		answer,
+		basis,
 		entries,
 		inbox,
 		reply,
@@ -195,7 +200,7 @@ test("a recorded finding stays with its filer and build routing reaches the coor
 	assert.match(await s.inbox(s.desk), /coordinator.*Keep the page numbers/);
 	assert.match(
 		await s.inbox(s.desk),
-		new RegExp(`entry:${b.coordinator}/${filings[0]!.id}`),
+		new RegExp(`entry ${filings[0]!.id} in #${b.coordinator}`),
 	);
 	await s.send(s.desk, "designer", route(1, "build", "Covered by Pages"));
 	assert.match(
@@ -229,7 +234,16 @@ test("only the owner can start a parked item, even from a different desk", async
 	await s.send(other, "designer", call("unpark", { item: 99 }));
 	assert.ok((await s.reply(other, "unpark")).error);
 	await s.send(other, "designer", call("unpark", { item: 1 }));
-	await s.answer(await s.opened("unpark", other), "leave_parked");
+	const unpark = await s.opened("unpark", other);
+	assert.equal(unpark.title, "Edit the book · start parked item 1?");
+	const unparkText = await s.basis(unpark);
+	assert.ok(
+		unparkText.includes(
+			`Item 1, filed by the designer of "Edit the book" (#${s.desk})`,
+		),
+	);
+	assert.doesNotMatch(unparkText, /entry:|\bDesign \d+|keel:\d+:/);
+	await s.answer(unpark, "leave_parked");
 	assert.equal((await s.conversations()).length, 2);
 	await s.send(other, "designer", call("unpark", { item: 1 }));
 	await s.send(s.desk, "designer", call("unpark", { item: 1 }));
@@ -254,6 +268,16 @@ test("only the owner can start a parked item, even from a different desk", async
 	assert.equal(
 		await conversationName(s.h, spawned[0]!.id, ctx),
 		"Parked follow-up",
+	);
+	await s.send(
+		spawned[0]!.id,
+		"designer",
+		call("propose", { document: "Keep the parked finding." }),
+	);
+	const review = await s.basis(await s.opened("design", spawned[0]!.id));
+	assert.equal(
+		review.split("\n").filter(Boolean)[1],
+		`Started from parked item 1 at the owner's request, filed by the designer of "Edit the book" (#${s.desk}).`,
 	);
 	await s.send(spawned[0]!.id, "designer", call("request_cancel"));
 	await s.answer(await s.opened("cancel", spawned[0]!.id), "cancel");
@@ -295,6 +319,75 @@ test("split and closed-desk filing start separate ownerless work", async (t) => 
 	for (const text of [/Split subject/, /After closure/])
 		assert.equal(inboxes.filter((i) => text.test(i)).length, 1);
 	assert.equal((await s.work()).delivery.at, "closed");
+});
+
+test("split work explains its origin at the start of every review and hand-over", async (t) => {
+	const s = await setup(t);
+	const b = await s.begin();
+	await s.send(b.coordinator, "coordinator", file("A separate index"));
+	await s.send(
+		s.desk,
+		"designer",
+		route(
+			1,
+			"split",
+			"The index stands alone. This second sentence is detail.",
+		),
+	);
+	const spawned = (await s.conversations()).find(
+		(c) => !c.owner && c.id !== s.desk && c.id !== b.coordinator,
+	);
+	assert.ok(spawned);
+	await s.send(
+		spawned.id,
+		"designer",
+		call("ground", {
+			name: "Index the book",
+			playbook: "feature",
+			route: "precedent",
+		}),
+		call("propose", { document: "Make an index." }),
+	);
+	const origin = `From backlog item 1, filed by the coordinator of "Edit the book" (#${s.desk}) while building it. Split into its own design by that work's designer: The index stands alone.`;
+	const first = await s.opened("design", spawned.id);
+	assert.equal((await s.basis(first)).split("\n").filter(Boolean)[1], origin);
+	s.responses("designer", call("propose", { document: "Make a short index." }));
+	await s.answer(first, "revise");
+	const revised = await s.opened("design", spawned.id);
+	const text = await s.basis(revised);
+	assert.equal(text.split("\n").filter(Boolean)[1], origin);
+	assert.doesNotMatch(text, /entry:|\bDesign \d+|keel:\d+:/);
+	s.responses("coordinator");
+	await s.answer(revised, "approve");
+	const { delivery } = await s.work(spawned.id);
+	assert.ok(delivery.at === "build");
+	await s.send(delivery.build.coordinator, "coordinator", call("backlog"));
+	assert.ok(
+		(await s.reply(delivery.build.coordinator, "backlog")).text.includes(
+			`taken by "Index the book" (#${spawned.id})`,
+		),
+	);
+	await s.send(
+		delivery.build.coordinator,
+		"coordinator",
+		call("assign", { task: "Write the index" }),
+	);
+	const built = (await s.work(spawned.id)).delivery;
+	assert.ok(built.at === "build");
+	const tree = built.build.workers.w1!.worktree!;
+	await writeFiles(tree.path, { book: "a short index\n" });
+	git(tree.path, "commit", "-am", "index the book");
+	s.responses("verifier", pass);
+	await s.send(
+		delivery.build.coordinator,
+		"coordinator",
+		call("merge", { worker: "w1" }),
+	);
+	s.responses("verifier", pass, pass);
+	await s.send(delivery.build.coordinator, "coordinator", call("finish"));
+	const handover = await s.basis(await s.opened("handover", spawned.id));
+	assert.equal(handover.split("\n").filter(Boolean)[1], origin);
+	assert.doesNotMatch(handover, /entry:|\bDesign \d+|keel:\d+:/);
 });
 
 test("backlog pages newest first, excludes dropped items, and bounds text", async (t) => {
@@ -420,8 +513,22 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	s.responses("verifier", pass);
 	await s.send(coordinator, "coordinator", call("finish"));
 	const d = await s.opened("handover");
-	const basis = (await s.h.commit((tx) => tx.entry(BasisEntry, d.basis), ctx))!
-		.data.text;
+	const basis = await s.basis(d);
+	assert.equal(d.title, "Edit the book · hand-over");
+	assert.ok(
+		basis.includes(
+			`Approved design for "Edit the book" (#${s.desk}), review 1 · playbook feature`,
+		),
+	);
+	assert.ok(
+		basis.includes(
+			`Item 1, filed by the worker of "Edit the book" (#${s.desk})`,
+		),
+	);
+	assert.ok(
+		basis.includes(`"Edit the book" (#${s.desk}): take: A routing reason`),
+	);
+	assert.doesNotMatch(basis, /entry:|\bDesign \d+|keel:\d+:/);
 	assert.match(
 		basis,
 		/An unrelated worker finding\n[^\n]*take[^\n]*A routing reason/,
@@ -471,6 +578,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	assert.equal(entry.data.from, s.desk);
 	assert.equal(entry.data.role, "owner");
 	assert.equal(entry.data.evidence, d.basis);
-	for (const fact of [landed, d.id, "Fix the index."])
+	for (const fact of [landed, `"Edit the book" (#${s.desk})`, "Fix the index."])
 		assert.ok(entry.data.text.includes(fact), fact);
+	assert.doesNotMatch(entry.data.text, /keel:\d+:/);
 });

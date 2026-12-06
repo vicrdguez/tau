@@ -36,6 +36,7 @@ import {
 	InputEntry,
 	type ItemId,
 	KeelEvent,
+	type Origin,
 	ProofEntry,
 	type RouteAction,
 	SeatDoc,
@@ -45,6 +46,14 @@ import {
 } from "./work.ts";
 
 export class Refused extends Error {}
+export async function workRef(tx: Tx, id: WorkId, name?: string) {
+	const title =
+		name ||
+		(await tx.doc(WorkDoc, id)).name ||
+		(await conversationName(tx, id)) ||
+		"Work";
+	return `${JSON.stringify(title)} (#${id})`;
+}
 export const background = (conversationId: WorkId) =>
 	({
 		ownership: { kind: "conversation" },
@@ -91,11 +100,17 @@ export async function publish(
 			command.text,
 		);
 		const item = entry.data.item;
-		const text = describeItem(entry);
+		const text = await describeItem(tx, entry, { agent: true });
 		if (work.delivery.at === "closed") {
-			const next = await spawn(tx, work.root, item, text, now);
+			const next = await spawn(
+				tx,
+				work.root,
+				{ item, kind: "filed" },
+				text,
+				now,
+			);
 			row.routing = { status: "taken", work: next };
-			return `Filed #${item}. Started work ${next}.`;
+			return `Filed #${item}. Started ${await workRef(tx, next)}.`;
 		}
 		if (from !== id)
 			await transition(tx, id, { kind: "filed", item, text }, now);
@@ -163,7 +178,7 @@ export async function publish(
 			(await tx.doc(WorkDoc, entry.data.from)).delivery.at !== "closed"
 		)
 			throw new Refused(`Item #${item} is with its designer.`);
-		const text = `${describeItem(entry)}\n\nRouted ${action}: ${note}`;
+		const text = `${await describeItem(tx, entry, { agent: true })}\n\nRouted ${action}: ${note}`;
 		await transition(
 			tx,
 			id,
@@ -180,7 +195,9 @@ export async function publish(
 			current,
 		);
 		const taking =
-			action === "split" ? await spawn(tx, work.root, item, text, now) : id;
+			action === "split"
+				? await spawn(tx, work.root, { item, kind: "split" }, text, now)
+				: id;
 		row.routing =
 			action === "park"
 				? { status: "parked" }
@@ -189,7 +206,7 @@ export async function publish(
 					: { status: "taken", work: taking };
 		row.notes.push({ by: id, action, note });
 		return action === "split"
-			? `Split #${item} into work ${taking}.`
+			? `Split #${item} into ${await workRef(tx, taking)}.`
 			: `Routed #${item}: ${action}.`;
 	}
 	if (command.kind === "unpark") {
@@ -199,7 +216,11 @@ export async function publish(
 		return transition(
 			tx,
 			id,
-			{ ...command, stamp, text: describeItem(await filing(tx, row)) },
+			{
+				...command,
+				stamp,
+				text: await describeItem(tx, await filing(tx, row)),
+			},
 			now,
 			current,
 		);
@@ -222,7 +243,7 @@ export async function publish(
 	}
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
-	// Read the prior basis before the first transcript write.
+	// Read prior decisions and any origin filing before the first transcript write.
 	const basis =
 		work.design.route?.route === "reference"
 			? [
@@ -235,7 +256,7 @@ export async function publish(
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(tx, work, command.text, null);
+			: await reviewText(tx, id, work, command.text, null);
 	const entry = await tx.appendEntry(DocumentEntry, id, {
 		data: { text: command.text },
 	});
@@ -270,7 +291,7 @@ export async function transition(
 			if (a.do === "tell")
 				return {
 					...a,
-					text: await renderMessage(tx, work, a.message),
+					text: await renderMessage(tx, id, work, a.message),
 				};
 			if (a.do === "ask")
 				return {
@@ -283,7 +304,12 @@ export async function transition(
 					...a,
 					seed:
 						row?.routing.status === "parked"
-							? { row, text: describeItem(await filing(tx, row)) }
+							? {
+									row,
+									text: await describeItem(tx, await filing(tx, row), {
+										agent: true,
+									}),
+								}
 							: null,
 				};
 			}
@@ -307,17 +333,17 @@ export async function transition(
 				const basis = await tx.appendEntry(BasisEntry, id, {
 					data: { text: a.text },
 				});
-				doc.asked[a.key] = (
-					await request(tx, {
-						subject: `keel:${id}:${a.key}`,
-						conversation: id,
-						title: a.title,
-						basis,
-						choices: a.choices,
-						then: answer,
-						requestedAt: now,
-					})
-				).id;
+				const { id: asked } = await request(tx, {
+					subject: `keel:${id}:${a.key}`,
+					conversation: id,
+					title: a.title,
+					basis,
+					choices: a.choices,
+					then: answer,
+					requestedAt: now,
+				});
+				doc.asked[a.key] = asked;
+				if (a.key === "design") doc.lastReview = asked;
 				break;
 			}
 			case "withdraw":
@@ -350,6 +376,7 @@ export async function transition(
 					key,
 					text: a.text,
 					about: a.about,
+					...(a.message.kind === "answered" && { failureContext: a.text }),
 				};
 				await tx.createTask(message, input, place);
 				break;
@@ -403,12 +430,18 @@ export async function transition(
 				break;
 			case "take_parked":
 				if (a.seed) {
-					const next = await spawn(tx, work.root, a.item, a.seed.text, now);
+					const next = await spawn(
+						tx,
+						work.root,
+						{ item: a.item, kind: "parked" },
+						a.seed.text,
+						now,
+					);
 					a.seed.row.routing = { status: "taken", work: next };
 					await emit(tx, KeelEvent, {
 						conversation: id,
 						at: now,
-						text: `Owner started work ${next} for item #${a.item} (${a.decision}).`,
+						text: `Owner started ${await workRef(tx, next)} for item ${a.item}.`,
 					});
 				}
 				break;
@@ -445,7 +478,7 @@ export async function completeArena(
 export async function spawn(
 	tx: Tx,
 	cwd: string,
-	item: ItemId,
+	origin: Origin,
 	text: string,
 	now: number,
 ) {
@@ -455,12 +488,13 @@ export async function spawn(
 		{ kind: "ownerless" },
 	)) as WorkId;
 	await adopt(tx, id, cwd, now);
+	(await tx.doc(WorkDoc, id)).origin = origin;
 	await transition(
 		tx,
 		id,
 		{
 			kind: "filed",
-			item,
+			item: origin.item,
 			text: `Ground a new work for this backlog item.\n\n${text}`,
 		},
 		now,

@@ -50,7 +50,7 @@ export async function verifyCommit(j: Job, b: Build, t: Target) {
 				const text = await j.commit(async (tx) =>
 					[
 						`${t.scope} verification at ${t.sha}; diff base ${t.base}.`,
-						await authority(tx, j.w),
+						await authority(tx, work, j.w),
 						worker &&
 							(
 								await Promise.all(

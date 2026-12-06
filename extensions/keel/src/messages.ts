@@ -1,7 +1,8 @@
-import { type DecisionId, decision } from "tau";
-import type { EntryId, Tx } from "tau/durable";
-import { handoverItems } from "./backlog.ts";
+import { conversationName, type DecisionId, decision } from "tau";
+import type { ConversationId, EntryId, Tx } from "tau/durable";
+import { handoverItems, originText } from "./backlog.ts";
 import type { Action } from "./machine.ts";
+import { workRef } from "./shell.ts";
 import {
 	type ArenaResult,
 	BasisEntry,
@@ -73,8 +74,21 @@ export async function feedback(tx: Tx, id: DecisionId) {
 		)
 		.join("\n");
 }
+const workTitle = async (tx: Tx, id: WorkId, w: Work) =>
+	w.name || (await conversationName(tx, id)) || "Work";
+const reviewNumber = (id: DecisionId | null | undefined) =>
+	id ? Number(id.slice(id.lastIndexOf("#") + 1)) : 0;
+function reviewTitle(w: Work, name: string) {
+	const previous =
+		w.lastReview ??
+		w.asked.design ??
+		w.design.rounds.at(-1)?.decision ??
+		w.design.bindings.findLast((binding) => binding.decision)?.decision;
+	return `${name} · review ${reviewNumber(previous) + 1}`;
+}
 export async function reviewText(
 	tx: Tx,
+	work: WorkId,
 	w: Work,
 	document: string,
 	report: string | null,
@@ -91,7 +105,8 @@ export async function reviewText(
 	const changes = await designChanges(tx, previous, document);
 	const notes = id && (await feedback(tx, id));
 	return [
-		`# ${w.name} · design review ${w.design.rounds.length + (pending?.at === "review" ? 2 : 1)}`,
+		`# ${reviewTitle(w, await workTitle(tx, work, w))}`,
+		await originText(tx, w.origin),
 		changes,
 		notes && `Owner notes\n${notes}`,
 		report && `Challenger\n${report}`,
@@ -101,28 +116,34 @@ export async function reviewText(
 		.join("\n\n");
 }
 export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
+	const name = await workTitle(tx, id, w);
 	switch (b.kind) {
-		case "design": {
-			const text =
-				b.text ??
-				(await reviewText(
-					tx,
-					w,
-					(await tx.entry(DocumentEntry, b.proposal))!.data.text,
-					b.report,
-				));
-			return { title: `Review ${w.name}`, text };
-		}
+		case "design":
+			return {
+				title: reviewTitle(w, name),
+				text:
+					b.text ??
+					(await reviewText(
+						tx,
+						id,
+						w,
+						(await tx.entry(DocumentEntry, b.proposal))!.data.text,
+						b.report,
+					)),
+			};
 		case "handover": {
 			if (w.delivery.at !== "handover") throw Error("No landed build");
 			const { build, landed } = w.delivery;
+			const title = `${name} · hand-over`;
+			const origin = await originText(tx, w.origin);
 			const text = [
+				origin && `# ${title}\n\n${origin}`,
 				landed.changed
 					? `Landed ${landed.sha} on ${build.repo.trunk} from ${landed.from}.`
 					: `Trunk already held this change at ${landed.sha}.`,
 				...(await Promise.all(
 					w.design.bindings.map((binding) =>
-						authority(tx, w, undefined, binding),
+						authority(tx, id, w, { binding, ownerFacing: true }),
 					),
 				)),
 				...(await Promise.all(
@@ -136,22 +157,22 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 			]
 				.filter(Boolean)
 				.join("\n\n");
-			return { title: `Hand-over: ${w.name}`, text };
+			return { title, text };
 		}
 		case "ask":
-			return { title: b.question, text: b.question };
+			return { title: `${name} · question`, text: b.question };
 		case "request_cancel":
 			return {
-				title: `Cancel ${w.name}?`,
+				title: `${name} · cancel?`,
 				text: "Cancel this work, or continue it unchanged.",
 			};
 		case "unpark":
 			return {
-				title: `Start parked item ${b.item}?`,
+				title: `${name} · start parked item ${b.item}?`,
 				text: `Start a new work for parked item ${b.item}, or leave it parked.\n\n${b.text}`,
 			};
 		case "stuck":
-			return { title: `${w.name} is stuck`, text: b.reason };
+			return { title: `${name} · stuck`, text: b.reason };
 	}
 }
 export const arenaFrame = ({
@@ -173,17 +194,46 @@ export function scorecard(
 				.join(", ")}\n\n${j.report}`
 		: `No judgement. ${result.judgeFailure ?? ""}`.trim();
 }
+async function referenceText(tx: Tx, reference: string, ownerFacing: boolean) {
+	if (reference.startsWith("git:")) return reference;
+	if (reference.startsWith("decision:")) {
+		const d = await decision(tx, reference.slice(9) as DecisionId);
+		if (d)
+			return `the approved design for ${await workRef(tx, d.conversation as WorkId)}, review ${reviewNumber(d.id)}`;
+	}
+	const m = /^entry:(\d+)\/(\d+)$/.exec(reference);
+	if (m) {
+		const conversation = Number(m[1]) as ConversationId;
+		const name = await conversationName(tx, conversation);
+		return ownerFacing
+			? `a saved reference in ${name ? `${JSON.stringify(name)} ` : ""}(#${conversation})`
+			: `entry ${m[2]} in #${conversation}${name ? ` (${JSON.stringify(name)})` : ""}`;
+	}
+	return "a saved reference";
+}
 export async function authority(
 	tx: Tx,
+	id: WorkId,
 	w: Work,
-	proposal?: string,
-	binding = bound(w.design)!,
+	{
+		proposal,
+		binding = bound(w.design)!,
+		ownerFacing = false,
+	}: {
+		proposal?: string;
+		binding?: NonNullable<ReturnType<typeof bound>>;
+		ownerFacing?: boolean;
+	} = {},
 ) {
 	const document =
 		proposal ?? (await tx.entry(DocumentEntry, binding.document))!.data.text;
+	const work = await workRef(tx, id, w.name);
+	const header =
+		binding.route === "reference"
+			? `Design for ${work} settled by reference ${await referenceText(tx, binding.reference, ownerFacing)}`
+			: `Approved design for ${work}, review ${reviewNumber(binding.decision)}`;
 	return [
-		`Design ${binding.document} · ${w.design.playbook}`,
-		binding.route === "reference" ? binding.reference : binding.decision,
+		`${header} · playbook ${w.design.playbook}`,
 		binding.decision && (await feedback(tx, binding.decision)),
 		document,
 	]
@@ -192,6 +242,7 @@ export async function authority(
 }
 export async function renderMessage(
 	tx: Tx,
+	id: WorkId,
 	w: Work,
 	m: Message,
 ): Promise<string> {
@@ -210,7 +261,7 @@ export async function renderMessage(
 						w.design.bindings.at(-2)?.document,
 						document,
 					)),
-				await authority(tx, w, document),
+				await authority(tx, id, w, { proposal: document }),
 				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
 			]
 				.filter(Boolean)
