@@ -111,7 +111,7 @@ return result.answers.duplicate.probability;
 
 Read a name through a harness, hook API, or runtime snapshot. Inside a commit, use the transaction overload instead. It reads a document draft and can initialize an empty slot. Use `setConversationName` to fill that slot. Only the host can replace a name.
 
-For a model proposal after a run, return a hook task that enqueues a conversation-owned background task. Do not await inference in the hook or its foreground task. The background task calls `proposeConversationName` outside its commit and writes a defined result in its own commit. The helper uses the task runtime's `entries`, `agent`, `models`, `signal`, and `now`. It reads the first 20 entries and sends only the first user message's leading text (up to 2,000 scalars) to the specified model or the conversation's model. Missing text or unsuccessful inference returns `undefined`; a storage failure propagates.
+For a model proposal after a run, return a hook task that enqueues a conversation-owned background task. Do not await inference in the hook or its foreground task. The background task calls `proposeConversationName` outside its commit and writes a defined result in its own commit. The helper uses the task runtime's `entries`, `agent`, `models`, `signal`, and `now`. It reads the first 20 transcript entries, including inputs with custom entry kinds. It sends only the first user message's leading text (up to 2,000 scalars) to the specified model or the conversation's model. Missing text or unsuccessful inference returns `undefined`; a storage failure propagates.
 
 ### Keep module loading free of side effects
 

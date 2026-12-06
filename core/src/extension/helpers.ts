@@ -95,8 +95,11 @@ export async function proposeConversationName(
 		undefined,
 		context,
 	);
-	const first = opening.items.find((entry) => entry.kind === "pi.user");
-	const content = first?.model?.find((m) => m.role === "user")?.content;
+	// An admitted input may use an extension's entry kind instead of pi.user.
+	const first = opening.items
+		.flatMap((entry) => entry.model ?? [])
+		.find((m) => m.role === "user");
+	const content = first?.content;
 	const leading =
 		typeof content === "string"
 			? content
