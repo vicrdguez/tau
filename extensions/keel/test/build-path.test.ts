@@ -383,6 +383,29 @@ test("a competing CAS requires checks and a fresh review on each one-parent targ
 		/The index is missing/,
 	);
 });
+test("a moved trunk already in the build ancestry still requires checks and a landing pass", async (t) => {
+	const { s } = await mergedBook(t);
+	const { workers, head } = await s.build();
+	const ancestor = workers.w1!.merged!;
+	git(s.root, "branch", "-f", "trunk", ancestor);
+	const before = await readFile(s.counter, "utf8");
+	s.providers.verifier!.setResponses([
+		pass,
+		call("verdict", {
+			outcome: "block",
+			text: "Reject landing on the new trunk.",
+		}),
+	]);
+	await s.coord("finish");
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.match(
+		await s.messages((await s.build()).coordinator),
+		/Reject landing on the new trunk/,
+	);
+	assert.notEqual(await readFile(s.counter, "utf8"), before);
+	assert.equal(git(s.root, "rev-parse", "trunk"), ancestor);
+	assert.notEqual(head, ancestor);
+});
 test("hand-over reports a no-op when trunk already holds the tree", async (t) => {
 	const { s, move } = await mergedBook(t);
 	const trunk = await move({ book: "revised" });

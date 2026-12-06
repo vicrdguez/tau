@@ -1,5 +1,7 @@
 # Held merges and project checks
 
+- Two starts that reach the trunk creation CAS from the same absent-trunk pin must accept the winning Keel-created trunk through its reflog and create their separate build refs without writing main.
+
 - A passing hold must return `checked`, the candidate SHA, and every check report without advancing the build. Advancing the same plan must publish that SHA and reuse every receipt. Record each command invocation in a counter file.
 - A dirty verifier checkout must not change the candidate or invalidate its receipts in the separate integration checkout.
 - A failed check or merge conflict on hold must keep the build at its expected commit and return the failure, not `checked`.
