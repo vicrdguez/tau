@@ -68,7 +68,20 @@ async function setup(t: TestContext, cwd = process.cwd()) {
 			}),
 		],
 	});
-	for (const e of [Codemode, CodingTools, extension, extra])
+	const web = defineExtension({
+		name: "webkit",
+		tools: [
+			defineTool({
+				name: "web_probe",
+				description: "Search the web",
+				parameters: obj({}),
+				async execute() {
+					return {};
+				},
+			}),
+		],
+	});
+	for (const e of [Codemode, CodingTools, extension, extra, web])
 		registry.install(e);
 	const [designer, first, second, judge, challenger] = [
 		"desk-test",
@@ -175,6 +188,7 @@ function closed(call: ModelCall, judge = false) {
 		"read",
 		"principle",
 		"playbook",
+		"web_probe",
 		judge ? "judge" : "bash",
 	])
 		assert.ok(names.includes(tool), names.join(", "));
