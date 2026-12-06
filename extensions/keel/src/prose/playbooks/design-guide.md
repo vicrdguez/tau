@@ -26,9 +26,9 @@ Use a sequence or state diagram to show the main flow. Include the failure or re
 
 Compare the credible alternatives with your recommendation. Say what the chosen design costs, what it protects, and why the simpler alternative would not meet the goal if that is the case.
 
-## Decisions only the owner can make
+## Choices the owner may want to change
 
-For each unresolved choice that belongs to the owner, give the options, consequences, and your recommendation. Bring evidence for questions the team can settle by inspecting or running the system instead.
+Decide each open choice and build the design on your recommendation. List the options, consequences and recommendation for each choice the owner may want to change. Approval accepts all recommendations. The owner can annotate to pick another option.
 
 ## Builder details (the owner can skip this)
 
