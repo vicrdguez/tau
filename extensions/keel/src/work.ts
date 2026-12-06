@@ -19,6 +19,7 @@ import type {
 declare const brand: unique symbol;
 export type WorkId = ConversationId & { readonly [brand]: "work" };
 export type ItemId = number;
+export type Origin = { item: ItemId; kind: "split" | "parked" | "filed" };
 export const routeActions = ["build", "take", "park", "split", "drop"] as const;
 export type RouteAction = (typeof routeActions)[number];
 export type Desk = "designer" | "coordinator";
@@ -155,6 +156,8 @@ export type Retry = { agent: Desk } | { procedure: Procedure };
 export type Work = {
 	root: string;
 	name: string;
+	origin?: Origin;
+	lastReview?: DecisionId;
 	seq: number;
 	started: number;
 	design: Design;

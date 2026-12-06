@@ -24,6 +24,7 @@ type Input = {
 	text: string;
 	key: string;
 	about: About;
+	failureContext?: string;
 };
 type Outcome = { answer: string } | { failure: string };
 type SubmissionId = Parameters<Tx["submission"]>[0];
@@ -75,7 +76,7 @@ async function settlement(
 	for (;;) {
 		const result = await commit(r, ctx, async (tx) => {
 			const s = await tx.submission(id);
-			if (!s) throw Error(`Missing submission ${id}`);
+			if (!s) throw Error("The delivery has no submission.");
 			if (s.status === "unanswered")
 				return { failure: await submissionFailure(tx, s) };
 			if (s.status === "done") {
@@ -108,7 +109,7 @@ async function settlement(
 }
 export async function runAgent(
 	r: Runtime,
-	input: Omit<Input, "about">,
+	input: Omit<Input, "about" | "failureContext">,
 	ctx: Context,
 ): Promise<Outcome> {
 	const { to, work, text, stamp, key } = input;
@@ -150,7 +151,9 @@ export const message = once<Input, Outcome>(
 						answer: "answer" in result ? result.answer : null,
 						failure:
 							"failure" in result
-								? `${result.failure}\n\n${input.key}\n${input.text}`
+								? [result.failure, input.failureContext]
+										.filter(Boolean)
+										.join("\n\n")
 								: null,
 					},
 					r.now(),

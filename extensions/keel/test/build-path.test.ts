@@ -17,7 +17,7 @@ import {
 import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { WorkDoc } from "../src/work.ts";
+import { DocumentEntry, WorkDoc } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
@@ -109,7 +109,9 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			ctx,
 		);
 	}
-	async function begin() {
+	async function begin(
+		reference = "git:" + git(root, "rev-parse", "HEAD") + ":book",
+	) {
 		providers.coordinator!.setResponses([idle]);
 		await send(
 			desk.id,
@@ -118,7 +120,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 				name: "Revise the book",
 				playbook: "feature",
 				route: "reference",
-				reference: "git:" + git(root, "rev-parse", "HEAD") + ":book",
+				reference,
 			}),
 			call("propose", { document: "Revise only the book." }),
 		);
@@ -150,16 +152,20 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			.map((e) => JSON.stringify(e.model))
 			.join("\n");
 	}
-	async function choice(key: string, answer: string, note?: string) {
+	async function opened(key: string) {
 		const w = await work();
 		const id = Object.entries(w.asked).find(([k]) => k.startsWith(key))?.[1];
 		assert.ok(id, JSON.stringify(w));
 		const d = await h.commit((tx) => decision(tx, id), ctx);
 		assert.ok(d?.status === "open");
 		const basis = await h.commit((tx) => tx.entry(d.basis), ctx);
+		return { d, text: (basis!.data as { text: string }).text };
+	}
+	async function choice(key: string, answer: string, note?: string) {
+		const { d, text } = await opened(key);
 		assert.equal(
 			(
-				await fauxAnswer(store, id, {
+				await fauxAnswer(store, d.id, {
 					basis: d.basis,
 					choice: answer,
 					annotations: note ? [{ text: note }] : [],
@@ -168,7 +174,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			"answered",
 		);
 		await settle();
-		return JSON.stringify(basis?.data);
+		return text;
 	}
 	return {
 		root,
@@ -186,6 +192,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		settle,
 		send,
 		messages,
+		opened,
 		choice,
 	};
 }
@@ -301,6 +308,16 @@ test("background build roles outlive Stop and terminal creators, but cancellatio
 	}
 });
 
+test("coordinator questions keep the question in the basis, not in the title", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const question = "What should happen to the loose pages?";
+	await s.coord("ask", { question, choices: ["Keep", "Remove"] });
+	const { d, text } = await s.opened("question");
+	assert.equal(d.title, "Revise the book · question");
+	assert.equal(text, question);
+});
+
 test("a missing manifest asks for repair; retry pins the corrected commit", async (t) => {
 	const s = await setup(t, false);
 	await s.begin();
@@ -313,9 +330,18 @@ test("a missing manifest asks for repair; retry pins the corrected commit", asyn
 	assert.equal(b.trunk, base);
 	assert.equal(git(s.root, "rev-parse", "main"), base);
 });
-test("a worker and its verifier cannot bypass either publication gate", async (t) => {
+test("a worker and its verifier cannot bypass either publication gate", {
+	timeout: 15000,
+}, async (t) => {
 	const s = await setup(t);
-	await s.begin();
+	const source = await s.h.commit(
+		(tx) =>
+			tx.appendEntry(DocumentEntry, s.desk.id, {
+				data: { text: "Previous book format." },
+			}),
+		ctx,
+	);
+	await s.begin(`entry:${s.desk.id}/${source.id}`);
 	const b = await s.build();
 	const tip = () => git(s.root, "rev-parse", b.branch);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
@@ -415,7 +441,16 @@ test("a worker and its verifier cannot bypass either publication gate", async (t
 	assert.ok(d.at === "handover");
 	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
 	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), b.trunk);
-	const basis = await s.choice("handover", "accept");
+	const { d: handover, text: basis } = await s.opened("handover");
+	assert.equal(handover.title, "Revise the book · hand-over");
+	assert.doesNotMatch(basis, /entry:|\bDesign \d+|keel:\d+:/);
+	const closing = await holdRoles(t, s, b.coordinator, w.id);
+	try {
+		await s.choice("handover", "accept");
+		assert.ok(closing.roles.every(({ signal }) => signal.aborted));
+	} finally {
+		closing.release();
+	}
 	for (const fact of [
 		d.landed.sha,
 		b.trunk,
@@ -423,7 +458,7 @@ test("a worker and its verifier cannot bypass either publication gate", async (t
 		"w1",
 		"book-proof",
 		"I reviewed",
-		"git:",
+		`Design for "Revise the book" (#${s.desk.id}) settled by reference`,
 		"Revise only the book.",
 	])
 		assert.ok(basis.includes(fact), fact);

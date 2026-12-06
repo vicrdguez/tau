@@ -3,7 +3,12 @@ import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Annotation, conversationName, decision } from "tau";
+import {
+	type Annotation,
+	conversationName,
+	decision,
+	setConversationName,
+} from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
@@ -141,7 +146,9 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	await s.run(call("ground", grounded), call("propose", { document: first }));
 	const d = await s.ask("design");
 	const firstStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.equal(d.title, "Export books · review 1");
 	assert.ok(d.text.endsWith(first));
+	assert.doesNotMatch(d.text, /entry:|\bDesign \d+|keel:\d+:/);
 	assert.equal(await conversationName(s.h, s.root.id, ctx), "Export books");
 	await s.h.close(ctx);
 	s = await setup(t, dir, extension, file);
@@ -154,6 +161,7 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 		call("propose", { document: second }),
 	);
 	const revised = await s.ask("design");
+	assert.equal(revised.title, "Export books · review 2");
 	const reviewStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
 	assert.notEqual(reviewStamp, firstStamp);
 	for (const expected of [
@@ -179,6 +187,33 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
 });
 
+test("Ground rejects 51 characters and accepts a 50-character work name", async (t) => {
+	const s = await setup(t);
+	const name = "X".repeat(50);
+	await s.run(call("ground", { ...grounded, name: name + "X" }), idle);
+	const refusal = (await s.entries())
+		.flatMap((e) => e.model ?? [])
+		.find((m) => m.role === "toolResult" && m.toolName === "ground");
+	assert.ok(refusal?.role === "toolResult" && refusal.isError);
+	assert.ok(!(await s.work())?.root);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), undefined);
+	await s.run(call("ground", { ...grounded, name }), idle);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+});
+
+test("a decision before Ground uses the conversation name if available", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("file", { text: "Keep the page numbers" }),
+		call("request_cancel", {}),
+	);
+	assert.equal((await s.ask("cancel")).title, "Work · cancel?");
+	await s.answer("cancel", "continue");
+	await s.commit((tx) => setConversationName(tx, s.root.id, "Read the book"));
+	await s.run(call("request_cancel", {}));
+	assert.equal((await s.ask("cancel")).title, "Read the book · cancel?");
+});
+
 test("Ground refuses ambiguous and the designer reaches review without asking the owner first", async (t) => {
 	const s = await setup(t);
 	await s.run(
@@ -200,6 +235,7 @@ test("Ground refuses ambiguous and the designer reaches review without asking th
 	assert.deepEqual(Object.keys((await s.work())!.asked), ["design"]);
 	await s.answer("design", "revise", [], idle);
 	await s.run(call("request_cancel", {}));
+	assert.equal((await s.ask("cancel")).title, "Export books · cancel?");
 	await s.answer("cancel", "continue");
 	assert.equal((await s.work())?.delivery.at, "unbuilt");
 	await s.run(call("request_cancel", {}));
@@ -316,6 +352,8 @@ test("a failed delivery opens one cause-specific stuck decision and retry can pr
 		}),
 	);
 	const stuck = await s.ask("stuck");
+	assert.equal(stuck.title, "Export books · stuck");
+	assert.doesNotMatch(stuck.text, /entry:|\bDesign \d+|keel:\d+:/);
 	assert.match(stuck.text, /Invalid request/i);
 	assert.match(stuck.text, /A unique owner note/);
 	assert.equal(Object.keys((await s.work())!.asked).length, 1);

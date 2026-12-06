@@ -3,7 +3,7 @@ import { done, once } from "../agent.ts";
 import { describeItem, fileItem } from "../backlog.ts";
 import { feedback } from "../messages.ts";
 import { converge, nodeExec } from "../repo/index.ts";
-import { spawn, transition } from "../shell.ts";
+import { spawn, transition, workRef } from "../shell.ts";
 import { WorkDoc, type WorkId } from "../work.ts";
 
 export const close = once<{ work: WorkId }>(
@@ -64,7 +64,7 @@ export const followUp = once<{ work: WorkId; decision: DecisionId }>(
 			)
 				throw Error("Missing rejected hand-over.");
 			const notes = await feedback(tx, d.id);
-			const text = `Follow up on ${w.name} at ${w.delivery.landed.sha}. Owner rejected ${d.id}.\n\n${notes || "No notes supplied. Ask the owner what needs to change."}`;
+			const text = `Follow up on ${await workRef(tx, input.work, w.name)} at ${w.delivery.landed.sha}. The owner rejected the hand-over.\n\n${notes || "No notes supplied. Ask the owner what needs to change."}`;
 			const { entry, row } = await fileItem(
 				tx,
 				input.work,
@@ -76,8 +76,8 @@ export const followUp = once<{ work: WorkId; decision: DecisionId }>(
 			const next = await spawn(
 				tx,
 				w.root,
-				entry.data.item,
-				describeItem(entry),
+				{ item: entry.data.item, kind: "filed" },
+				await describeItem(tx, entry, { agent: true }),
 				r.now(),
 			);
 			row.routing = { status: "taken", work: next };

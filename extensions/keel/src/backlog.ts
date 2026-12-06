@@ -4,10 +4,12 @@ import {
 	type EntryId,
 	type Tx,
 } from "tau/durable";
+import { workRef } from "./shell.ts";
 import {
 	type Filer,
 	ItemEntry,
 	type ItemId,
+	type Origin,
 	type RouteAction,
 	type WorkId,
 } from "./work.ts";
@@ -50,18 +52,45 @@ export async function filing(tx: Tx, row: Item) {
 	if (!entry) throw Error(`Missing backlog entry ${row.entry}.`);
 	return entry;
 }
-export function describeItem(
+async function filedBy(tx: Tx, { from, role }: { from: WorkId; role: Filer }) {
+	return `filed by the ${role} of ${await workRef(tx, from)}`;
+}
+export async function describeItem(
+	tx: Tx,
 	entry: Awaited<ReturnType<typeof filing>>,
-	preview = false,
+	{ agent = false, preview = false } = {},
 ) {
-	const {
-		conversationId: c,
-		id,
-		data: { item, role, text, evidence },
-	} = entry;
+	const { conversationId: c, id, data } = entry;
+	const { item, text, evidence } = data;
 	const excerpt =
 		preview && text.length > 400 ? text.slice(0, 400) + "…" : text;
-	return `Item #${item} · ${role} · entry:${c}/${id} (filed at entry:${c}/${evidence})\n${excerpt}`;
+	const pointer = agent
+		? ` (entry ${id} in #${c}; filed at entry ${evidence} in #${c})`
+		: "";
+	return `Item ${item}, ${await filedBy(tx, data)}${pointer}\n${excerpt}`;
+}
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+export async function originText(tx: Tx, origin: Origin | undefined) {
+	if (!origin) return "";
+	const row = (await itemAt(tx, origin.item))!;
+	const { data } = await filing(tx, row);
+	const filer = await filedBy(tx, data);
+	if (origin.kind === "parked")
+		return `Started from parked item ${origin.item} at the owner's request, ${filer}.`;
+	const when = ["coordinator", "worker", "verifier"].includes(data.role)
+		? " while building it"
+		: "";
+	const from = `From backlog item ${origin.item}, ${filer}${when}.`;
+	if (origin.kind !== "split") return from;
+	const split = row.notes.find((n) => n.action === "split")!;
+	const router =
+		split.by === data.from ? "that work" : await workRef(tx, split.by);
+	const note = sentences
+		.segment(split.note.replace(/\s+/g, " ").trim())
+		[Symbol.iterator]()
+		.next()
+		.value?.segment.trim();
+	return `${from} Split into its own design by ${router}'s designer: ${note}`;
 }
 export async function browse(
 	tx: Tx,
@@ -81,7 +110,7 @@ export async function browse(
 			break;
 		}
 		rows.push(
-			`${routing.status === "taken" ? `taken by work ${routing.work}` : routing.status} · ${describeItem(entry, true)}`,
+			`${routing.status === "taken" ? `taken by ${await workRef(tx, routing.work)}` : routing.status} · ${await describeItem(tx, entry, { agent: true, preview: true })}`,
 		);
 	}
 	return rows.join("\n\n") || "No matching backlog items.";
@@ -99,10 +128,14 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 			continue;
 		lines.push(
 			[
-				describeItem(entry),
-				...notes.map((n) => `Work ${n.by}: ${n.action}: ${n.note}`),
+				await describeItem(tx, entry),
+				...(await Promise.all(
+					notes.map(
+						async (n) => `${await workRef(tx, n.by)}: ${n.action}: ${n.note}`,
+					),
+				)),
 				"work" in routing
-					? `${routing.status} by work ${routing.work}`
+					? `${routing.status} by ${await workRef(tx, routing.work)}`
 					: routing.status,
 			].join("\n"),
 		);

@@ -140,7 +140,7 @@ export type Action =
 	| { do: "stop"; conversation: ConversationId }
 	| { do: "items"; outcome: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
-	| { do: "take_parked"; item: ItemId; decision: DecisionId }
+	| { do: "take_parked"; item: ItemId }
 	| { do: "name" | "emit"; text: string };
 export type Facts = Readonly<{
 	now: number;
@@ -483,7 +483,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					actions.push({
 						do: "take_parked",
 						item: Number(key.slice(7)),
-						decision,
 					});
 			} else if (key.startsWith("stuck:")) {
 				const n = Number(key.slice(6)),

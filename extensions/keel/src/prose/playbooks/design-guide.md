@@ -6,6 +6,8 @@ description: Write an owner-facing design for review at the level of seams and m
 
 Write a design the owner can decide from and the coordinator can build from. The owner should be able to stop before the builder details. Use the following shape as a guide, not a required format. Prefer a diagram to prose wherever it explains faster: a mermaid flowchart for dependencies, a sequence diagram for a flow, a state diagram for a lifecycle. Cite the principles by name where they explain a choice.
 
+The review stands alone. Name other work by its title and #conversation, never by an internal ID.
+
 ## What you get
 
 Start with the owner's goal and what changes for the people who use or maintain the system. Say what stays the same when it bounds the proposal.
