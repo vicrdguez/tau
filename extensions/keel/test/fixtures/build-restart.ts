@@ -73,7 +73,9 @@ providers.coordinator!.setResponses(
 				fauxAssistantMessage(
 					[
 						mode === "land"
-							? fauxToolCall("finish", {})
+							? fauxToolCall("finish", {
+									report: "The build is ready as designed.",
+								})
 							: fauxToolCall("merge", { worker: "w1" }),
 					],
 					{
