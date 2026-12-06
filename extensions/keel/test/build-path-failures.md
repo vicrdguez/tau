@@ -6,6 +6,9 @@
 - The verifier sees the exact candidate in a detached checkout, its previous head, bound design and authority, receipts, changed policy paths, and the worker's tasks and report.
 - A missing verdict or failed verifier run blocks. A stale turn cannot pass. Cancellation during review stops the verifier and cannot authorize an advance.
 - Serialize queued merges against successive build heads. Advance only the checked candidate by CAS. Replay must reuse the pinned op, receipts, verifier and advance. Remove both disposable checkouts after all outcomes; leave worker checkouts for rework.
+- `finish` without a nonblank owner report fails even after a settled merge. The report is stored independently; a later `finish` after a block replaces the report used for hand-over.
+- Hand-over starts with the work name and any provenance, then short landing SHAs, design bindings, landing check results, structured verification outcomes with conversation numbers, guidance read, and the latest report. Long designs and verdicts must not appear or inflate the basis. Recovery must not duplicate proofs.
+- An immediately bound reference proposal carries its builder details to the coordinator and verifier, after the document and subject to it.
 - Full verification needs receipts on the build head. Block returns evidence to the coordinator. Pass starts landing, where only a successful trunk CAS can publish.
 - Coordinator, worker, and verifier records identify the work conversation as their owner. Coordinator and worker deliveries must complete after the creating job tasks become terminal. With both roles running, the work must be idle and the ordinary conversation abort used by the host's Stop must not signal either role. A subsequent cancellation or accepted hand-over must abort both roles.
 - The question's title uses the work name, not the question text; the basis retains the question. An entry-backed reference in a hand-over must not expose the entry's ID.
