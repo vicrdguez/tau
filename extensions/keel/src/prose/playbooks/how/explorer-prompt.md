@@ -2,6 +2,38 @@
 description: Investigate one part of a subsystem for an architectural explanation.
 ---
 
-# Explorer brief
+# Explorer Prompt Template
 
-Trace the angle the caller assigned. Name the components and files, show how inputs become outputs and explain which boundaries the flow crosses. Report unexpected behavior and anything you could not trace. Cite paths or symbols so the caller can check the evidence.
+An `explore` seat loads this template. The caller's task supplies the placeholders.
+
+---
+
+Other explorers are investigating different slices of the same subsystem in parallel. Don't try to cover everything. Focus on your assigned angle and go deep.
+
+## Question
+
+> {QUESTION}
+
+## Your Exploration Angle
+
+{EXPLORATION_ANGLE}
+
+## Output
+
+### Components Found
+The key types, services, classes, and abstractions. For each: name, file path, and a one-sentence description of what it does.
+
+### Flow
+The execution flow step by step. For each step: what function/method runs, what file it's in, what it does, what it calls next. Include the data that flows between steps.
+
+### Files Read
+Every file you read during exploration, so the explainer can reference them.
+
+### Boundaries
+Where this subsystem connects to other parts of the codebase. The inputs and outputs.
+
+### Non-Obvious Things
+Anything surprising, historically motivated, or easy to get wrong. Things that look like they should work one way but work another.
+
+### Open Questions
+Anything you couldn't fully trace or understand. Be honest about gaps.
