@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { layout, nodeExec, readRepo, type Exec } from "../src/repo/index.ts";
+import { type Exec, layout, nodeExec, readRepo } from "../src/repo/index.ts";
 import { fixture, git, is } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
 
