@@ -10,6 +10,7 @@ import {
 	type RepoOp,
 	type Sha,
 } from "../repo/index.ts";
+import { workTitle } from "../shell.ts";
 import type { Build } from "../work.ts";
 import type { Job } from "./job.ts";
 import { verifyCommit } from "./verify.ts";
@@ -71,7 +72,10 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 				throw Error("The verified build branch moved.");
 			const trunk = await g.head(repo.trunk);
 			if (!trunk) throw Error("Trunk no longer exists.");
-			return { trunk, message: j.w.name };
+			return {
+				trunk,
+				message: await j.commit((tx) => workTitle(tx, j.input.work)),
+			};
 		});
 		if (trunk !== b.trunk) {
 			const integration = layout.integration(repo, String(j.input.work), key);

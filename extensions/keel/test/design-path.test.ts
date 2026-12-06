@@ -7,6 +7,7 @@ import {
 	type Annotation,
 	conversationName,
 	decision,
+	role,
 	setConversationName,
 } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
@@ -25,12 +26,14 @@ import {
 	fauxAnswer,
 	fauxAssistantMessage,
 	fauxProvider,
+	fauxRename,
 	fauxToolCall,
 	openStore,
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { settings } from "../src/roles.ts";
 import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
 import { git, tempRepo } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
 
@@ -88,7 +91,7 @@ async function setup(
 		}
 	}
 	async function run(...steps: Parameters<typeof provider.setResponses>[0]) {
-		provider.setResponses(steps);
+		namingScript(provider, undefined, ...steps);
 		await (
 			await root.submit({ type: "input", content: "Owner request" }, ctx)
 		).wait(ctx);
@@ -112,7 +115,7 @@ async function setup(
 		...steps: Parameters<typeof provider.setResponses>[0]
 	) {
 		const d = await ask(key);
-		provider.setResponses(steps);
+		namingScript(provider, undefined, ...steps);
 		assert.equal(
 			(await fauxAnswer(store, d.id, { basis: d.basis, choice, annotations }))
 				.kind,
@@ -267,6 +270,264 @@ test("review guidance distinguishes the Ground choice from successful designer r
 		(await s.ask("design")).text,
 		/Principles read: model-the-domain\./,
 	);
+});
+
+test("the first investigation round starts naming without blocking the designer", {
+	timeout: 3000,
+}, async (t) => {
+	const s = await setup(t);
+	const naming = latch<void>(),
+		next = latch<void>(),
+		finishRound = latch<void>(),
+		release = latch<void>();
+	t.signal.addEventListener(
+		"abort",
+		() => {
+			finishRound.resolve();
+			release.resolve();
+		},
+		{ once: true },
+	);
+	const firstPrompt = "Let readers download their books as CSV.";
+	const name = "Download books as CSV";
+	let prompts: unknown[] = [],
+		selected: string | undefined;
+	namingScript(
+		s.provider,
+		async (request, _options, _state, model) => {
+			prompts = request.messages.flatMap((m) =>
+				m.role === "user" ? [m.content] : [],
+			);
+			selected = model.id;
+			naming.resolve();
+			await release.promise;
+			return fauxAssistantMessage(name);
+		},
+		call("backlog", {}),
+		async () => {
+			next.resolve();
+			await finishRound.promise;
+			return idle;
+		},
+	);
+	try {
+		const run = await s.root.submit(
+			{ type: "input", content: firstPrompt },
+			ctx,
+		);
+		await Promise.all([naming.promise, next.promise]);
+		finishRound.resolve();
+		assert.equal((await run.wait(ctx)).status, "done");
+		assert.equal(await conversationName(s.h, s.root.id, ctx), undefined);
+		assert.deepEqual(prompts, [firstPrompt]);
+		assert.equal(selected, s.provider.getModel().id);
+		release.resolve();
+		await s.settle();
+		assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+		assert.ok(!(await s.work())?.root, "naming must not Ground the work");
+	} finally {
+		finishRound.resolve();
+		release.resolve();
+	}
+
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Export CSV." }),
+	);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+	assert.equal((await s.work())?.name, name);
+	assert.equal(
+		(await s.ask("design")).title,
+		"Download books as CSV · review 1",
+	);
+});
+
+test("an owner rename wins over an in-flight proposal and Ground", {
+	timeout: 3000,
+}, async (t) => {
+	const s = await setup(t);
+	const naming = latch<void>(),
+		release = latch<void>();
+	t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+	namingScript(
+		s.provider,
+		async () => {
+			naming.resolve();
+			await release.promise;
+			return fauxAssistantMessage("Name from the model");
+		},
+		idle,
+	);
+	try {
+		const run = await s.root.submit(
+			{ type: "input", content: "Rename the exports panel." },
+			ctx,
+		);
+		await naming.promise; // A run with no tools still asks for a name.
+		assert.equal((await run.wait(ctx)).status, "done");
+		assert.equal(
+			await s.commit((tx) => fauxRename(tx, s.root.id, "Owner's name")),
+			true,
+		);
+		release.resolve();
+		await s.settle();
+	} finally {
+		release.resolve();
+	}
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Owner's name");
+	await s.run(call("ground", grounded), idle);
+	assert.equal((await s.work())?.name, "Owner's name");
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Owner's name");
+
+	await s.commit((tx) => fauxRename(tx, s.root.id, "Renamed after Ground"));
+	await s.run(call("propose", { document: "Export CSV." }));
+	assert.equal(
+		(await s.ask("design")).title,
+		"Renamed after Ground · review 1",
+	);
+});
+
+test("a failed naming attempt is not retried in later rounds or after reopening", {
+	timeout: 3000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-name-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	let s = await setup(t, dir, extension, file);
+	const id = s.root.id;
+	let attempts = 0;
+	const fail: NamingResponse = () => {
+		attempts++;
+		return fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "Naming unavailable",
+		});
+	};
+	const investigate = async () => {
+		namingScript(
+			s.provider,
+			fail,
+			call("backlog", {}),
+			call("backlog", {}),
+			idle,
+		);
+		assert.equal(
+			(
+				await (
+					await s.root.submit({ type: "input", content: "First prompt" }, ctx)
+				).wait(ctx)
+			).status,
+			"done",
+		);
+		await s.settle();
+		assert.equal(await conversationName(s.h, id, ctx), undefined);
+		assert.equal(attempts, 1);
+	};
+	await investigate();
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal(s.root.id, id);
+	await investigate();
+	await s.run(
+		call("ground", { ...grounded, name: "  Export   books  " }),
+		idle,
+	);
+	assert.equal(await conversationName(s.h, id, ctx), "Export books");
+	assert.equal((await s.work())?.name, "Export books");
+});
+
+test("recovery does not repeat an interrupted naming request", {
+	timeout: 3000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-name-interrupted-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	const first = await setup(t, dir, extension, file);
+	const naming = latch<void>(),
+		stopped = latch<void>();
+	t.signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+	namingScript(
+		first.provider,
+		async (_request, options) => {
+			const signal = options?.signal;
+			if (signal?.aborted) stopped.resolve();
+			else
+				signal?.addEventListener("abort", () => stopped.resolve(), {
+					once: true,
+				});
+			naming.resolve();
+			await stopped.promise;
+			return fauxAssistantMessage("Interrupted model response");
+		},
+		call("backlog", {}),
+		idle,
+	);
+	const run = await first.root.submit(
+		{ type: "input", content: "Keep the book cover." },
+		ctx,
+	);
+	await naming.promise;
+	assert.equal((await run.wait(ctx)).status, "done");
+	await first.h.close(ctx);
+
+	const reopened = await setup(t, dir, extension, file);
+	await reopened.settle();
+	assert.equal(reopened.provider.state.callCount, 0);
+	assert.equal(
+		await conversationName(reopened.h, reopened.root.id, ctx),
+		undefined,
+	);
+});
+
+test("unnamed Keel roles and ordinary chats never request a work name", async (t) => {
+	const s = await setup(t);
+	const model = { provider: "faux", modelId: s.provider.getModel().id };
+	const worker = await s.commit(async (tx) => {
+		const opts = await options.read(tx);
+		const id = await role(
+			tx,
+			settings(
+				"worker",
+				{ ...opts, worker: opts.designer },
+				process.cwd(),
+				extension,
+			),
+			{ kind: "ownerless" },
+		);
+		Object.assign(await tx.doc(SeatDoc, id), {
+			role: "worker",
+			work: s.root.id,
+			stamp: 0,
+		});
+		return id;
+	});
+	const chat = await s.commit((tx) =>
+		role(tx, { model, extensions: { add: [] } }, { kind: "ownerless" }),
+	);
+	let attempts = 0;
+	for (const id of [worker, chat]) {
+		namingScript(
+			s.provider,
+			() => {
+				attempts++;
+				return fauxAssistantMessage("This is not a work");
+			},
+			call("read", { path: "package.json" }),
+			idle,
+		);
+		const c = (await s.h.conversation(id, ctx))!;
+		assert.equal(
+			(
+				await (
+					await c.submit({ type: "input", content: "Check the package." }, ctx)
+				).wait(ctx)
+			).status,
+			"done",
+		);
+		await s.settle();
+		assert.equal(await conversationName(s.h, id, ctx), undefined);
+	}
+	assert.equal(attempts, 0);
 });
 
 test("Ground rejects 51 characters and accepts a 50-character work name", async (t) => {

@@ -21,14 +21,13 @@ import {
 	seatOptions,
 } from "../options.ts";
 import { settings } from "../roles.ts";
-import { completeArena, Refused, transition } from "../shell.ts";
+import { completeArena, Refused, transition, workTitle } from "../shell.ts";
 import {
 	ArenaEntry,
 	type ArenaResult,
 	DocumentEntry,
 	InputEntry,
 	SeatDoc,
-	WorkDoc,
 	type WorkId,
 } from "../work.ts";
 
@@ -59,7 +58,6 @@ async function seats(
 	ctx: Context,
 ) {
 	const { config, root, by } = input;
-	const name = (await r.snapshot(WorkDoc, work(r), ctx))!.name;
 	try {
 		return await fanOut(
 			{
@@ -84,6 +82,7 @@ async function seats(
 						{ kind: "created", by, conversations: ids },
 						r.now(),
 					);
+					const name = await workTitle(tx, work(r));
 					for (const [i, id] of ids.entries()) {
 						Object.assign(await tx.doc(SeatDoc, id), {
 							work: work(r),
@@ -93,7 +92,7 @@ async function seats(
 						await setConversationName(
 							tx,
 							id,
-							`${name} · ${selected[i]!.replace("_", " ")}`,
+							`${selected[i]!.replace("_", " ")} · ${name}`,
 						);
 					}
 				},
@@ -126,7 +125,6 @@ async function single(
 	ctx: Context,
 ) {
 	const kind = by.kind === "arena" ? "judge" : "challenger";
-	const name = (await r.snapshot(WorkDoc, work(r), ctx))!.name;
 	const id = await commit(r, ctx, async (tx) => {
 		const saved = await tx.doc(plan, r.taskId);
 		const to =
@@ -148,7 +146,11 @@ async function single(
 			stamp: by.n,
 			candidates,
 		});
-		await setConversationName(tx, to, `${name} · ${kind}`);
+		await setConversationName(
+			tx,
+			to,
+			`${kind} · ${await workTitle(tx, work(r))}`,
+		);
 		saved.child = to;
 		return to;
 	});

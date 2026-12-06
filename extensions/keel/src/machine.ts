@@ -141,7 +141,7 @@ export type Action =
 	| { do: "items"; outcome: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId }
-	| { do: "name" | "emit"; text: string };
+	| { do: "emit"; text: string };
 export type Facts = Readonly<{
 	now: number;
 	stamp: number | null;
@@ -351,8 +351,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			} else design.route = { route };
 			stampDesigner();
 			design.playbook = e.playbook;
-			w.name = e.name;
-			actions.push({ do: "name", text: e.name });
 			break;
 		}
 		case "propose": {

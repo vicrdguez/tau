@@ -12,6 +12,7 @@ import {
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
 import { body } from "./guidance.ts";
 import { Git, nodeExec } from "./repo/git.ts";
+import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
 	BasisEntry,
@@ -77,20 +78,14 @@ async function caller(
 	const { stamp } = situation;
 	if (!agent.cwd) throw new Refused("Ground needs a project directory.");
 	if (!seat.work) {
-		const record = await tx.conversation(to),
-			ext = agent.extensions;
+		const record = await tx.conversation(to);
 		if (
 			!["ground", "backlog", "file", "unpark"].includes(name) ||
 			!record ||
 			record.owner ||
 			record.parent ||
-			!ext ||
-			Array.isArray(ext) ||
-			!ext.add?.includes("keel") ||
 			stamp !== 0 ||
-			!agent.tools ||
-			Array.isArray(agent.tools) ||
-			agent.tools.remove.includes("ground")
+			!isDesignerEntry(agent)
 		)
 			throw new Refused("This tool needs an ownerless Keel entry.");
 		return { id: to as WorkId, cwd: agent.cwd, ...situation };
@@ -252,13 +247,13 @@ export const tools = [
 	),
 	keelTool(
 		"ground",
-		"Name the work, choose its playbook and ground its route.",
+		"Choose the work's playbook and ground its route. Keep the conversation's existing name; use the supplied name only if it is blank.",
 		obj({
 			name: str({
 				pattern: "\\S",
 				maxLength: 50,
 				description:
-					'Short title for the whole work (at most 50 characters). It names every conversation and decision of the work. For example: "Showing agent prompts in tau-app".',
+					'Fallback title for the work if its conversation is unnamed (at most 50 characters). For example: "Showing agent prompts in tau-app".',
 			}),
 			playbook: words,
 			route: oneOf(["reference", "precedent"]),

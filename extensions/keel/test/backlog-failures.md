@@ -2,7 +2,7 @@
 
 - An active filing must produce one immutable entry in the filer's conversation. A replay must return that item's number without creating another entry or delivery.
 - A worker's or verifier's finding must reach the work's designer with the text, role, and history pointer. A coordinator must receive the disposition of its own finding. A designer who files must not receive its own filing.
-- Filing from a closed desk and splitting an open item must each seed one new ownerless designer. The new designer names the work at Ground. The item remains with its original filer.
+- Filing from a closed desk and splitting an open item must each seed one new ownerless designer. The item remains with its original filer. The naming request uses the first Keel input carrying the item's text, not a later owner prompt; Ground preserves the resulting name.
 - `build` must send the coordinator the item and routing note, and return an already verifying build to Build. Landing refuses in-scope routing, and an invalid route must not claim the item.
 - `take` claims an open item for the current work without giving the coordinator authority to build it. Actions on taken, done, or dropped items must fail. Cancelling or declining a taking work must park its items.
 - `take` and `split` must not bypass the owner for a parked item. `unpark` must refuse a missing or non-parked item. `leave_parked` changes no routing. Only the current `start` decision can transfer a parked item, and another `start` while it is taken must not spawn again.

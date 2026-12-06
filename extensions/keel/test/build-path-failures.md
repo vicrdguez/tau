@@ -1,5 +1,7 @@
 # Build path failure cases
 
+- Coordinator, worker, and verifier names lead with their role. An owner rename after Ground must be used for new roles, new decision titles, and the landing commit, not the previous work document name. A long title must never cut off the role.
+
 - Start from the pinned trunk, or create a missing trunk with CAS. Two starts pinned before trunk exists can both start from the same Keel-created trunk; neither writes base or accepts a foreign creation. A divergent trunk, unavailable repository, or missing or invalid checks opens a stuck decision. Retry reads a new pin.
 - An assignment starts from the head at assignment. Workers get distinct branches, names and working directories. Rework reuses the worker. Return its report or run failure to the coordinator.
 - Refuse dirty, foreign, or non-descending worker heads. Report conflicting paths, failed receipts, or verifier evidence without advancing the build.

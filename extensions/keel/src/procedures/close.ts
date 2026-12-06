@@ -64,7 +64,7 @@ export const followUp = once<{ work: WorkId; decision: DecisionId }>(
 			)
 				throw Error("Missing rejected hand-over.");
 			const notes = await feedback(tx, d.id);
-			const text = `Follow up on ${await workRef(tx, input.work, w.name)} at ${w.delivery.landed.sha}. The owner rejected the hand-over.\n\n${notes || "No notes supplied. Ask the owner what needs to change."}`;
+			const text = `Follow up on ${await workRef(tx, input.work)} at ${w.delivery.landed.sha}. The owner rejected the hand-over.\n\n${notes || "No notes supplied. Ask the owner what needs to change."}`;
 			const { entry, row } = await fileItem(
 				tx,
 				input.work,
