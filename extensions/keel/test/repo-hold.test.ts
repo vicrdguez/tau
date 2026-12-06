@@ -2,8 +2,48 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { nodeExec, readRepo } from "../src/repo/index.ts";
+import { layout, nodeExec, readRepo, type Exec } from "../src/repo/index.ts";
 import { fixture, git, is } from "./repo/fixture.ts";
+import { latch } from "./toy.ts";
+
+test("concurrent starts accept the winning Keel-created trunk at their shared pin", async (t) => {
+	const f = await fixture(t);
+	assert.equal(f.repo.trunkHead, null);
+	const second = {
+		...f.start,
+		key: "start:43",
+		branch: layout.buildBranch("43"),
+	};
+	const beforeSecondCas = latch<void>();
+	const firstFinished = latch<void>();
+	const trunkCas = (argv: readonly string[]) =>
+		argv.includes("update-ref") && argv.includes("refs/heads/trunk");
+	const firstExec: Exec = async (argv, cwd, opts) => {
+		if (trunkCas(argv)) await beforeSecondCas.promise;
+		return nodeExec(argv, cwd, opts);
+	};
+	const secondExec: Exec = async (argv, cwd, opts) => {
+		if (trunkCas(argv)) {
+			beforeSecondCas.resolve();
+			await firstFinished.promise;
+		}
+		return nodeExec(argv, cwd, opts);
+	};
+	const [a, b] = await Promise.all([
+		f.run(f.start, firstExec).finally(() => firstFinished.resolve()),
+		f.run(second, secondExec),
+	]);
+	assert.deepEqual(
+		[a, b],
+		[
+			{ kind: "started", base: f.base },
+			{ kind: "started", base: f.base },
+		],
+	);
+	for (const ref of ["main", "trunk", f.branch, second.branch])
+		assert.equal(git(f.root, "rev-parse", ref), f.base);
+	assert.equal(git(f.root, "reflog", "show", "--format=%H", "trunk"), f.base);
+});
 
 test("hold checks the candidate once and advances that exact commit after verification", async (t) => {
 	const f = await fixture(t);
