@@ -152,6 +152,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `fauxAnswer` | value | `../store/testing.js` |
 | `fauxAssistantMessage` | value | `@earendil-works/pi-ai/providers/faux` |
 | `fauxProvider` | value | `@earendil-works/pi-ai/providers/faux` |
+| `fauxRename` | value | `../store/names.js` |
 | `fauxText` | value | `@earendil-works/pi-ai/providers/faux` |
 | `fauxToolCall` | value | `@earendil-works/pi-ai/providers/faux` |
 | `openStore` | value | `../store/testing.js` |
