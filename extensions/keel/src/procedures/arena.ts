@@ -6,7 +6,6 @@ import {
 	type TaskId,
 	type TaskRuntime,
 } from "tau/durable";
-import { defineTelemetrySchema } from "tau/telemetry";
 import { commit, once, runAgent } from "../agent.ts";
 import { type DispatchResult, fanOut } from "../dispatch/index.ts";
 import type { Procedure } from "../machine.ts";
@@ -148,24 +147,6 @@ async function single(
 	return { id, result };
 }
 
-const score = {
-	kind: "histogram",
-	unit: "{score}",
-	description: "Blind judge score for a completed arena candidate.",
-	attributes: {
-		model: {
-			type: "string",
-			required: true,
-			description: "Pinned candidate model choice.",
-		},
-	},
-} as const;
-export const telemetry = defineTelemetrySchema({
-	version: 1,
-	spans: {},
-	metrics: { "keel.arena.score": score },
-});
-
 async function block(
 	r: Runtime,
 	procedure: Procedure,
@@ -249,24 +230,10 @@ export const arena = once<Batch>("keel.arena", async ({ input }, r, ctx) => {
 			result.judgeFailure = String(error);
 		}
 	}
-	let recorded = false;
 	await r.commit(async (tx) => {
-		recorded = await completeArena(tx, work(r), by.n, result, r.now());
+		await completeArena(tx, work(r), by.n, result, r.now());
 		return terminal(null);
 	}, ctx);
-	if (!recorded || !result.judgement) return;
-	try {
-		const { unit, description } = score;
-		const metric = ctx.telemetry.metrics?.histogram("keel.arena.score", {
-			unit,
-			description,
-		});
-		for (const a of attempts)
-			if (a.label)
-				metric?.record(result.judgement.scores[a.label]!, { model: a.model });
-	} catch (error) {
-		r.report(error);
-	}
 });
 
 export const challenge = once<Input<"challenge">>(

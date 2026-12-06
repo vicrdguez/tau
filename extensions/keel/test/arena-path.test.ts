@@ -23,8 +23,7 @@ import {
 	openStore,
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
-import { SeatDoc, WorkDoc } from "../src/work.ts";
-import { captureTelemetry } from "./fixtures/telemetry.ts";
+import { ArenaEntry, SeatDoc, WorkDoc } from "../src/work.ts";
 import { latch } from "./toy.ts";
 
 const call = (name: string, args: JsonObject) =>
@@ -96,12 +95,7 @@ async function setup(t: TestContext) {
 		judge: choice(judge),
 		challenger: choice(challenger),
 	};
-	const metrics = captureTelemetry();
-	const store = await openStore(
-		new MemoryStorage(),
-		{ registry, models, telemetry: metrics.telemetry },
-		ctx,
-	);
+	const store = await openStore(new MemoryStorage(), { registry, models }, ctx);
 	const h = store.harness;
 	t.after(() => h.close(ctx));
 	const commit = <T>(fn: (tx: Tx) => Promise<T>) => h.commit(fn, ctx);
@@ -159,7 +153,6 @@ async function setup(t: TestContext) {
 		challenger,
 		root,
 		opts,
-		metrics,
 		commit,
 		review,
 		work,
@@ -266,13 +259,12 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 		scores: { A: 6, B: 8.5 },
 		report: judgement.report,
 	});
-	assert.deepEqual(
-		s.metrics.samples
-			.filter((m) => m.name === "keel.arena.score")
-			.map((m) => m.value)
-			.sort(),
-		[6, 8.5],
+	const arenaState = (await s.work())!.design.arena;
+	assert.ok(arenaState && !arenaState.running && arenaState.result);
+	const result = await s.commit((tx) =>
+		tx.entry(ArenaEntry, arenaState.result!),
 	);
+	assert.deepEqual(result?.data.judgement?.scores, { A: 6, B: 8.5 });
 	assert.match(await s.transcript(), /B needs fewer steps/);
 	assert.match(
 		await s.transcript(),
