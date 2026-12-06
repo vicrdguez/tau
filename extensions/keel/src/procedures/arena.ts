@@ -1,4 +1,4 @@
-import { role } from "tau";
+import { role, setConversationName } from "tau";
 import type { Context } from "tau/chord";
 import {
 	type ConversationId,
@@ -28,6 +28,7 @@ import {
 	DocumentEntry,
 	InputEntry,
 	SeatDoc,
+	WorkDoc,
 	type WorkId,
 } from "../work.ts";
 
@@ -58,6 +59,7 @@ async function seats(
 	ctx: Context,
 ) {
 	const { config, root, by } = input;
+	const name = (await r.snapshot(WorkDoc, work(r), ctx))!.name;
 	try {
 		return await fanOut(
 			{
@@ -82,12 +84,18 @@ async function seats(
 						{ kind: "created", by, conversations: ids },
 						r.now(),
 					);
-					for (const id of ids)
+					for (const [i, id] of ids.entries()) {
 						Object.assign(await tx.doc(SeatDoc, id), {
 							work: work(r),
 							role: "seat",
 							stamp: by.n,
 						});
+						await setConversationName(
+							tx,
+							id,
+							`${name} · ${selected[i]!.replace("_", " ")}`,
+						);
+					}
 				},
 			},
 			selected.map((seat) => ({
@@ -118,6 +126,7 @@ async function single(
 	ctx: Context,
 ) {
 	const kind = by.kind === "arena" ? "judge" : "challenger";
+	const name = (await r.snapshot(WorkDoc, work(r), ctx))!.name;
 	const id = await commit(r, ctx, async (tx) => {
 		const saved = await tx.doc(plan, r.taskId);
 		const to =
@@ -139,6 +148,7 @@ async function single(
 			stamp: by.n,
 			candidates,
 		});
+		await setConversationName(tx, to, `${name} · ${kind}`);
 		saved.child = to;
 		return to;
 	});

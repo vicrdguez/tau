@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { decision } from "tau";
+import { conversationName, decision } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
@@ -248,7 +248,16 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	const agents = (await s.work())!.agents;
 	assert.equal(agents.length, 3);
 	for (const id of agents)
-		assert.ok((await s.commit((tx) => tx.conversation(id)))?.owner?.taskId);
+		assert.equal(
+			(await s.commit((tx) => tx.conversation(id)))?.owner?.conversationId,
+			s.root.id,
+		);
+	assert.deepEqual(
+		(
+			await Promise.all(agents.map((id) => conversationName(s.h, id, ctx)))
+		).sort(),
+		["Export books · judge", "Export books · seat 1", "Export books · seat 2"],
+	);
 	const seats = await Promise.all(
 		agents.map((id) => s.h.snapshot(SeatDoc, id, ctx)),
 	);
@@ -283,6 +292,10 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	await s.submit(call("propose", { document: proposal }), idle);
 	await s.settle();
 	const review = await s.review();
+	assert.equal(
+		await conversationName(s.h, (await s.work())!.agents.at(-1)!, ctx),
+		"Export books · challenger",
+	);
 	assert.ok(
 		review.text.endsWith(
 			`Challenger\nThe book menu is hidden on mobile.\n\n${proposal}`,

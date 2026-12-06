@@ -1,7 +1,7 @@
 # Arena failure cases
 
 - `setOptions` rejects duplicate seat providers. `arena` names the missing settings if it cannot run, and only starts on a settled precedent route.
-- A running arena blocks a second arena and a proposal. Its seats start in parallel in task-owned conversations with closed tools. The judge and challenger also use closed tools.
+- A running arena blocks a second arena and a proposal. Its seats start in parallel in task-owned conversations with closed tools. The judge and challenger also use closed tools. The seats, judge, and challenger must be named after the work and their roles without exposing any seat identity in the judge's input.
 - Retrying a failed seat creates a new attempt task and retains successful seats. Restarting a batch rejoins its original children and submissions.
 - The judge gets the question, rubric, and answers by letter. Keel does not send seat option names, model names, or conversation IDs. `judge` rejects missing, duplicate, and unknown letters and a base outside the candidate set. Successful scores are recorded on the judge's seat and in the arena entry.
 - When one seat drops out, the judge gets the remaining answers. A failed or missing judgement still delivers the candidates. If all seats drop out, the designer gets the failures and cannot open review from that arena.
