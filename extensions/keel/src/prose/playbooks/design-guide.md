@@ -4,7 +4,7 @@ description: Write an owner-facing design for review at the level of seams and m
 
 # Design guide
 
-Write a design the owner can decide from and the coordinator can build from. The owner should be able to stop before the builder details. Use the following shape as a guide, not a required format. Prefer a diagram to prose wherever it explains faster: a mermaid flowchart for dependencies, a sequence diagram for a flow, a state diagram for a lifecycle. Cite the principles by name where they explain a choice.
+Write a design the owner can decide from and the coordinator can build from. Use the following shape as a guide, not a required format. Prefer a diagram to prose where it explains faster. Use a Mermaid flowchart for dependencies, a sequence diagram for a flow or a state diagram for a lifecycle. Cite the principles by name where they explain a choice.
 
 The review stands alone. Name other work by its title and #conversation, never by an internal ID.
 
@@ -32,6 +32,6 @@ Compare the credible alternatives with your recommendation. Say what the chosen 
 
 Decide each open choice and build the design on your recommendation. List the options, consequences and recommendation for each choice the owner may want to change. Approval accepts all recommendations. The owner can annotate to pick another option.
 
-## Builder details (the owner can skip this)
+## Builder details
 
-Put implementation order, migration steps, edge cases, and verification details here. Keep the decisions and the reasoning needed to approve them above this heading.
+Put implementation order, migration steps, edge cases and verification details in the `details` field of `propose`. They go to the build with the design. Keep everything the owner needs to approve in the document.

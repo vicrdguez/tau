@@ -2,9 +2,9 @@ import { globSync, lstatSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { defineTool, type Extension } from "tau/durable";
 import { obj, str } from "tau/schema";
+import type { GuidanceKind as Kind } from "./work.ts";
 
 const kinds = ["principle", "playbook"] as const;
-type Kind = (typeof kinds)[number];
 type Guidance = { description: string; body: string };
 
 function parse(source: string): Guidance {
@@ -106,7 +106,15 @@ function tool(kind: Kind) {
 		async execute({ name }, api, ctx) {
 			const { docs } = catalog((await api.agent(ctx)).cwd ?? null, kind);
 			const text = docs.get(name)?.body;
-			if (text !== undefined) return { output: [{ type: "text", text }] };
+			if (text !== undefined) {
+				// The shell also uses this catalog while setting up role tools.
+				const { recordGuidance } = await import("./shell.ts");
+				await api.commit(
+					(tx) => recordGuidance(tx, api.conversationId, kind, name),
+					ctx,
+				);
+				return { output: [{ type: "text", text }] };
+			}
 			const known = [...docs.keys()].join(", ");
 			const error = `Unknown ${kind} ${JSON.stringify(name)}. Known names: ${known}.`;
 			return { isError: true, output: [{ type: "text", text: error }] };

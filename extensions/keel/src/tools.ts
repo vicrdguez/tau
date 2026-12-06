@@ -238,10 +238,10 @@ export const tools = [
 	),
 	keelTool(
 		"finish",
-		"Verify the assembled build for landing.",
-		obj({}),
+		"Verify the assembled build for landing. Give the owner a short report at the level of the design review. Say what they get, what differs from the approved design and why, and what is left.",
+		obj({ report: words }),
 		"Full verification started.",
-		() => ({ kind: "finish" }),
+		({ report }) => ({ kind: "finish", report }),
 	),
 	keelTool(
 		"verdict",
@@ -278,10 +278,14 @@ export const tools = [
 	),
 	keelTool(
 		"propose",
-		"Publish the exact design document.",
-		obj({ document: words }),
+		"Propose the design the owner reviews, with optional details that go only to the build.",
+		obj({ document: words, details: opt(words) }),
 		"Proposal recorded.",
-		(a) => ({ kind: "propose", text: a.document }),
+		({ document, details }) => ({
+			kind: "propose",
+			text: document,
+			...(details !== undefined && { details }),
+		}),
 	),
 	keelTool(
 		"arena",

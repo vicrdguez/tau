@@ -6,9 +6,13 @@ import { workRef } from "./shell.ts";
 import {
 	type ArenaResult,
 	BasisEntry,
+	type Binding,
 	bound,
 	DocumentEntry,
 	ProofEntry,
+	type Proposal,
+	ReportEntry,
+	type Role,
 	type Work,
 	type WorkId,
 } from "./work.ts";
@@ -52,13 +56,22 @@ export function changeSummary(before: string, after: string) {
 export async function designChanges(
 	tx: Tx,
 	previous: EntryId | undefined,
-	document: string,
+	proposal: Proposal,
 ) {
 	if (previous === undefined) return "";
 	const before = await tx.entry(DocumentEntry, previous);
 	if (!before) throw Error("Previous proposal is missing.");
-	return `Changes\n${changeSummary(before.data.text, document)}`;
+	const { text, details } = before.data;
+	const changes =
+		text === proposal.text && details !== proposal.details
+			? "Builder details changed."
+			: changeSummary(text, proposal.text);
+	return `Changes\n${changes}`;
 }
+export const buildDocument = ({ text, details }: Proposal) =>
+	details
+		? `${text}\n\n## Builder details\n\nThe design takes precedence if it conflicts with these details.\n\n${details}`
+		: text;
 export async function feedback(tx: Tx, id: DecisionId) {
 	const d = await decision(tx, id);
 	if (d?.status !== "answered") return "";
@@ -78,19 +91,42 @@ const workTitle = async (tx: Tx, id: WorkId, w: Work) =>
 	w.name || (await conversationName(tx, id)) || "Work";
 const reviewNumber = (id: DecisionId | null | undefined) =>
 	id ? Number(id.slice(id.lastIndexOf("#") + 1)) : 0;
-function reviewTitle(w: Work, name: string) {
-	const previous =
-		w.lastReview ??
-		w.asked.design ??
-		w.design.rounds.at(-1)?.decision ??
-		w.design.bindings.findLast((binding) => binding.decision)?.decision;
-	return `${name} · review ${reviewNumber(previous) + 1}`;
+const reviewTitle = (w: Work, name: string) =>
+	`${name} · review ${reviewNumber(w.lastReview) + 1}`;
+const list = new Intl.ListFormat("en");
+function reviewGuidance(w: Work) {
+	const reads = w.guidance.filter((g) => g.role === "designer");
+	const playbooks = reads
+		.filter((g) => g.kind === "playbook")
+		.map((g) => g.name);
+	const principles = reads
+		.filter((g) => g.kind === "principle")
+		.map((g) => g.name);
+	return `Guidance: playbook ${w.design.playbook}, chosen at Ground. The designer read ${list.format(playbooks) || "no playbooks"}. Principles read: ${list.format(principles) || "none"}.`;
+}
+const roles = {
+	designer: "Designer",
+	coordinator: "Coordinator",
+	worker: "Workers",
+	verifier: "Verifiers",
+	seat: "Arena seats",
+	judge: "Judges",
+	challenger: "Challengers",
+} satisfies Record<Role, string>;
+function handoverGuidance(w: Work) {
+	const lines = Object.entries(roles).flatMap(([role, label]) => {
+		const names = [
+			...new Set(w.guidance.filter((g) => g.role === role).map((g) => g.name)),
+		];
+		return names.length ? [`${label}: ${names.join(", ")}.`] : [];
+	});
+	return lines.length ? ["Guidance read", ...lines].join("\n") : "";
 }
 export async function reviewText(
 	tx: Tx,
 	work: WorkId,
 	w: Work,
-	document: string,
+	proposal: Proposal,
 	report: string | null,
 ) {
 	const last = w.design.rounds.at(-1),
@@ -102,15 +138,18 @@ export async function reviewText(
 	const binding = bound(w.design),
 		previous = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
-	const changes = await designChanges(tx, previous, document);
+	const changes = await designChanges(tx, previous, proposal);
 	const notes = id && (await feedback(tx, id));
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work, w))}`,
 		await originText(tx, w.origin),
+		reviewGuidance(w),
 		changes,
 		notes && `Owner notes\n${notes}`,
 		report && `Challenger\n${report}`,
-		document,
+		proposal.text,
+		proposal.details &&
+			`Builder details (${proposal.details.trim().split(/\s+/).length} words) go to the build with this design.`,
 	]
 		.filter(Boolean)
 		.join("\n\n");
@@ -127,7 +166,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 						tx,
 						id,
 						w,
-						(await tx.entry(DocumentEntry, b.proposal))!.data.text,
+						(await tx.entry(DocumentEntry, b.proposal))!.data,
 						b.report,
 					)),
 			};
@@ -135,24 +174,33 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 			if (w.delivery.at !== "handover") throw Error("No landed build");
 			const { build, landed } = w.delivery;
 			const title = `${name} · hand-over`;
-			const origin = await originText(tx, w.origin);
+			if (!build.report || !build.receipts)
+				throw Error("No report or receipts for the landed build.");
+			const { reports } = build.receipts;
+			const designs = await Promise.all(
+				w.design.bindings.map((binding) => designLine(tx, binding)),
+			);
+			const proofs = await Promise.all(
+				(build.proofs ?? []).map(async (id) => {
+					const { subject, outcome, verifier } = (await tx.entry(
+						ProofEntry,
+						id,
+					))!.data;
+					return `- ${subject.slice(0, 1).toUpperCase()}${subject.slice(1)}: ${outcome} (#${verifier}).`;
+				}),
+			);
 			const text = [
-				origin && `# ${title}\n\n${origin}`,
+				`# ${title}`,
+				await originText(tx, w.origin),
 				landed.changed
-					? `Landed ${landed.sha} on ${build.repo.trunk} from ${landed.from}.`
-					: `Trunk already held this change at ${landed.sha}.`,
-				...(await Promise.all(
-					w.design.bindings.map((binding) =>
-						authority(tx, id, w, { binding, ownerFacing: true }),
-					),
-				)),
-				...(await Promise.all(
-					(build.proofs ?? []).map(
-						async (id) => (await tx.entry(ProofEntry, id))!.data.text,
-					),
-				)),
-				b.review &&
-					`Landing verification at ${landed.sha}: ${b.review}\nChecks: ${JSON.stringify(build.receipts?.reports)}`,
+					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
+					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
+				designs.join("\n"),
+				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
+				["Verification:", ...proofs].join("\n"),
+				handoverGuidance(w),
+				"## Coordinator's report",
+				(await tx.entry(ReportEntry, build.report))!.data.text,
 				await handoverItems(tx, id),
 			]
 				.filter(Boolean)
@@ -195,42 +243,41 @@ export function scorecard(
 		: `No judgement. ${result.judgeFailure ?? ""}`.trim();
 }
 async function referenceText(tx: Tx, reference: string, ownerFacing: boolean) {
-	if (reference.startsWith("git:")) return reference;
+	if (reference.startsWith("git:")) return `to ${reference}`;
 	if (reference.startsWith("decision:")) {
 		const d = await decision(tx, reference.slice(9) as DecisionId);
 		if (d)
-			return `the approved design for ${await workRef(tx, d.conversation as WorkId)}, review ${reviewNumber(d.id)}`;
+			return `to the approved design for ${await workRef(tx, d.conversation as WorkId)}, review ${reviewNumber(d.id)}`;
 	}
 	const m = /^entry:(\d+)\/(\d+)$/.exec(reference);
 	if (m) {
 		const conversation = Number(m[1]) as ConversationId;
 		const name = await conversationName(tx, conversation);
 		return ownerFacing
-			? `a saved reference in ${name ? `${JSON.stringify(name)} ` : ""}(#${conversation})`
-			: `entry ${m[2]} in #${conversation}${name ? ` (${JSON.stringify(name)})` : ""}`;
+			? `in ${name ? `${JSON.stringify(name)} ` : ""}(#${conversation})`
+			: `to entry ${m[2]} in #${conversation}${name ? ` (${JSON.stringify(name)})` : ""}`;
 	}
-	return "a saved reference";
+	return "to a saved design";
 }
-export async function authority(
-	tx: Tx,
-	id: WorkId,
-	w: Work,
-	{
-		proposal,
-		binding = bound(w.design)!,
-		ownerFacing = false,
-	}: {
-		proposal?: string;
-		binding?: NonNullable<ReturnType<typeof bound>>;
-		ownerFacing?: boolean;
-	} = {},
-) {
+async function designLine(tx: Tx, binding: Binding) {
+	if (binding.route === "reference")
+		return `Design: settled by reference ${await referenceText(tx, binding.reference, true)}.`;
+	const d = binding.decision && (await decision(tx, binding.decision));
+	const notes =
+		d && d.status === "answered" && d.annotations.length
+			? ", with your notes"
+			: "";
+	return `Design: approved in review ${reviewNumber(binding.decision)}${notes}.`;
+}
+export async function authority(tx: Tx, id: WorkId, w: Work, text?: string) {
+	const binding = bound(w.design)!;
 	const document =
-		proposal ?? (await tx.entry(DocumentEntry, binding.document))!.data.text;
+		text ??
+		buildDocument((await tx.entry(DocumentEntry, binding.document))!.data);
 	const work = await workRef(tx, id, w.name);
 	const header =
 		binding.route === "reference"
-			? `Design for ${work} settled by reference ${await referenceText(tx, binding.reference, ownerFacing)}`
+			? `Design for ${work} settled by reference ${await referenceText(tx, binding.reference, false)}`
 			: `Approved design for ${work}, review ${reviewNumber(binding.decision)}`;
 	return [
 		`${header} · playbook ${w.design.playbook}`,
@@ -251,17 +298,18 @@ export async function renderMessage(
 	switch (m.kind) {
 		case "binding": {
 			if (!b) throw Error("No build for binding");
-			const document =
-				m.text ??
-				(await tx.entry(DocumentEntry, bound(w.design)!.document))!.data.text;
+			const proposal =
+				m.text === undefined
+					? (await tx.entry(DocumentEntry, bound(w.design)!.document))!.data
+					: undefined;
 			return [
-				m.text === undefined &&
+				proposal &&
 					(await designChanges(
 						tx,
 						w.design.bindings.at(-2)?.document,
-						document,
+						proposal,
 					)),
-				await authority(tx, id, w, { proposal: document }),
+				await authority(tx, id, w, proposal ? buildDocument(proposal) : m.text),
 				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
 			]
 				.filter(Boolean)

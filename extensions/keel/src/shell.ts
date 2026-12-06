@@ -19,6 +19,7 @@ import {
 import { entry as designerSettings } from "./extension.ts";
 import { type Event, step } from "./machine.ts";
 import {
+	buildDocument,
 	designChanges,
 	renderBasis,
 	renderMessage,
@@ -33,11 +34,14 @@ import {
 	type ArenaResult,
 	BasisEntry,
 	DocumentEntry,
+	type GuidanceKind,
 	InputEntry,
 	type ItemId,
 	KeelEvent,
 	type Origin,
 	ProofEntry,
+	type Proposal,
+	ReportEntry,
 	type RouteAction,
 	SeatDoc,
 	TaskEntry,
@@ -64,7 +68,7 @@ type Unstamped<T> = T extends { stamp: number } ? Omit<T, "stamp"> : never;
 export type Command =
 	| Exclude<
 			Unstamped<Event>,
-			{ kind: "propose" | "assign" | "routed" | "unpark" }
+			{ kind: "propose" | "assign" | "routed" | "unpark" | "finish" }
 	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
@@ -72,7 +76,8 @@ export type Command =
 	| { kind: "unpark"; item: ItemId }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
-	| { kind: "propose"; text: string }
+	| ({ kind: "propose" } & Proposal)
+	| { kind: "finish"; report: string }
 	| {
 			kind: "judge";
 			base: string;
@@ -125,6 +130,26 @@ export async function publish(
 		)
 			throw new Refused("Not the active verifier turn.");
 		await transition(tx, id, { kind: "authorize", ...seat.review }, now);
+		const by = seat.review.by;
+		const b = "build" in work.delivery && work.delivery.build;
+		if (
+			!b ||
+			(by.kind !== "merge" && by.kind !== "verify" && by.kind !== "land")
+		)
+			throw Error("No build for verifier verdict.");
+		const proof = await tx.appendEntry(ProofEntry, id, {
+			data: {
+				subject:
+					by.kind === "merge"
+						? `merge of ${by.worker}`
+						: by.kind === "verify"
+							? "full build"
+							: "landing",
+				outcome: command.outcome,
+				verifier: from,
+			},
+		});
+		b.proofs = [...(b.proofs ?? []), proof.id];
 		seat.verdict = { outcome: command.outcome, text: command.text };
 		seat.stamp = null;
 		return;
@@ -241,8 +266,22 @@ export async function publish(
 			current,
 		);
 	}
+	if (command.kind === "finish") {
+		const report = await tx.appendEntry(ReportEntry, id, {
+			data: { text: command.report },
+		});
+		return transition(
+			tx,
+			id,
+			{ kind: "finish", report: report.id, stamp },
+			now,
+			current,
+		);
+	}
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
+	const { text, details } = command;
+	const proposal = { text, ...(details !== undefined && { details }) };
 	// Read prior decisions and any origin filing before the first transcript write.
 	const basis =
 		work.design.route?.route === "reference"
@@ -250,16 +289,14 @@ export async function publish(
 					await designChanges(
 						tx,
 						work.design.bindings.at(-1)?.document,
-						command.text,
+						proposal,
 					),
-					command.text,
+					buildDocument(proposal),
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(tx, id, work, command.text, null);
-	const entry = await tx.appendEntry(DocumentEntry, id, {
-		data: { text: command.text },
-	});
+			: await reviewText(tx, id, work, proposal, null);
+	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,
 		id,
@@ -317,16 +354,6 @@ export async function transition(
 		}),
 	);
 	Object.assign(doc, work);
-	const b = "build" in doc.delivery && doc.delivery.build;
-	if (b && (event.kind === "merged" || event.kind === "verified")) {
-		const text =
-			event.kind === "merged"
-				? `Merge ${before.delivery.build.merging.worker}: ${JSON.stringify(event.result)}`
-				: `Full verification at ${b.head}: ${event.outcome}. ${event.text}`;
-		const proof = await tx.appendEntry(ProofEntry, id, { data: { text } });
-		b.proofs ??= [];
-		b.proofs.push(proof.id);
-	}
 	for (const a of effects)
 		switch (a.do) {
 			case "ask": {
@@ -500,6 +527,20 @@ export async function spawn(
 		now,
 	);
 	return id;
+}
+export async function recordGuidance(
+	tx: Tx,
+	from: ConversationId,
+	kind: GuidanceKind,
+	name: string,
+) {
+	const { role, work } = await tx.doc(SeatDoc, from);
+	if (!role || !work) return;
+	const { guidance } = await tx.doc(WorkDoc, work);
+	if (
+		!guidance.some((g) => g.role === role && g.kind === kind && g.name === name)
+	)
+		guidance.push({ role, kind, name });
 }
 export async function adopt(tx: Tx, id: WorkId, cwd: string, now: number) {
 	const doc = await tx.doc(WorkDoc, id);

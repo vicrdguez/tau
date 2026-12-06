@@ -17,7 +17,6 @@ import { verifyCommit } from "./verify.ts";
 type Taken = Omit<Took, "receipts"> & { receipts: CheckReport[] };
 type Claim = Landing & {
 	target: Sha;
-	review: string | null;
 	took: Taken | null;
 };
 
@@ -40,7 +39,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		detail: string,
 		takeTrunk: Sha | null = null,
 	) => finish({ kind: "returned", reason, detail, takeTrunk, took });
-	async function publish({ took: combined, review, ...plan }: Claim) {
+	async function publish({ took: combined, ...plan }: Claim) {
 		took = combined;
 		await allow("cas");
 		const r = await j.remember("published", async () => {
@@ -61,7 +60,6 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 					kind: "landed",
 					landed: r.landed,
 					took,
-					...(review && { review }),
 				})
 			: moved();
 	}
@@ -128,7 +126,6 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		});
 		if (!prepared.target) return moved();
 		const target = prepared.target;
-		let review: string | null = null;
 		if (plan.combined !== b.fullPass) {
 			const v = await verifyCommit(j, b, {
 				scope: "landing",
@@ -137,12 +134,11 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 				reports: took?.receipts ?? b.receipts!.reports,
 			});
 			if (v.outcome !== "pass") return returned("blocked", v.text);
-			review = v.text;
 		}
 		if ((await g.head(b.branch)) !== plan.combined)
 			throw Error("The verified build branch moved.");
 		return await publish(
-			await j.runtime.memo("claim", { ...plan, target, took, review }, j.ctx),
+			await j.runtime.memo("claim", { ...plan, target, took }, j.ctx),
 		);
 	} catch (error) {
 		if (j.runtime.signal.aborted) throw error;
