@@ -23,7 +23,8 @@ import {
 	openStore,
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
-import { ArenaEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { ArenaEntry, DocumentEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { fixture } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
 
 const call = (name: string, args: JsonObject) =>
@@ -34,7 +35,8 @@ const ground = call("ground", {
 	route: "precedent",
 });
 const arena = call("arena", {
-	question: "How should export start?",
+	kind: "architecture",
+	task: "How should export start?",
 	rubric: "Minimize steps.",
 });
 const idle = fauxAssistantMessage("Waiting.");
@@ -51,7 +53,7 @@ const judgement = {
 	report: "B needs fewer steps.",
 };
 const proposal = "# Export\n\nStart from the book menu.\n";
-async function setup(t: TestContext) {
+async function setup(t: TestContext, cwd = process.cwd()) {
 	const registry = createRegistry();
 	const extra = defineExtension({
 		name: "memory-probe",
@@ -90,9 +92,11 @@ async function setup(t: TestContext) {
 		coordinator: "desk-test/c",
 		worker: "desk-test/w",
 		verifier: "other/v",
-		seat_1: choice(first),
-		seat_2: choice(second),
-		judge: choice(judge),
+		architecture_seat_1: choice(first),
+		architecture_seat_2: choice(second),
+		architecture_judge: choice(judge),
+		explore_seat_1: choice(first),
+		explore_seat_3: choice(second),
 		challenger: choice(challenger),
 	};
 	const store = await openStore(new MemoryStorage(), { registry, models }, ctx);
@@ -103,7 +107,7 @@ async function setup(t: TestContext) {
 	const root = await h.root(ctx, {
 		agent: {
 			...(await commit(entry)),
-			cwd: process.cwd(),
+			cwd,
 			extensions: { add: [extension, extra] },
 		},
 	});
@@ -272,7 +276,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 		report: judgement.report,
 	});
 	const arenaState = (await s.work())!.design.arena;
-	assert.ok(arenaState && !arenaState.running && arenaState.result);
+	assert.ok(arenaState?.result);
 	const result = await s.commit((tx) =>
 		tx.entry(ArenaEntry, arenaState.result!),
 	);
@@ -300,6 +304,10 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	assert.equal(
 		await conversationName(s.h, (await s.work())!.agents.at(-1)!, ctx),
 		`challenger · ${"🌱".repeat(66)}…`,
+	);
+	assert.match(
+		review.text,
+		/architecture.*designer.*first-test.*second-test.*pick B/i,
 	);
 	assert.ok(
 		review.text.endsWith(
@@ -369,30 +377,145 @@ for (const all of [false, true])
 		}
 	});
 
-test("missing arena options are named and shared seat providers are rejected", {
-	timeout: 5000,
-}, async (t) => {
+test("options enforce the required architecture roster and choosing judges, not seat provider diversity", async (t) => {
 	const s = await setup(t);
-	await assert.rejects(
-		s.commit((tx) =>
-			options.set(tx, { ...s.opts, seat_2: "first-test/another" }),
-		),
-		/different providers/,
+	const { architecture_judge, architecture_seat_2, ...partial } = s.opts;
+	for (const [value, reason] of [
+		[{ ...partial, architecture_judge }, /two architecture seats/i],
+		[{ ...partial, architecture_seat_2 }, /architecture_judge/],
+		[
+			{ ...s.opts, implementation_seat_1: "first-test/model" },
+			/implementation_judge/,
+		],
+		[{ ...s.opts, base: "trunk" }, /Base and trunk must differ/],
+	] as const) {
+		await assert.rejects(
+			s.commit((tx) => options.set(tx, value)),
+			reason,
+		);
+	}
+	await s.commit((tx) =>
+		options.set(tx, {
+			...s.opts,
+			architecture_seat_2: "first-test/another",
+		}),
 	);
-	const {
-		judge: _judge,
-		challenger: _challenger,
-		seat_2: _seat,
-		...partial
-	} = s.opts;
-	await s.commit((tx) => options.set(tx, partial));
-	await s.submit(ground, arena, idle);
+	assert.equal(
+		(await s.commit((tx) => options.read(tx))).architecture_seat_2,
+		"first-test/another",
+	);
+});
+
+test("the arena tool refuses unconfigured kinds and incompatible inputs", async (t) => {
+	const s = await setup(t);
+	await s.submit(
+		ground,
+		call("arena", { kind: "interrogate", task: "Review." }),
+		call("arena", { kind: "architecture", task: "Design." }),
+		call("arena", {
+			kind: "architecture",
+			tasks: ["Design."],
+			rubric: "Clarity",
+		}),
+		call("arena", { kind: "explore", task: "Trace.", rubric: "Clarity" }),
+		call("arena", { kind: "explore", tasks: ["One", "Two", "Three"] }),
+		idle,
+	);
 	await s.settle();
-	assert.equal((await s.work())?.design.arena, null);
+	const text = await s.transcript();
+	for (const reason of [
+		/interrogate_seat_1.*interrogate_seat_2.*interrogate_seat_3/,
+		/require.*task.*rubric/i,
+		/do not take.*tasks/i,
+		/do not take.*rubric/i,
+		/2 configured seats/i,
+	])
+		assert.match(text, reason);
+	assert.equal((await s.work())?.agents.length, 0);
+});
+
+test("gathering delivers separate answers without a judge and does not unlock a feature proposal", async (t) => {
+	const s = await setup(t);
+	await s.submit(ground, call("propose", { document: proposal }), idle);
+	await s.settle();
+	assert.match(await s.transcript(), /architecture arena.*before proposing/i);
+	assert.equal((await s.work())?.asked.design, undefined);
+	s.first.setResponses([
+		(c) => {
+			assert.match(body(c), /Trace the renderer/);
+			assert.doesNotMatch(body(c), /Trace the store/);
+			return fauxAssistantMessage("Found the rendering entry.");
+		},
+	]);
+	s.second.setResponses([
+		(c) => {
+			assert.match(body(c), /Trace the store/);
+			assert.doesNotMatch(body(c), /Trace the renderer/);
+			return fauxAssistantMessage("Found the storage entry.");
+		},
+	]);
+	await s.submit(
+		call("arena", {
+			kind: "explore",
+			tasks: ["Trace the renderer", "Trace the store"],
+		}),
+		idle,
+		idle,
+	);
+	await s.settle();
+	await s.submit(call("propose", { document: proposal }), idle);
+	await s.settle();
+	const w = (await s.work())!;
+	assert.equal(w.agents.length, 2);
+	assert.equal(w.asked.design, undefined);
+	assert.equal(w.design.arena, null);
+	const item = await s.commit((tx) => tx.entry(ArenaEntry, w.arenas![0]!));
+	assert.equal(item?.data.judgement, null);
+	assert.deepEqual(
+		item?.data.attempts.map((a) => a.answer),
+		["Found the rendering entry.", "Found the storage entry."],
+	);
 	assert.match(
 		await s.transcript(),
-		/seat_1.*seat_2.*seat_3.*judge.*challenger/,
+		/Found the rendering entry.*Found the storage entry/,
 	);
+	assert.doesNotMatch(await s.transcript(), /No judgement/);
+});
+
+test("an architecture arena can run on reference, on either side of switching the route", async (t) => {
+	const { root } = await fixture(t);
+	const s = await setup(t, root);
+	const source = await s.commit((tx) =>
+		tx.appendEntry(DocumentEntry, s.root.id, {
+			data: { text: "Approved design." },
+		}),
+	);
+	const reference = call("ground", {
+		name: "Export books",
+		playbook: "feature",
+		route: "reference",
+		reference: `entry:${s.root.id}/${source.id}`,
+	});
+	await s.submit(ground, idle);
+	await s.settle();
+	for (const before of [false, true]) {
+		if (before) {
+			await s.submit(reference, idle);
+			await s.settle();
+		}
+		s.first.setResponses([fauxAssistantMessage("Desktop actions")]);
+		s.second.setResponses([fauxAssistantMessage("Book menu")]);
+		s.judge.setResponses([call("judge", judgement)]);
+		await s.submit(arena, idle, idle);
+		await s.settle();
+		assert.equal((await s.work())?.arenas?.length, before ? 2 : 1);
+	}
+	await s.submit(call("propose", { document: proposal }));
+	await s.settle();
+	const w = (await s.work())!;
+	assert.equal(w.design.bindings.at(-1)?.route, "reference");
+	assert.equal(w.asked.design, undefined);
+	assert.equal(w.agents.length, 6);
 });
 
 test("owner cancellation aborts both running seats and discards their late results", {
@@ -435,4 +558,5 @@ test("owner cancellation aborts both running seats and discards their late resul
 	assert.deepEqual(aborted.sort(), [0, 1]);
 	assert.equal((await s.work())?.delivery.at, "closed");
 	assert.equal((await s.work())?.agents.length, 2);
+	assert.deepEqual((await s.work())?.arenas, []);
 });

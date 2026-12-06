@@ -2,6 +2,7 @@ import type { DecisionId } from "tau";
 import type { ConversationId, EntryId } from "tau/durable";
 import type { CheckReport, Sha, Worker } from "./repo/index.ts";
 import type {
+	ArenaBrief,
 	ArenaResult,
 	AskKey,
 	Build,
@@ -50,7 +51,7 @@ export type Procedure =
 	| { kind: "start" | "verify" | "land"; run: number }
 	| { kind: "worker"; label: string; task: EntryId; base: Sha }
 	| { kind: "merge"; id: number; worker: string }
-	| { kind: "arena"; n: number; question: string; rubric: string }
+	| { kind: "arena"; n: number; lead: Desk; brief: ArenaBrief }
 	| { kind: "challenge"; n: number; proposal: EntryId; result: EntryId }
 	| { kind: "close" };
 type Command =
@@ -62,7 +63,7 @@ type Command =
 			reference?: string;
 	  }
 	| { kind: "propose"; document: EntryId; text?: string }
-	| { kind: "arena"; question: string; rubric: string }
+	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
 	| { kind: "ask"; question: string; choices: Choices }
 	| { kind: "request_cancel" }
 	| {
@@ -153,7 +154,7 @@ export const settled = (w: Readonly<Work>) => w.design.pending === null;
 const refuse = (refused: string) => ({ refused });
 function current(w: Work, p: Procedure) {
 	const d = w.delivery,
-		{ arena, pending } = w.design;
+		{ pending } = w.design;
 	if ("run" in p && (!("run" in d) || p.run !== d.run)) return false;
 	switch (p.kind) {
 		case "start":
@@ -171,7 +172,7 @@ function current(w: Work, p: Procedure) {
 			return m?.id === p.id && m.worker === p.worker;
 		}
 		case "arena":
-			return arena?.n === p.n && arena.running;
+			return w.activeArenas?.[p.lead]?.n === p.n;
 		case "challenge":
 			return (
 				pending?.at === "challenge" &&
@@ -240,6 +241,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		w.asked = {};
 		w.stuck = {};
 		design.pending = null;
+		w.activeArenas = {};
 		w.delivery = {
 			at: "closed",
 			outcome,
@@ -338,14 +340,15 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			(e.kind === "routed" && (e.action === "take" || e.action === "build")))
 	)
 		return refuse("The design cannot change during landing or hand-over.");
+	const architecting = w.activeArenas?.designer?.kind === "architecture";
 	switch (e.kind) {
 		case "ground": {
-			if (design.pending || design.arena?.running)
+			if (design.pending || architecting)
 				return refuse("Ground needs an open design desk.");
 			const { route, reference } = e;
 			if (route === "reference") {
 				if (!reference?.trim()) return refuse("A reference is required.");
-				if (design.rounds.length || design.arena)
+				if (design.rounds.length)
 					return refuse("Only the owner can bind this round.");
 				design.route = { route, reference };
 			} else design.route = { route };
@@ -355,11 +358,20 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 		case "propose": {
 			const { pending, route, arena } = design;
-			if (!route || arena?.running)
-				return refuse("Cannot propose until Ground and any arena finish.");
+			if (!route) return refuse("Ground the design before proposing.");
+			if (architecting)
+				return refuse("Wait for the architecture arena before proposing.");
 			if (arena && !arena.result)
 				return refuse(
-					"The arena has no candidate. Run another arena before proposing.",
+					"The architecture arena has no candidate. Run another before proposing.",
+				);
+			if (
+				route.route === "precedent" &&
+				design.playbook === "feature" &&
+				!arena?.result
+			)
+				return refuse(
+					"Run an architecture arena and get a candidate before proposing a feature for owner review.",
 				);
 			if (pending && pending.at !== "review")
 				return refuse("Wait for the challenger.");
@@ -390,40 +402,43 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			} else review(e.document, null, e.text);
 			break;
 		}
-		case "arena":
+		case "arena": {
+			const { lead, brief } = e;
+			if (w.activeArenas?.[lead])
+				return refuse("This desk already has a running arena.");
+			if (lead === "designer" && brief.kind === "implementation")
+				return refuse("The coordinator runs implementation arenas.");
 			if (
-				locked ||
-				design.pending ||
-				design.route?.route !== "precedent" ||
-				design.arena?.running
+				lead === "designer" &&
+				brief.kind === "architecture" &&
+				(locked || design.pending || !design.route)
 			)
-				return refuse("An arena needs a settled precedent route.");
-			design.arena = { n: ++w.seq, running: true };
-			start({
-				kind: "arena",
-				n: w.seq,
-				question: e.question,
-				rubric: e.rubric,
-			});
+				return refuse(
+					"An architecture arena needs an open, grounded design desk.",
+				);
+			const n = ++w.seq;
+			w.activeArenas ??= {};
+			w.activeArenas[lead] = { n, kind: brief.kind };
+			start({ kind: "arena", n, lead, brief });
 			break;
-		case "arena_done":
-			if (design.arena?.n !== e.n || !design.arena.running) return ignored;
-			design.arena = {
-				n: e.n,
-				running: false,
-				result: e.result.attempts.some((attempt) => attempt.label)
-					? e.entry
-					: null,
-				challenged: false,
-			};
-			desk("designer", e);
+		}
+		case "arena_done": {
+			const { lead, brief, attempts } = e.result;
+			if (w.activeArenas?.[lead]?.n !== e.n) return ignored;
+			delete w.activeArenas[lead];
+			w.arenas ??= [];
+			w.arenas.push(e.entry);
+			if (lead === "designer" && brief.kind === "architecture")
+				design.arena = {
+					n: e.n,
+					result: attempts.some((attempt) => attempt.label) ? e.entry : null,
+					challenged: false,
+				};
+			desk(lead, e);
 			break;
+		}
 		case "challenged":
-			if (
-				design.pending?.at !== "challenge" ||
-				design.arena?.n !== e.n ||
-				design.arena.running
-			)
+			if (design.pending?.at !== "challenge" || design.arena?.n !== e.n)
 				return ignored;
 			design.arena.challenged = true;
 			review(design.pending.proposal, e.report);

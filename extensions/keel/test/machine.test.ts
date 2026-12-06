@@ -65,7 +65,7 @@ const ground = {
 	kind: "ground",
 	stamp,
 	name: "Feature",
-	playbook: "feature",
+	playbook: "refactoring",
 	route: "precedent",
 } as const;
 const reference = {
@@ -77,8 +77,8 @@ const propose = { kind: "propose", stamp, document: doc } as const;
 const arena = {
 	kind: "arena",
 	stamp,
-	question: "How?",
-	rubric: "Cost",
+	lead: "designer",
+	brief: { kind: "architecture", task: "How?", rubric: "Cost" },
 } as const;
 const finish = { kind: "finish", stamp, report: next } as const;
 const assign = {
@@ -220,17 +220,21 @@ test("only the current owner round binds, including after revise or supersession
 });
 test("the first proposal after an arena waits for its own challenge", () => {
 	refused(fresh(), arena);
-	refused(after(fresh(), reference), arena);
-	const running = after(fresh(), ground, arena);
-	const n = running.design.arena!.n;
+	const feature = { ...ground, playbook: "feature" };
+	refused(after(fresh(), feature), propose);
+	const started = accepted(after(fresh(), feature), arena);
+	const job = started.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(job?.kind === "arena");
+	const { n } = job;
+	const running = started.work;
 	for (const e of [arena, propose, ground]) refused(running, e);
 	const done = {
 		kind: "arena_done",
 		n,
 		entry: doc,
 		result: {
-			question: "How?",
-			rubric: "Cost",
+			lead: "designer",
+			brief: arena.brief,
 			attempts: [
 				{
 					seat: "seat_1",
@@ -246,6 +250,18 @@ test("the first proposal after an arena waits for its own challenge", () => {
 		},
 	} satisfies Event;
 	ignored(running, { ...done, n: n + 1 });
+	refused(running, {
+		kind: "created",
+		by: { ...job, n: n + 1 },
+		conversations: [verifier],
+	});
+	const cancelled = answer(
+		{ ...running, asked: { cancel: "desk#2" } },
+		"cancel",
+		"cancel",
+	).work;
+	refused(cancelled, { kind: "created", by: job, conversations: [verifier] });
+	ignored(cancelled, done);
 	const challenge = accepted(after(running, done), propose);
 	assert.deepEqual(starts(challenge.actions), ["challenge"]);
 	for (const e of [propose, arena, ground]) refused(challenge.work, e);
@@ -261,9 +277,38 @@ test("the first proposal after an arena waits for its own challenge", () => {
 	).work;
 	ask(accepted(revised, propose).actions, "design");
 });
+test("arenas run independently for each lead without gating build or gathering", () => {
+	const exploration = {
+		...arena,
+		brief: { kind: "explore", task: "Trace the relevant caller." },
+	} as const;
+	const implementation = {
+		...arena,
+		lead: "coordinator",
+		brief: {
+			kind: "implementation",
+			task: "Sketch the error handler.",
+			rubric: "Clarity",
+		},
+	} as const;
+	const w = after(withBuild(), exploration, implementation);
+	refused(w, exploration);
+	refused(w, implementation);
+	accepted(w, assign);
+	ask(accepted(w, propose).actions, "design");
+	const ready = withBuild({
+		at: "build",
+		build: { ...build, receipts: { sha: build.head, reports: [] } },
+	});
+	assert.deepEqual(
+		starts(accepted(after(ready, implementation), finish).actions),
+		["verify"],
+	);
+});
 test("role permissions, input stamps and the owner's unpark decision", () => {
 	const open: Role[] = ["designer", "coordinator", "worker", "verifier"];
 	assert.deepEqual(toolRoles.ask, ["coordinator"]);
+	assert.deepEqual(toolRoles.arena, ["designer", "coordinator"]);
 	for (const key of ["file", "backlog"] as const)
 		assert.deepEqual(toolRoles[key], open);
 	assert.deepEqual(toolRoles.unpark, ["designer"]);

@@ -1,6 +1,7 @@
 import {
 	conversationName,
 	emit,
+	prose,
 	request,
 	role,
 	setConversationName,
@@ -25,12 +26,19 @@ import {
 	renderMessage,
 	reviewText,
 } from "./messages.ts";
-import { options, seatOptions } from "./options.ts";
+import {
+	choosingKind,
+	configuredSeats,
+	options,
+	seatOptions,
+} from "./options.ts";
 import { arena, challenge } from "./procedures/arena.ts";
 import { buildTask } from "./procedures/build.ts";
 import { close, followUp } from "./procedures/close.ts";
 import {
+	type ArenaBrief,
 	ArenaEntry,
+	type ArenaKind,
 	type ArenaResult,
 	BasisEntry,
 	DocumentEntry,
@@ -49,6 +57,12 @@ import {
 	type WorkId,
 } from "./work.ts";
 
+const backlogInput = prose(
+	import.meta.dirname,
+	"prose/agents/backlog-input.md",
+	["item"],
+);
+
 export class Refused extends Error {}
 export const workTitle = async (tx: Tx, id: WorkId) =>
 	(await conversationName(tx, id)) ?? "Work";
@@ -65,7 +79,7 @@ type Unstamped<T> = T extends { stamp: number } ? Omit<T, "stamp"> : never;
 export type Command =
 	| Exclude<
 			Unstamped<Event>,
-			{ kind: "propose" | "assign" | "routed" | "unpark" | "finish" }
+			{ kind: "propose" | "assign" | "routed" | "unpark" | "finish" | "arena" }
 	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
@@ -76,11 +90,38 @@ export type Command =
 	| ({ kind: "propose" } & Proposal)
 	| { kind: "finish"; report: string }
 	| {
+			kind: "arena";
+			arenaKind: ArenaKind;
+			task?: string;
+			tasks?: string[];
+			rubric?: string;
+	  }
+	| {
 			kind: "judge";
 			base: string;
 			scores: { candidate: string; score: number }[];
 			report: string;
 	  };
+function arenaBrief({
+	arenaKind: kind,
+	task,
+	tasks,
+	rubric,
+}: Extract<Command, { kind: "arena" }>): ArenaBrief {
+	if (choosingKind(kind)) {
+		if (tasks)
+			throw new Refused(
+				"Choosing arenas do not take tasks. Use a shared task.",
+			);
+		if (!task || !rubric)
+			throw new Refused("Choosing arenas require a task and rubric.");
+		return { kind, task, rubric };
+	}
+	if (rubric) throw new Refused("Gathering arenas do not take a rubric.");
+	if (task && !tasks) return { kind, task };
+	if (tasks && !task) return { kind, tasks };
+	throw new Refused("Gathering arenas need either task or tasks, not both.");
+}
 export async function publish(
 	tx: Tx,
 	id: WorkId,
@@ -152,12 +193,12 @@ export async function publish(
 		return;
 	}
 	if (command.kind === "judge") {
-		const { arena } = work.design;
 		if (
 			seat.role !== "judge" ||
 			work.delivery.at === "closed" ||
-			!arena?.running ||
-			arena.n !== stamp ||
+			!Object.values(work.activeArenas ?? {}).some(
+				(arena) => arena.n === stamp,
+			) ||
 			seat.judgement
 		)
 			throw new Refused("This judge no longer owns the arena.");
@@ -183,6 +224,19 @@ export async function publish(
 	)
 		throw new Refused("Not the active desk.");
 	const current = seat.stamp;
+	if (command.kind === "arena")
+		return transition(
+			tx,
+			id,
+			{
+				kind: "arena",
+				lead: from === id ? "designer" : "coordinator",
+				brief: arenaBrief(command),
+				stamp,
+			},
+			now,
+			current,
+		);
 	if (command.kind === "route") {
 		const { item, action, note } = command;
 		const row = await itemAt(tx, item);
@@ -417,26 +471,33 @@ export async function transition(
 					);
 				} else if (a.procedure.kind === "arena") {
 					const config = await options.read(tx);
-					if (
-						seatOptions.filter((key) => config[key]).length < 2 ||
-						!config.judge ||
-						!config.challenger
-					)
+					const { brief } = a.procedure;
+					const seats = configuredSeats(brief.kind, config);
+					if (!seats.length)
 						throw new Refused(
-							"Configure at least two of seat_1, seat_2, seat_3, plus judge and challenger.",
+							`Configure ${seatOptions(brief.kind).join(", ")} to run this kind.`,
+						);
+					if ("tasks" in brief && brief.tasks.length > seats.length)
+						throw new Refused(
+							`This arena has ${seats.length} configured seats. Give at most one task per seat.`,
 						);
 					await tx.createTask(
 						arena,
 						{ by: a.procedure, root: doc.root, config },
 						place,
 					);
-				} else if (a.procedure.kind === "challenge")
+				} else if (a.procedure.kind === "challenge") {
+					const config = await options.read(tx);
+					if (!config.challenger)
+						throw new Refused(
+							"Configure challenger before proposing an architecture result for owner review.",
+						);
 					await tx.createTask(
 						challenge,
-						{ by: a.procedure, root: doc.root },
+						{ by: a.procedure, root: doc.root, config },
 						place,
 					);
-				else if (a.procedure.kind === "close")
+				} else if (a.procedure.kind === "close")
 					await tx.createTask(close, { work: id }, place);
 				else throw Error(`Unsupported procedure: ${a.procedure.kind}`);
 				break;
@@ -486,8 +547,11 @@ export async function completeArena(
 	now: number,
 ) {
 	const work = await tx.doc(WorkDoc, id);
-	const arena = work.design.arena;
-	if (work.delivery.at === "closed" || arena?.n !== n || !arena.running) return;
+	if (
+		work.delivery.at === "closed" ||
+		work.activeArenas?.[result.lead]?.n !== n
+	)
+		return;
 	const entry = await tx.appendEntry(ArenaEntry, id, { data: result });
 	await transition(
 		tx,
@@ -516,7 +580,7 @@ export async function spawn(
 		{
 			kind: "filed",
 			item: origin.item,
-			text: `Ground a new work for this backlog item.\n\n${text}`,
+			text: backlogInput({ item: text }),
 		},
 		now,
 	);

@@ -41,7 +41,7 @@ const call = (name: string, args: JsonObject) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const grounded = {
 	name: "Export books",
-	playbook: "feature",
+	playbook: "refactoring",
 	route: "precedent",
 };
 const idle = fauxAssistantMessage("Waiting for the owner.");
@@ -69,6 +69,9 @@ async function setup(
 		coordinator: "faux/c",
 		worker: "faux/w",
 		verifier: "other/v",
+		architecture_seat_1: "seat/one",
+		architecture_seat_2: "seat/two",
+		architecture_judge: "judge/model",
 	};
 	await commit((tx) => options.set(tx, opts));
 	const root = await h.root(ctx, { agent: { ...(await commit(entry)), cwd } });
@@ -257,7 +260,7 @@ test("review guidance distinguishes the Ground choice from successful designer r
 	]);
 	assert.equal(
 		(await s.ask("design")).text.split("\n").filter(Boolean)[1],
-		"Guidance: playbook feature, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
+		"Guidance: playbook refactoring, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
 	);
 	await s.answer(
 		"design",
@@ -783,9 +786,14 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	assert.ok(agent.tools && "remove" in agent.tools);
 	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
 	assert.ok(agent.tools.remove.some((t) => t.name === "ask"));
+	assert.match(agent.instructions!, /`arena`/);
+	assert.match(
+		settings("verifier", o, null, extension).instructions!,
+		/Follow the `verify` playbook[\s\S]+# Verify/i,
+	);
 	assert.ok(
 		Array.isArray(
-			settings("seat", { ...o, seat_1: "p/m" }, null, extension).extensions,
+			settings("seat", o, null, extension, "architecture_seat_1").extensions,
 		),
 	);
 });
@@ -794,13 +802,10 @@ test("Ground requires a project directory and independent providers", async (t) 
 	const s = await setup(t, null);
 	await s.run(call("ground", grounded), idle);
 	assert.ok(!(await s.work())?.root);
-	for (const invalid of [
-		{ verifier: "faux/v" },
-		{ seat_1: "p/1", seat_2: "p/2" },
-	])
-		await assert.rejects(
-			s.commit((tx) => options.set(tx, { ...s.opts, ...invalid })),
-		);
+	await assert.rejects(
+		s.commit((tx) => options.set(tx, { ...s.opts, verifier: "faux/v" })),
+		/Worker and verifier must use different providers/,
+	);
 });
 
 test("only the shell opens mutable work drafts and the machine imports only types", async () => {

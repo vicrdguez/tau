@@ -15,6 +15,7 @@ import { Git, nodeExec } from "./repo/git.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
+	arenaKinds,
 	BasisEntry,
 	InputEntry,
 	ReceiptDoc,
@@ -284,10 +285,15 @@ export const tools = [
 	),
 	keelTool(
 		"arena",
-		"Compare independent designs for this question under one rubric.",
-		obj({ question: words, rubric: words }),
-		"Arena started. Keel will deliver the candidates and judgement.",
-		(a) => ({ kind: "arena", ...a }),
+		"Compare independent candidates (architecture or implementation) or gather independent answers (interrogate or explore). Choosing takes a shared task and rubric. Gathering takes a shared task or separate tasks.",
+		obj({
+			kind: oneOf(arenaKinds),
+			task: opt(words),
+			tasks: opt(arr(words, { minItems: 1 })),
+			rubric: opt(words),
+		}),
+		"Arena started. Keel will deliver the result here.",
+		({ kind: arenaKind, ...a }) => ({ kind: "arena", arenaKind, ...a }),
 	),
 	keelTool(
 		"judge",

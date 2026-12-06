@@ -4,6 +4,7 @@ import { handoverItems, originText } from "./backlog.ts";
 import type { Action } from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
+	ArenaEntry,
 	type ArenaResult,
 	BasisEntry,
 	type Binding,
@@ -120,6 +121,29 @@ function handoverGuidance(w: Work) {
 	});
 	return lines.length ? ["Guidance read", ...lines].join("\n") : "";
 }
+async function arenaSummary(tx: Tx, w: Work) {
+	const lines = await Promise.all(
+		(w.arenas ?? []).map(async (id) => {
+			const { lead, brief, attempts, judgement } = (await tx.entry(
+				ArenaEntry,
+				id,
+			))!.data;
+			const seats = [
+				...new Map(attempts.map(({ seat, model }) => [seat, model])),
+			]
+				.map(([seat, model]) => `${seat} (${model})`)
+				.join(", ");
+			const pick =
+				"rubric" in brief
+					? judgement
+						? `judge pick ${judgement.base}`
+						: "no judge pick"
+					: "answers only";
+			return `- ${brief.kind} by ${lead} · ${seats} · ${pick}`;
+		}),
+	);
+	return lines.length ? ["Arenas", ...lines].join("\n") : "";
+}
 export async function reviewText(
 	tx: Tx,
 	work: WorkId,
@@ -142,6 +166,7 @@ export async function reviewText(
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
 		await originText(tx, w.origin),
 		reviewGuidance(w),
+		await arenaSummary(tx, w),
 		changes,
 		notes && `Owner notes\n${notes}`,
 		report && `Challenger\n${report}`,
@@ -194,6 +219,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
 					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
 				designs.join("\n"),
+				await arenaSummary(tx, w),
 				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
 				["Verification:", ...proofs].join("\n"),
 				handoverGuidance(w),
@@ -221,11 +247,6 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 			return { title: `${name} · stuck`, text: b.reason };
 	}
 }
-export const arenaFrame = ({
-	question,
-	rubric,
-}: Pick<ArenaResult, "question" | "rubric">) =>
-	`Question\n${question}\n\nRubric\n${rubric}`;
 export const candidatesByLetter = (attempts: ArenaResult["attempts"]) =>
 	attempts
 		.flatMap(({ label, answer }) => (label ? [`## ${label}\n${answer}`] : []))
@@ -335,15 +356,18 @@ export async function renderMessage(
 			return `Full build ${m.outcome}: ${m.text}`;
 		case "arena_done":
 			return [
-				`Arena ${m.n}`,
+				`Arena ${m.n} · ${m.result.brief.kind}`,
 				...m.result.attempts.map(
 					({ label, seat, model, conversation, answer, error }) =>
-						`## ${label ?? "Failed attempt"} (${seat}, ${model}, conversation ${conversation})\n${answer ?? error}`,
+						`## ${label ?? (answer === null ? "Failed attempt" : "Answer")} (${seat}, ${model}, conversation ${conversation})\n${answer ?? error}`,
 				),
-				m.result.attempts.some(({ label }) => label)
-					? scorecard(m.result)
-					: "No candidate answered. Run another arena before proposing.",
-			].join("\n\n");
+				"rubric" in m.result.brief &&
+					(m.result.attempts.some(({ label }) => label)
+						? scorecard(m.result)
+						: "No candidate answered."),
+			]
+				.filter(Boolean)
+				.join("\n\n");
 		case "challenged":
 			return `The owner's review is open.\n\nChallenger\n${m.report}`;
 		case "answered": {
