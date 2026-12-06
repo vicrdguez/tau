@@ -37,7 +37,7 @@ export type MergeResult =
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
-	| { kind: "landed"; landed: Landed; took?: Took | null; review?: string }
+	| { kind: "landed"; landed: Landed; took?: Took | null }
 	| {
 			kind: "returned";
 			reason: "conflict" | "checks_failed" | "blocked";
@@ -75,7 +75,7 @@ type Command =
 	| { kind: "unpark"; item: ItemId; text: string }
 	| { kind: "assign"; task: EntryId; worker?: string; text: string }
 	| { kind: "merge"; worker: string }
-	| { kind: "finish" };
+	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
 	| { kind: "filed"; item: ItemId; text: string }
@@ -124,7 +124,7 @@ type Basis =
 	| Of<"ask" | "unpark" | "request_cancel">
 	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
 	| { kind: "stuck"; reason: string }
-	| { kind: "handover"; landed: Landed; review?: string };
+	| { kind: "handover" };
 export type Action =
 	| { do: "stamp"; stamp: number }
 	| {
@@ -629,6 +629,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				return refuse(
 					"Finish needs a merged, settled build with no merge in flight.",
 				);
+			d.build.report = e.report;
 			w.delivery = {
 				at: "verify",
 				build: d.build,
@@ -688,15 +689,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };
-				ask(
-					"handover",
-					{
-						kind: "handover",
-						landed: r.landed,
-						...(r.review && { review: r.review }),
-					},
-					["accept", "reject"],
-				);
+				ask("handover", { kind: "handover" }, ["accept", "reject"]);
 			} else {
 				const b = d.build;
 				if (r.kind === "obstructed") {

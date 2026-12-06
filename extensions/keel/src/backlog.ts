@@ -58,18 +58,32 @@ async function filedBy(tx: Tx, { from, role }: { from: WorkId; role: Filer }) {
 export async function describeItem(
 	tx: Tx,
 	entry: Awaited<ReturnType<typeof filing>>,
-	{ agent = false, preview = false } = {},
+	{
+		agent = false,
+		preview = false,
+	}: { agent?: boolean; preview?: boolean | "sentence" } = {},
 ) {
 	const { conversationId: c, id, data } = entry;
 	const { item, text, evidence } = data;
 	const excerpt =
-		preview && text.length > 400 ? text.slice(0, 400) + "…" : text;
+		preview === "sentence"
+			? firstSentence(text)
+			: preview && text.length > 400
+				? text.slice(0, 400) + "…"
+				: text;
 	const pointer = agent
 		? ` (entry ${id} in #${c}; filed at entry ${evidence} in #${c})`
 		: "";
-	return `Item ${item}, ${await filedBy(tx, data)}${pointer}\n${excerpt}`;
+	const separator = preview === "sentence" ? ": " : "\n";
+	return `Item ${item}, ${await filedBy(tx, data)}${pointer}${separator}${excerpt}`;
 }
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const firstSentence = (text: string) =>
+	sentences
+		.segment(text.replace(/\s+/g, " ").trim())
+		[Symbol.iterator]()
+		.next()
+		.value?.segment.trim() ?? "";
 export async function originText(tx: Tx, origin: Origin | undefined) {
 	if (!origin) return "";
 	const row = (await itemAt(tx, origin.item))!;
@@ -85,11 +99,7 @@ export async function originText(tx: Tx, origin: Origin | undefined) {
 	const split = row.notes.find((n) => n.action === "split")!;
 	const router =
 		split.by === data.from ? "that work" : await workRef(tx, split.by);
-	const note = sentences
-		.segment(split.note.replace(/\s+/g, " ").trim())
-		[Symbol.iterator]()
-		.next()
-		.value?.segment.trim();
+	const note = firstSentence(split.note);
 	return `${from} Split into its own design by ${router}'s designer: ${note}`;
 }
 export async function browse(
@@ -126,21 +136,14 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 			!("work" in routing && routing.work === work)
 		)
 			continue;
-		lines.push(
-			[
-				await describeItem(tx, entry),
-				...(await Promise.all(
-					notes.map(
-						async (n) => `${await workRef(tx, n.by)}: ${n.action}: ${n.note}`,
-					),
-				)),
-				"work" in routing
-					? `${routing.status} by ${await workRef(tx, routing.work)}`
-					: routing.status,
-			].join("\n"),
-		);
+		const filer = await describeItem(tx, entry, { preview: "sentence" });
+		const status =
+			routing.status === "taken"
+				? `taken by ${await workRef(tx, routing.work)}`
+				: routing.status;
+		lines.push(`- ${filer} · ${status}`);
 	}
-	return lines.length ? `Backlog items\n${lines.join("\n\n")}` : "";
+	return lines.length ? `## Filed during this work\n\n${lines.join("\n")}` : "";
 }
 export async function settleItems(
 	tx: Tx,

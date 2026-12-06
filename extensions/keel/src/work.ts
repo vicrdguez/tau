@@ -24,6 +24,7 @@ export const routeActions = ["build", "take", "park", "split", "drop"] as const;
 export type RouteAction = (typeof routeActions)[number];
 export type Desk = "designer" | "coordinator";
 export type Role = (typeof all)[number];
+export type GuidanceKind = "principle" | "playbook";
 export type Filer = Role | "owner";
 const designer = ["designer"] as const,
 	coordinator = ["coordinator"] as const;
@@ -110,6 +111,7 @@ export type WorkerRecord = {
 };
 export type Build = {
 	proofs?: EntryId[];
+	report?: EntryId;
 	fullPass?: Sha;
 	repo: RepoInfo;
 	branch: BranchName;
@@ -158,6 +160,7 @@ export type Work = {
 	name: string;
 	origin?: Origin;
 	lastReview?: DecisionId;
+	guidance: { role: Role; kind: GuidanceKind; name: string }[];
 	seq: number;
 	started: number;
 	design: Design;
@@ -180,6 +183,7 @@ export const WorkDoc = defineDoc<Work>({
 	initial: () => ({
 		root: "",
 		name: "",
+		guidance: [],
 		seq: 0,
 		started: 0,
 		design: {
@@ -226,9 +230,15 @@ export const ReceiptDoc = defineDoc<{
 	initial: () => ({ reply: null, isError: false, terminate: false }),
 	checkpointWhen: () => true,
 });
-export const DocumentEntry = defineEntry<{ text: string }>("keel.document");
+export type Proposal = { text: string; details?: string };
+export const DocumentEntry = defineEntry<Proposal>("keel.document");
 export const TaskEntry = defineEntry<{ text: string }>("keel.task");
-export const ProofEntry = defineEntry<{ text: string }>("keel.proof");
+export const ReportEntry = defineEntry<{ text: string }>("keel.report");
+export const ProofEntry = defineEntry<{
+	subject: `merge of ${string}` | "full build" | "landing";
+	outcome: "pass" | "block";
+	verifier: ConversationId;
+}>("keel.proof");
 export const ItemEntry = defineEntry<{
 	text: string;
 	item: ItemId;
