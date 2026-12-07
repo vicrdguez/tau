@@ -358,8 +358,8 @@ export async function renderMessage(
 			return [
 				`Arena ${m.n} · ${m.result.brief.kind}`,
 				...m.result.attempts.map(
-					({ label, seat, model, conversation, answer, error }) =>
-						`## ${label ?? (answer === null ? "Failed attempt" : "Answer")} (${seat}, ${model}, conversation ${conversation})\n${answer ?? error}`,
+					({ job, label, seat, model, conversation, answer, error }) =>
+						`## ${label ?? (answer === null ? "Failed attempt" : "Answer")} (${seat === "explorer" ? `task ${job}, ` : ""}${seat}, ${model}, conversation ${conversation})\n${answer ?? error}`,
 				),
 				"rubric" in m.result.brief &&
 					(m.result.attempts.some(({ label }) => label)

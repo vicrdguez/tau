@@ -17,7 +17,7 @@ import { candidatesByLetter, scorecard } from "../messages.ts";
 import {
 	configuredSeats,
 	type KeelOptions,
-	type SeatOption,
+	type SeatModel,
 } from "../options.ts";
 import { settings } from "../roles.ts";
 import { completeArena, Refused, transition, workTitle } from "../shell.ts";
@@ -38,14 +38,11 @@ const judgeInput = prose(dir, "judge-input.md", [
 	"candidates",
 ]);
 const challengeInput = prose(dir, "challenger-input.md", [
-	"task",
-	"rubric",
-	"candidates",
-	"scorecard",
+	"arenas",
 	"proposal",
 ]);
 
-type SeatPrompt = { seat: SeatOption; task: string };
+type SeatPrompt = { seat: SeatModel; task: string; job: number };
 type Input<K extends "arena" | "challenge"> = {
 	by: Extract<Procedure, { kind: K }>;
 	root: string;
@@ -105,11 +102,10 @@ async function seats(
 							role: "seat",
 							stamp: by.n,
 						});
-						await setConversationName(
-							tx,
-							id,
-							`seat ${selected[i]!.seat.at(-1)} · ${name}`,
-						);
+						const { seat, job } = selected[i]!;
+						const label =
+							seat === "explorer" ? `explorer ${job}` : `seat ${seat.at(-1)}`;
+						await setConversationName(tx, id, `${label} · ${name}`);
 					}
 				},
 			},
@@ -215,15 +211,27 @@ export const arena = once<Input<"arena">>(
 	async ({ input }, r, ctx) => {
 		const { by, config } = input;
 		const { brief } = by;
-		const roster = configuredSeats(brief.kind, config).flatMap((seat, i) => {
-			const task = "tasks" in brief ? brief.tasks[i] : brief.task;
-			return task === undefined ? [] : [{ seat, task }];
-		});
-		let joined: DispatchResult[];
+		const roster: SeatPrompt[] =
+			brief.kind === "explore"
+				? ("tasks" in brief ? brief.tasks : [brief.task]).map((task, i) => ({
+						seat: "explorer",
+						task,
+						job: i + 1,
+					}))
+				: configuredSeats(brief.kind, config).flatMap((seat, i) => {
+						const task = "tasks" in brief ? brief.tasks[i] : brief.task;
+						return task === undefined ? [] : [{ seat, task, job: i + 1 }];
+					});
+		const identify = (results: DispatchResult[], prompts: SeatPrompt[]) =>
+			results.map((result, i) => {
+				const { job, seat } = prompts[i]!;
+				return { ...result, job, model: config[seat]! };
+			});
+		let joined: ReturnType<typeof identify>;
 		try {
-			joined = await seats(r, input, roster, ctx);
-			const selected = roster.filter(({ seat }) =>
-				joined.some((a) => a.seat === seat && a.error !== null),
+			joined = identify(await seats(r, input, roster, ctx), roster);
+			const selected = joined.flatMap(({ job, error }) =>
+				error === null ? [] : [roster[job - 1]!],
 			);
 			if (selected.length) {
 				const retry = await commit(r, ctx, async (tx) => {
@@ -238,16 +246,17 @@ export const arena = once<Input<"arena">>(
 				const {
 					state: { outcome },
 				} = await r.waitForTask(retry, ctx);
-				if (outcome.status === "completed") joined.push(...outcome.result);
+				if (outcome.status === "completed")
+					joined.push(...identify(outcome.result, selected));
 			}
 		} catch (error) {
 			return block(r, by, error, ctx);
 		}
 		if (!joined.length) return r.commit(() => terminal(null), ctx);
+		if (brief.kind === "explore") joined.sort((a, b) => a.job - b.job);
 		let letter = 0;
 		const attempts = joined.map((a) => ({
 			...a,
-			model: config[a.seat as SeatOption]!,
 			label:
 				a.answer === null || !("rubric" in brief) ? null : "ABC"[letter++]!,
 		}));
@@ -294,22 +303,26 @@ export const challenge = once<Input<"challenge">>(
 		const { by } = input;
 		let report: string;
 		try {
-			const arena = (await r.entry(ArenaEntry, by.result, ctx))!.data;
+			const ids = "results" in by ? by.results : [by.result];
+			const arenas = await Promise.all(
+				ids.map(async (id) => {
+					const arena = (await r.entry(ArenaEntry, id, ctx))?.data;
+					if (!arena || arena.brief.kind !== "architecture")
+						throw Error("The challenger needs an architecture arena.");
+					return `${judgeInput({
+						task: arena.brief.task,
+						rubric: arena.brief.rubric,
+						candidates:
+							candidatesByLetter(arena.attempts) || "No candidate answered.",
+					})}\n\n${scorecard(arena)}`;
+				}),
+			);
 			const proposal = (await r.entry(DocumentEntry, by.proposal, ctx))!.data
 				.text;
-			const { brief } = arena;
-			if (!("rubric" in brief))
-				throw Error("The challenger needs an architecture arena.");
 			const { result } = await single(
 				r,
 				input,
-				challengeInput({
-					task: brief.task,
-					rubric: brief.rubric,
-					candidates: candidatesByLetter(arena.attempts),
-					scorecard: scorecard(arena),
-					proposal,
-				}),
+				challengeInput({ arenas: arenas.join("\n\n---\n\n"), proposal }),
 				[],
 				ctx,
 			);

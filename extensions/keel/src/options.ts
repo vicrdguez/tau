@@ -23,19 +23,19 @@ const stored = projectOptions(
 		interrogate_seat_1: optional,
 		interrogate_seat_2: optional,
 		interrogate_seat_3: optional,
-		explore_seat_1: optional,
-		explore_seat_2: optional,
-		explore_seat_3: optional,
+		explorer: optional,
 		challenger: optional,
 		base: str({ minLength: 1, default: "main" }),
 		trunk: str({ minLength: 1, default: "trunk" }),
 	}),
 );
-export type SeatOption = `${ArenaKind}_seat_${1 | 2 | 3}`;
+type SeatedKind = Exclude<ArenaKind, "explore">;
+type SeatOption = `${SeatedKind}_seat_${1 | 2 | 3}`;
+export type SeatModel = SeatOption | "explorer";
 export type JudgeOption = `${ChoosingKind}_judge`;
-export const seatOptions = (kind: ArenaKind): SeatOption[] =>
+export const seatOptions = (kind: SeatedKind): SeatOption[] =>
 	([1, 2, 3] as const).map<SeatOption>((n) => `${kind}_seat_${n}`);
-export const configuredSeats = (kind: ArenaKind, o: Partial<KeelOptions>) =>
+export const configuredSeats = (kind: SeatedKind, o: Partial<KeelOptions>) =>
 	seatOptions(kind).filter((key) => o[key]);
 export const choosingKind = (kind: ArenaKind): kind is ChoosingKind =>
 	kind === "architecture" || kind === "implementation";

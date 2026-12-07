@@ -285,7 +285,7 @@ export const tools = [
 	),
 	keelTool(
 		"arena",
-		"Compare independent candidates (architecture or implementation) or gather independent answers (interrogate or explore). Choosing takes a shared task and rubric. Gathering takes a shared task or separate tasks.",
+		"Compare independent candidates (architecture or implementation) or gather independent answers (interrogate or explore). Choosing takes a shared task and rubric. Interrogate takes a shared task or one per configured seat. Explore runs one explorer per task on the explorer model.",
 		obj({
 			kind: oneOf(arenaKinds),
 			task: opt(words),

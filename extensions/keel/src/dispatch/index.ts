@@ -71,14 +71,8 @@ export async function fanOut<J extends DispatchJob>(
 	ctx: Context,
 	onChildren?: (ids: ConversationId[], ctx: Context) => Promise<void>,
 ): Promise<DispatchResult[]> {
-	if (
-		jobs.length < 1 ||
-		jobs.length > MAX_JOBS ||
-		jobs.some((j) => !j.seat.trim() || !j.question.trim())
-	)
-		throw new Error(
-			`Give 1 to ${MAX_JOBS} dispatch jobs with a seat and a question.`,
-		);
+	if (!jobs.length || jobs.some((j) => !j.seat.trim() || !j.question.trim()))
+		throw new Error("Give dispatch jobs with a seat and a question.");
 	const requestId = (index: number) => `dispatch:${owner.taskId}:${index}`;
 	const planned = await owner.commit(async (tx) => {
 		const caller = await tx.conversation(owner.conversationId);

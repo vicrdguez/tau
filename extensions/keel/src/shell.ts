@@ -196,9 +196,7 @@ export async function publish(
 		if (
 			seat.role !== "judge" ||
 			work.delivery.at === "closed" ||
-			!Object.values(work.activeArenas ?? {}).some(
-				(arena) => arena.n === stamp,
-			) ||
+			!work.activeArenas[stamp] ||
 			seat.judgement
 		)
 			throw new Refused("This judge no longer owns the arena.");
@@ -441,8 +439,8 @@ export async function transition(
 								? b.coordinator
 								: b.workers[a.to.worker]?.conversation);
 				if (!to) throw Error("Missing recipient");
-				const seat = await tx.doc(SeatDoc, to);
-				seat.stamp = a.stamp;
+				const arenaResult = a.message.kind === "arena_done";
+				if (!arenaResult) (await tx.doc(SeatDoc, to)).stamp = a.stamp;
 				const key = `keel:${id}:input:${a.stamp}`;
 				const input = {
 					work: id,
@@ -451,6 +449,7 @@ export async function transition(
 					key,
 					text: a.text,
 					about: a.about,
+					...(arenaResult && { arenaResult }),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
 				};
 				await tx.createTask(message, input, place);
@@ -472,15 +471,20 @@ export async function transition(
 				} else if (a.procedure.kind === "arena") {
 					const config = await options.read(tx);
 					const { brief } = a.procedure;
-					const seats = configuredSeats(brief.kind, config);
-					if (!seats.length)
-						throw new Refused(
-							`Configure ${seatOptions(brief.kind).join(", ")} to run this kind.`,
-						);
-					if ("tasks" in brief && brief.tasks.length > seats.length)
-						throw new Refused(
-							`This arena has ${seats.length} configured seats. Give at most one task per seat.`,
-						);
+					if (brief.kind === "explore") {
+						if (!config.explorer)
+							throw new Refused("Configure explorer to run an explore arena.");
+					} else {
+						const seats = configuredSeats(brief.kind, config);
+						if (!seats.length)
+							throw new Refused(
+								`Configure ${seatOptions(brief.kind).join(", ")} to run this kind.`,
+							);
+						if ("tasks" in brief && brief.tasks.length > seats.length)
+							throw new Refused(
+								`This arena has ${seats.length} configured seats. Give at most one task per seat.`,
+							);
+					}
 					await tx.createTask(
 						arena,
 						{ by: a.procedure, root: doc.root, config },
@@ -539,6 +543,9 @@ export async function transition(
 				break;
 		}
 }
+export async function workIsOpen(tx: Tx, id: WorkId) {
+	return (await tx.doc(WorkDoc, id)).delivery.at !== "closed";
+}
 export async function completeArena(
 	tx: Tx,
 	id: WorkId,
@@ -547,9 +554,11 @@ export async function completeArena(
 	now: number,
 ) {
 	const work = await tx.doc(WorkDoc, id);
+	const active = work.activeArenas[n];
 	if (
 		work.delivery.at === "closed" ||
-		work.activeArenas?.[result.lead]?.n !== n
+		active?.lead !== result.lead ||
+		active.kind !== result.brief.kind
 	)
 		return;
 	const entry = await tx.appendEntry(ArenaEntry, id, { data: result });
