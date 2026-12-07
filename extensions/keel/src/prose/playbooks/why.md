@@ -42,7 +42,7 @@ Map each available MCP to one evidence category:
 
 Source control is always available through git and `gh`. For the other six, classify using the MCP name, server instructions, tool names, and resource descriptors. If an MCP could fit more than one category, choose the one matching its primary evidence. Record ambiguous cases in the coverage map.
 
-Call `arena` with kind `explore` and one task per category that has a matching MCP, each seat owning exactly one tool or MCP. Don't ask one agent to cover multiple MCPs. When categories outnumber the configured `explore` seats, run another arena for the rest. With no seats configured, investigate each category yourself in turn.
+Call `arena` with kind `explore` and one task per category that has a matching MCP, each seat owning exactly one tool or MCP. Don't ask one agent to cover multiple MCPs. Send as many tasks as needed; they all run on the `explorer` model. If `explorer` is not configured, investigate each category yourself in turn.
 
 Write each investigator's task in your own words with the placeholders of the `why/investigator-prompt` playbook filled in, and tell the seat to load that playbook, plus:
 - the category playbook for the selected MCP, adapted from the examples in the `why/source-playbook` playbook
