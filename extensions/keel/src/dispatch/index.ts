@@ -5,20 +5,15 @@ import {
 	type ConversationId,
 	configure,
 	defineDoc,
-	defineTool,
 	type Extension,
 	type SubmissionDraft,
 	type ToolExecutionApi,
 	type ToolRegistration,
 	type Tx,
 } from "tau/durable";
-import { arr, obj, str } from "tau/schema";
 import { submissionFailure } from "./failure.ts";
 
-const MAX_JOBS = 8;
-const TOOL = "dispatch";
-
-export type DispatchJob = {
+type DispatchJob = {
 	seat: string;
 	question: string;
 	entry?: NonNullable<Extract<SubmissionDraft, { type: "input" }>["entry"]>;
@@ -40,18 +35,9 @@ type DispatchOwner = Pick<
 	"taskId" | "conversationId" | "commit" | "conversation"
 >;
 export type DispatchRoster<J extends DispatchJob = DispatchJob> = {
-	resolve(
-		tx: Tx,
-		caller: ConversationId,
-		job: J,
-		index: number,
-	): Seat | undefined | Promise<Seat | undefined>;
-	created?(tx: Tx, children: readonly ConversationId[]): Promise<void>;
+	resolve(job: J): Seat;
+	created(tx: Tx, children: readonly ConversationId[]): Promise<void>;
 };
-
-export type DispatchAdmission<J extends DispatchJob> =
-	| DispatchRoster<J>
-	| ((tx: Tx, caller: ConversationId) => Promise<DispatchRoster<J>>);
 
 type PlannedJob = DispatchJob & { conversation: ConversationId };
 const planDoc = defineDoc<{ jobs: PlannedJob[] }>({
@@ -66,10 +52,9 @@ const planDoc = defineDoc<{ jobs: PlannedJob[] }>({
 /** One foreground batch per owner task. The plan pins ordering and child IDs in the creation commit. */
 export async function fanOut<J extends DispatchJob>(
 	owner: DispatchOwner,
-	admit: DispatchAdmission<J>,
+	roster: DispatchRoster<J>,
 	jobs: readonly J[],
 	ctx: Context,
-	onChildren?: (ids: ConversationId[], ctx: Context) => Promise<void>,
 ): Promise<DispatchResult[]> {
 	if (!jobs.length || jobs.some((j) => !j.seat.trim() || !j.question.trim()))
 		throw new Error("Give dispatch jobs with a seat and a question.");
@@ -78,10 +63,6 @@ export async function fanOut<J extends DispatchJob>(
 		const caller = await tx.conversation(owner.conversationId);
 		if (!caller || caller.owner)
 			throw new Error("A child conversation cannot dispatch.");
-		const roster =
-			typeof admit === "function"
-				? await admit(tx, owner.conversationId)
-				: admit;
 		const stored = await tx.doc(planDoc, owner.taskId);
 		if (stored.jobs.length) {
 			if (
@@ -92,7 +73,7 @@ export async function fanOut<J extends DispatchJob>(
 				)
 			)
 				throw new Error("This task already owns a different dispatch batch.");
-			await roster.created?.(
+			await roster.created(
 				tx,
 				stored.jobs.map(({ conversation }) => conversation),
 			);
@@ -110,20 +91,7 @@ export async function fanOut<J extends DispatchJob>(
 			return stored.jobs.map((job) => ({ ...job }));
 		}
 		// Resolve the whole permitted roster before making any table writes.
-		const seats: { job: DispatchJob; settings: Seat }[] = [];
-		for (const [index, job] of jobs.entries()) {
-			const settings = await roster.resolve(
-				tx,
-				owner.conversationId,
-				job,
-				index,
-			);
-			if (!settings)
-				throw new Error(`Dispatch seat not available: ${job.seat}`);
-			if (settings.tools.some(({ name }) => name === TOOL))
-				throw new Error("Dispatch seats cannot have the dispatch tool.");
-			seats.push({ job, settings });
-		}
+		const seats = jobs.map((job) => ({ job, settings: roster.resolve(job) }));
 		const planned: PlannedJob[] = [];
 		for (const {
 			job: { seat, question, entry },
@@ -142,17 +110,13 @@ export async function fanOut<J extends DispatchJob>(
 			);
 			planned.push({ seat, question, conversation, ...(entry && { entry }) });
 		}
-		await roster.created?.(
+		await roster.created(
 			tx,
 			planned.map(({ conversation }) => conversation),
 		);
 		stored.jobs = planned;
 		return planned;
 	}, ctx);
-	await onChildren?.(
-		planned.map(({ conversation }) => conversation),
-		ctx,
-	);
 	return Promise.all(
 		planned.map(
 			async (
@@ -205,30 +169,4 @@ export async function fanOut<J extends DispatchJob>(
 			},
 		),
 	);
-}
-
-export function dispatchTool(roster: DispatchAdmission<DispatchJob>) {
-	return defineTool({
-		name: TOOL,
-		description: `Give up to ${MAX_JOBS} independent questions to available seats. Join their answers or failures in the same order.`,
-		parameters: obj({
-			jobs: arr(
-				obj({ seat: str({ minLength: 1 }), question: str({ minLength: 1 }) }),
-				{ minItems: 1, maxItems: MAX_JOBS },
-			),
-		}),
-		callers: ["model"],
-		replay: "safe",
-		executionMode: "sequential",
-		async execute({ jobs }, api, ctx) {
-			const results = await fanOut(
-				api,
-				roster,
-				jobs,
-				ctx,
-				(children, context) => api.details({ children }, context),
-			);
-			return { output: [{ type: "text", text: JSON.stringify(results) }] };
-		},
-	});
 }

@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import { role } from "tau";
+import { type Context, BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
+	type ConversationId,
 	createRegistry,
+	defineDoc,
 	defineExtension,
+	defineTask,
 	defineTool,
 	MemoryStorage,
+	openNodeSqliteStorage,
+	type Storage,
+	type TaskId,
+	type Tx,
 } from "tau/durable";
-import { compile, obj } from "tau/schema";
+import { obj } from "tau/schema";
 import {
 	createModels,
 	fauxAssistantMessage,
@@ -16,15 +27,36 @@ import {
 	openStore,
 } from "tau/testing";
 import {
-	type DispatchJob,
 	type DispatchResult,
-	dispatchTool,
+	type DispatchRoster,
 	fanOut,
 } from "../src/dispatch/index.ts";
 import { latch } from "./toy.ts";
 
-async function stopped(signal: AbortSignal | undefined): Promise<never> {
-	assert.ok(signal);
+type Job = { seat: string; question: string };
+const jobs = [
+	{ seat: "slow", question: "first question" },
+	{ seat: "quick", question: "second question" },
+] satisfies [Job, Job];
+const round = defineTool({
+	name: "round_probe",
+	description: "Complete one tool round",
+	parameters: obj({}),
+	async execute() {
+		return {};
+	},
+});
+const callerOnly = defineTool({ ...round, name: "caller_probe" });
+const seatTools = defineExtension({
+	name: "dispatch-probes",
+	tools: [round, callerOnly],
+});
+const toolRound = (i: number) =>
+	fauxAssistantMessage([fauxToolCall(round.name, {}, { id: `round-${i}` })], {
+		stopReason: "toolUse",
+	});
+
+function stopped(signal: AbortSignal): Promise<never> {
 	signal.throwIfAborted();
 	return new Promise((_, reject) =>
 		signal.addEventListener("abort", () => reject(signal.reason), {
@@ -33,168 +65,211 @@ async function stopped(signal: AbortSignal | undefined): Promise<never> {
 	);
 }
 
-const jobs = [
-	{ seat: "slow", question: "first question" },
-	{ seat: "quick", question: "second question" },
-] satisfies [DispatchJob, DispatchJob];
-async function setup(t: TestContext) {
-	const registry = createRegistry();
+async function setup(
+	t: TestContext,
+	{
+		storage = new MemoryStorage(),
+		now = Date.now,
+		beforeComplete,
+	}: {
+		storage?: Storage;
+		now?: () => number;
+		beforeComplete?: (signal: AbortSignal) => Promise<void>;
+	} = {},
+) {
+	const slow = fauxProvider({
+		provider: "slow",
+		models: [{ id: "slow-model", reasoning: true }],
+	});
+	const quick = fauxProvider({
+		provider: "quick",
+		models: [{ id: "quick-model", reasoning: true }],
+	});
 	const models = createModels();
-	const parent = fauxProvider({ provider: "parent" });
-	const slow = fauxProvider({ provider: "slow" });
-	const quick = fauxProvider({ provider: "quick" });
-	for (const p of [parent, slow, quick]) models.setProvider(p.provider);
-	const recursionProbe = defineTool({
-		name: "recursion_probe",
-		description: "Attempt to invoke fan-out from a dispatch child",
-		parameters: obj({}),
-		async execute(_, api, c) {
-			await fanOut(api, roster, [{ seat: "quick", question: "nested" }], c);
-			return {};
+	models.setProvider(slow.provider);
+	models.setProvider(quick.provider);
+	const roster: DispatchRoster<Job> = {
+		resolve({ seat }) {
+			if (seat !== "slow" && seat !== "quick" && seat !== "offline")
+				throw new Error(`Dispatch seat not available: ${seat}`);
+			const model = (seat === "slow" ? slow : quick).getModel();
+			return {
+				model: {
+					provider: model.provider,
+					modelId: seat === "offline" ? "missing" : model.id,
+				},
+				extensions: [seatTools],
+				tools: seat === "slow" ? [round] : [],
+				instructions: `Instructions for ${seat}`,
+				...(seat === "slow" && { thinkingLevel: "high" }),
+			};
 		},
-	});
-	const roundProbe = defineTool({
-		name: "round_probe",
-		description: "Complete one tool round",
-		parameters: obj({}),
-		async execute() {
-			return {};
-		},
-	});
-	const probeExtension = defineExtension({
-		name: "recursion",
-		tools: [recursionProbe, roundProbe],
-	});
-	const roster = {
-		resolve: (_tx: unknown, _caller: unknown, { seat }: DispatchJob) => {
-			const provider =
-				seat === "slow"
-					? slow
-					: seat === "quick" || seat === "offline"
-						? quick
-						: undefined;
-			return (
-				provider && {
-					model: {
-						provider: provider.getModel().provider,
-						modelId: seat === "offline" ? "missing" : provider.getModel().id,
+		async created() {},
+	};
+	const batch = defineTask<Job[], { phase: "join" }, DispatchResult[]>({
+		name: "dispatch-probe.batch",
+		version: 1,
+		initial: () => ({ phase: "join" }),
+		phases: {
+			async join({ input }, r, context) {
+				const result = await fanOut(
+					{
+						taskId: r.taskId,
+						conversationId: r.conversationId,
+						conversation: r.conversation.bind(r),
+						async commit<T>(fn: (tx: Tx) => T | Promise<T>, c: Context) {
+							let value!: T;
+							await r.commit(async (tx) => {
+								value = await fn(tx);
+								return undefined;
+							}, c);
+							return value;
+						},
 					},
-					extensions: [probeExtension],
-					tools: [recursionProbe, roundProbe],
-					instructions: `Instructions for ${seat}`,
-				}
+					roster,
+					input,
+					context,
+				);
+				await beforeComplete?.(r.signal);
+				await r.commit(
+					() => ({
+						status: "terminal",
+						outcome: { status: "completed", result },
+					}),
+					context,
+				);
+			},
+		},
+		async abort(_task, r, context) {
+			await r.commit(
+				() => ({ status: "terminal", outcome: { status: "aborted" } }),
+				context,
 			);
 		},
-	};
-	const extension = defineExtension({
-		name: "independent-toy",
-		tools: [dispatchTool(roster)],
 	});
+	const extension = defineExtension({ name: "dispatch-probe", tasks: [batch] });
+	const registry = createRegistry();
 	registry.install(extension);
-	registry.install(probeExtension);
-	const { harness } = await openStore(
-		new MemoryStorage(),
-		{ registry, models },
-		ctx,
-	);
+	registry.install(seatTools);
+	const { harness } = await openStore(storage, { registry, models, now }, ctx);
 	t.after(() => harness.close(ctx));
-	const root = await harness.root(ctx, {
-		agent: {
-			model: { provider: "parent", modelId: parent.getModel().id },
-			extensions: [extension],
-			maxTurns: 9,
-		},
-	});
-	harness.resume();
-	const start = async (input: DispatchJob[] = jobs) => {
-		parent.setResponses([
-			fauxAssistantMessage([fauxToolCall("dispatch", { jobs: input })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("parent done"),
-		]);
-		return root.submit({ type: "input", content: "delegate" }, ctx);
+	async function enqueue(input: Job[] = jobs) {
+		const parent = await harness.root(ctx, {
+			agent: {
+				extensions: [extension, seatTools],
+				modelTools: [callerOnly],
+				thinkingLevel: "medium",
+				maxTurns: 9,
+			},
+		});
+		const task = await parent.commit(
+			(tx) =>
+				tx.createTask(batch, input, { ownership: { kind: "conversation" } }),
+			ctx,
+		);
+		return { parent, task };
+	}
+	const owned = (task: TaskId) =>
+		harness.commit(
+			async (tx) =>
+				(await tx.scanConversations({ ownerTaskId: task }, 10)).items.map(
+					({ id }) => id,
+				),
+			ctx,
+		);
+	const outcome = async (task: TaskId<DispatchResult[]>) =>
+		(await harness.waitForTask(task, ctx)).state.outcome;
+	async function joined(task: TaskId<DispatchResult[]>) {
+		const end = await outcome(task);
+		assert.equal(end.status, "completed", JSON.stringify(end));
+		return end.result;
+	}
+	const submissions = async (conversationId: ConversationId) =>
+		(await storage.scanSubmissions({ conversationId }, 10, undefined, ctx))
+			.items;
+	return {
+		harness,
+		slow,
+		quick,
+		roster,
+		enqueue,
+		owned,
+		outcome,
+		joined,
+		submissions,
 	};
-	const owned = () =>
-		harness.commit(async (tx) => {
-			const tool = (
-				await tx.scanTasks({ kind: "pi.tool", conversationId: root.id }, 10)
-			).items[0];
-			return tool
-				? (await tx.scanConversations({ ownerTaskId: tool.id }, 10)).items
-				: [];
-		}, ctx);
-	const result = async () => {
-		await root.waitForIdle(ctx);
-		const entry = (await root.entries({}, 100, undefined, ctx)).items
-			.flatMap(({ model }) => model ?? [])
-			.find((message) => message.role === "toolResult");
-		assert.ok(entry?.role === "toolResult");
-		const content = entry.content[0];
-		assert.ok(content?.type === "text");
-		return { error: entry.isError, text: content.text };
-	};
-	return { harness, root, quick, slow, start, owned, result };
 }
 
-test("toy extension injects seat models and closed tools; join keeps job order despite completion order", {
+test("fan-out gives each seat its roster settings and joins in job order", {
 	timeout: 3000,
 }, async (t) => {
-	const quickStarted = latch<void>();
-	const releaseSlow = latch<void>();
-	t.after(() => releaseSlow.resolve());
 	const x = await setup(t);
+	const releaseSlow = latch<void>();
+	const quickStarted = latch<void>();
 	x.slow.setResponses([
-		async (context) => {
-			const system = context.messages.filter((m) => m.role === "system");
+		async ({ messages }, options, _state, model) => {
+			const system = messages.filter((m) => m.role === "system");
 			assert.match(JSON.stringify(system), /Instructions for slow/);
 			assert.deepEqual(
 				system.flatMap((m) => m.toolsAdded?.map(({ name }) => name) ?? []),
-				["recursion_probe", "round_probe"],
+				["round_probe"],
 			);
+			assert.equal(model.id, "slow-model");
+			assert.equal(options?.reasoning, "high");
 			await releaseSlow.promise;
 			return fauxAssistantMessage("first answer");
 		},
 	]);
 	x.quick.setResponses([
-		() => {
+		({ messages }, options, _state, model) => {
 			quickStarted.resolve();
+			const system = messages.filter((m) => m.role === "system");
+			assert.match(JSON.stringify(system), /Instructions for quick/);
+			assert.deepEqual(
+				system.flatMap((m) => m.toolsAdded ?? []),
+				[],
+			);
+			assert.equal(model.id, "quick-model");
+			assert.equal(options?.reasoning, undefined);
 			return fauxAssistantMessage("second answer");
 		},
 	]);
-	await x.start();
-	await quickStarted.promise;
-	const children = await Promise.all(
-		(await x.owned()).map(({ id }) => x.harness.conversation(id, ctx)),
-	);
-	const quick = (
-		await Promise.all(
-			children.map(async (child) =>
-				(await child?.agent(ctx))?.model?.provider === "quick"
-					? child
-					: undefined,
-			),
-		)
-	).find(Boolean);
-	assert.ok(quick);
-	await quick.waitForIdle(ctx);
-	releaseSlow.resolve();
-	const result = await x.result();
-	assert.equal(result.error, false);
+	const { task } = await x.enqueue();
+	x.harness.resume();
+	try {
+		await quickStarted.promise;
+		const children = await Promise.all(
+			(await x.owned(task)).map((id) => x.harness.conversation(id, ctx)),
+		);
+		const quick = (
+			await Promise.all(
+				children.map(async (child) =>
+					(await child?.agent(ctx))?.model?.provider === "quick"
+						? child
+						: undefined,
+				),
+			)
+		).find(Boolean);
+		assert.ok(quick);
+		await quick.waitForIdle(ctx);
+		assert.equal((await x.submissions(quick.id))[0]?.status, "done");
+	} finally {
+		releaseSlow.resolve();
+	}
 	assert.deepEqual(
-		(JSON.parse(result.text) as DispatchResult[]).map(({ seat, answer }) => [
+		(await x.joined(task)).map(({ seat, answer, error }) => ({
 			seat,
 			answer,
-		]),
+			error,
+		})),
 		[
-			["slow", "first answer"],
-			["quick", "second answer"],
+			{ seat: "slow", answer: "first answer", error: null },
+			{ seat: "quick", answer: "second answer", error: null },
 		],
 	);
-	assert.equal((await x.owned()).length, 2);
 });
 
-test("dispatch joins readable child failures without losing a sibling's answer", {
+test("fan-out joins readable seat failures alongside a sibling's answer", {
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
@@ -209,10 +284,11 @@ test("dispatch joins readable child failures without losing a sibling's answer",
 		),
 	]);
 	x.quick.setResponses([fauxAssistantMessage("sibling answer")]);
-	await x.start([...jobs, { seat: "offline", question: "Try offline" }]);
-	const result = await x.result();
-	assert.equal(result.error, false);
-	const [failed, okay, offline] = JSON.parse(result.text) as DispatchResult[];
+	const { task } = await x.enqueue([
+		...jobs,
+		{ seat: "offline", question: "Try offline" },
+	]);
+	const [failed, okay, offline] = await x.joined(task);
 	assert.equal(failed?.answer, null);
 	assert.ok(failed?.error);
 	assert.match(
@@ -224,9 +300,10 @@ test("dispatch joins readable child failures without losing a sibling's answer",
 	assert.equal(offline?.answer, null);
 	assert.match(offline?.error ?? "", /No model.*\(no_model\)/i);
 	assert.equal(okay?.answer, "sibling answer");
+	assert.equal(okay?.error, null);
 });
 
-test("dispatch shows a readable failure once when the detail repeats the reason", {
+test("fan-out shows a failure detail matching the reason only once", {
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
@@ -236,105 +313,217 @@ test("dispatch shows a readable failure once when the detail repeats the reason"
 			errorMessage: "  model_error  ",
 		}),
 	]);
-	await x.start([jobs[0]]);
-	const [failed] = JSON.parse((await x.result()).text) as DispatchResult[];
+	const { task } = await x.enqueue([jobs[0]]);
+	const [failed] = await x.joined(task);
 	assert.equal(failed?.answer, null);
 	assert.match(failed?.error ?? "", /The model request failed/i);
 	assert.equal(failed?.error?.match(/model_error/g)?.length, 1);
 });
 
-test("a new dispatch child answers after 65 tool rounds despite its parent's cap", {
+test("a seat answers after 65 tool rounds despite the caller's cap", {
 	timeout: 5000,
 }, async (t) => {
 	const x = await setup(t);
 	x.slow.setResponses([
-		...Array.from({ length: 65 }, (_, i) =>
-			fauxAssistantMessage(
-				[fauxToolCall("round_probe", {}, { id: `round-${i}` })],
-				{ stopReason: "toolUse" },
-			),
-		),
-		fauxAssistantMessage("answer after 65 rounds"),
+		...Array.from({ length: 65 }, (_, i) => toolRound(i)),
+		({ messages }) => {
+			const results = messages.filter(
+				(m) => m.role === "toolResult" && !m.isError,
+			);
+			assert.equal(results.length, 65);
+			return fauxAssistantMessage("answer after 65 rounds");
+		},
 	]);
-	await x.start([jobs[0]]);
-	const result = await x.result();
-	assert.equal(result.error, false);
-	const [child] = JSON.parse(result.text) as DispatchResult[];
+	const { task } = await x.enqueue([jobs[0]]);
+	const [child] = await x.joined(task);
 	assert.equal(child?.error, null);
 	assert.equal(child?.answer, "answer after 65 rounds");
 });
 
-test("aborting the caller stops an owned child while it waits for a model response", {
+test("aborting the caller stops its owned seat while the model is pending", {
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
-	let markStarted!: () => void;
-	const started = new Promise<void>((resolve) => {
-		markStarted = resolve;
-	});
+	const entered = latch<AbortSignal>();
 	x.slow.setResponses([
 		(_, options) => {
-			markStarted();
-			return stopped(options?.signal);
+			const signal = options?.signal;
+			assert.ok(signal);
+			entered.resolve(signal);
+			return stopped(signal);
 		},
 	]);
-	await x.start([jobs[0]]);
-	await started;
-	await x.root.abort(ctx);
-	const [child] = await x.owned();
+	const { parent, task } = await x.enqueue([jobs[0]]);
+	x.harness.resume();
+	const signal = await entered.promise;
+	await parent.abort(ctx);
+	assert.ok(signal.aborted);
+	assert.equal((await x.outcome(task)).status, "aborted");
+	const [id] = await x.owned(task);
+	assert.ok(id);
+	const child = await x.harness.conversation(id, ctx);
 	assert.ok(child);
-	const handle = await x.harness.conversation(child.id, ctx);
-	assert.ok(handle);
-	await handle.waitForIdle(ctx);
-	const unfinished = await x.harness.commit(
-		async (tx) =>
-			(await tx.scanTasks({ conversationId: child.id }, 10)).items.filter(
-				(task) => task.state.status !== "terminal",
-			),
-		ctx,
-	);
-	assert.deepEqual(unfinished, []);
+	await child.waitForIdle(ctx);
+	assert.partialDeepStrictEqual((await x.submissions(id))[0], {
+		status: "unanswered",
+		reason: "aborted",
+	});
 });
 
-test("an owned child cannot dispatch even when another tool exposes fan-out", {
+test("fan-out refuses invalid jobs before any child starts", {
 	timeout: 3000,
 }, async (t) => {
 	const x = await setup(t);
-	x.slow.setResponses([
-		fauxAssistantMessage([fauxToolCall("recursion_probe", {})], {
-			stopReason: "toolUse",
-		}),
-		({ messages }) => {
-			const result = messages.find((m) => m.role === "toolResult");
-			assert.ok(result?.role === "toolResult" && result.isError);
-			assert.match(JSON.stringify(result.content), /child.*cannot dispatch/i);
-			return fauxAssistantMessage("no nested dispatch");
-		},
-	]);
-	await x.start([jobs[0]]);
-	assert.match((await x.result()).text, /no nested dispatch/);
+	for (const [input, message] of [
+		[[], /Give dispatch jobs/],
+		[[{ seat: " ", question: "valid question" }], /Give dispatch jobs/],
+		[[{ seat: "slow", question: " " }], /Give dispatch jobs/],
+		[
+			[jobs[0], { seat: "unknown", question: "no" }],
+			/Dispatch seat not available: unknown/,
+		],
+	] as const) {
+		const { task } = await x.enqueue([...input]);
+		const end = await x.outcome(task);
+		assert.equal(end.status, "faulted");
+		assert.match(end.error.message, message);
+		assert.deepEqual(await x.owned(task), []);
+	}
+	assert.equal(x.slow.state.callCount, 0);
 	assert.equal(x.quick.state.callCount, 0);
 });
 
-test("the tool schema permits one to eight dispatch jobs", () => {
-	const schema = compile(dispatchTool({ resolve: () => undefined }).parameters);
-	for (const [length, expected] of [
-		[0, false],
-		[1, true],
-		[8, true],
-		[9, false],
-	] as const)
-		assert.equal(
-			schema.validate({ jobs: Array.from({ length }, () => jobs[0]) }).ok,
-			expected,
-		);
+async function sqliteFile(t: TestContext) {
+	const dir = await mkdtemp(join(tmpdir(), "keel-fan-out-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	return join(dir, "store.sqlite");
+}
+
+test("a restarted batch rejoins its original children and completed submissions", {
+	timeout: 5000,
+}, async (t) => {
+	const file = await sqliteFile(t);
+	const joined = latch<void>();
+	const x = await setup(t, {
+		storage: await openNodeSqliteStorage(file),
+		async beforeComplete(signal) {
+			joined.resolve();
+			await stopped(signal);
+		},
+	});
+	x.slow.setResponses([fauxAssistantMessage("first answer")]);
+	x.quick.setResponses([fauxAssistantMessage("second answer")]);
+	const { task } = await x.enqueue();
+	x.harness.resume();
+	await joined.promise;
+	const ids = await x.owned(task);
+	assert.equal(ids.length, 2);
+	const submitted = await Promise.all(ids.map(x.submissions));
+	for (const records of submitted) {
+		assert.equal(records.length, 1);
+		assert.equal(records[0]?.status, "done");
+	}
+	await x.harness.close(ctx);
+
+	const reopened = await setup(t, {
+		storage: await openNodeSqliteStorage(file),
+	});
+	const result = await reopened.joined(task);
+	assert.deepEqual(
+		result.map(({ conversation }) => conversation),
+		ids,
+	);
+	assert.deepEqual(
+		result.map(({ answer, error }) => [answer, error]),
+		[
+			["first answer", null],
+			["second answer", null],
+		],
+	);
+	assert.deepEqual(await reopened.owned(task), ids);
+	assert.deepEqual(await Promise.all(ids.map(reopened.submissions)), submitted);
+	assert.equal(reopened.slow.state.callCount, 0);
+	assert.equal(reopened.quick.state.callCount, 0);
 });
 
-test("an unknown last seat refuses the whole batch before starting any children", {
-	timeout: 3000,
+const legacyPlan = defineDoc<{
+	deadline: number;
+	jobs: (Job & { conversation: ConversationId })[];
+}>({
+	kind: "dispatch.plan",
+	scope: "task",
+	version: 1,
+	initial: () => ({ deadline: 0, jobs: [] }),
+	checkpointWhen: () => false,
+});
+
+test("restart rejoins a partly admitted v1 plan without its expired deadline or round cap", {
+	timeout: 5000,
 }, async (t) => {
-	const x = await setup(t);
-	await x.start([jobs[0], { seat: "unknown", question: "no" }]);
-	assert.equal((await x.result()).error, true);
-	assert.deepEqual(await x.owned(), []);
+	const file = await sqliteFile(t);
+	const started = 1_800_000_000_000;
+	const x = await setup(t, {
+		storage: await openNodeSqliteStorage(file),
+		now: () => started,
+	});
+	const { task } = await x.enqueue();
+	// Seed the old writer's persisted plan and first admission while scheduling is paused.
+	const [slow, quick] = await x.harness.commit(async (tx) => {
+		const plan = await tx.doc(legacyPlan, task);
+		plan.deadline = started + 20 * 60_000;
+		for (const job of jobs) {
+			const conversation = await role(
+				tx,
+				{ ...x.roster.resolve(job), maxTurns: 1, modelTools: null },
+				{ kind: "task", taskId: task },
+			);
+			plan.jobs.push({ ...job, conversation });
+		}
+		return plan.jobs.map(({ conversation }) => conversation);
+	}, ctx);
+	assert.ok(slow && quick);
+	const child = await x.harness.conversation(slow, ctx);
+	assert.ok(child);
+	const admitted = await x.harness.commit(
+		(tx) =>
+			child.admit(tx, {
+				type: "input",
+				content: jobs[0].question,
+				requestId: `dispatch:${task}:0`,
+				whenBusy: "reject",
+			}),
+		ctx,
+	);
+	await x.harness.close(ctx);
+
+	const reopened = await setup(t, {
+		storage: await openNodeSqliteStorage(file),
+		now: () => started + 2 * 60 * 60_000,
+	});
+	reopened.slow.setResponses([
+		toolRound(0),
+		toolRound(1),
+		fauxAssistantMessage("after two rounds"),
+	]);
+	reopened.quick.setResponses([fauxAssistantMessage("second answer")]);
+	assert.deepEqual(await reopened.joined(task), [
+		{
+			seat: "slow",
+			conversation: slow,
+			answer: "after two rounds",
+			error: null,
+		},
+		{
+			seat: "quick",
+			conversation: quick,
+			answer: "second answer",
+			error: null,
+		},
+	]);
+	assert.deepEqual(await reopened.owned(task), [slow, quick]);
+	assert.deepEqual(
+		(await reopened.submissions(slow)).map(({ id }) => id),
+		[admitted],
+	);
+	assert.equal((await reopened.submissions(quick)).length, 1);
 });

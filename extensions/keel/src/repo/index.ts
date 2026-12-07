@@ -26,7 +26,6 @@ import {
 	dirt,
 	inspect,
 	landedSince,
-	markdown,
 	materialize,
 	ownedBranch,
 	remove,
@@ -36,10 +35,6 @@ import {
 
 export { type Exec, layout, nodeExec } from "./git.ts";
 export type * from "./types.ts";
-
-export function readCheckoutHead(exec: Exec, cwd: string): Promise<Sha | null> {
-	return new Git(exec, cwd).checkoutHead();
-}
 
 function optionBranch(option: "base" | "trunk", value: string) {
 	const invalid = `Invalid \`${option}\` option ${JSON.stringify(value)}`;
@@ -143,17 +138,10 @@ export function converge(
 				return {
 					kind: "worktree",
 					base: op.base,
-					principles: await markdown(g, op.base, ".keel/principles"),
 				};
 			case "checkout":
 				await materialize(g, repo, op);
-				return {
-					kind: "checkout",
-					playbook:
-						(await markdown(g, op.sha, ".keel/playbooks")).find(
-							(f) => f.name === "verify",
-						)?.body ?? null,
-				};
+				return { kind: "checkout" };
 			case "remove":
 				return remove(g, repo, op);
 			case "merge_item":
@@ -231,7 +219,6 @@ export function readPublishable(
 	repo: RepoInfo,
 	worker: Worker,
 	inheritedTrunk: Sha | null = null,
-	policy: "all" | "guidance" = "all",
 ): Promise<PublishResult> {
 	return report(async (): Promise<PublishResult> => {
 		workerSpec(repo, worker);
@@ -248,26 +235,8 @@ export function readPublishable(
 		await ownedBranch(g, worker.from);
 		const sha = owned.head;
 		const base = await comparisonBase(g, build, sha, inheritedTrunk);
-		// Treat renames as deletes and adds so both in-scope names are listed.
-		const changedPolicyFiles = zlist(
-			await g.output(
-				"diff",
-				"--no-ext-diff",
-				"--no-textconv",
-				"--no-renames",
-				"--ignore-submodules=none",
-				"--name-only",
-				"-z",
-				base,
-				sha,
-				"--",
-				":(top,icase,literal).keel/principles",
-				":(top,icase,literal).keel/playbooks",
-				...(policy === "all" ? [":(top,icase,literal).keel/checks.json"] : []),
-			),
-		).sort();
 		const at = await g.head(worker.branch);
 		if (at !== sha) moved(at);
-		return { kind: "ok", sha, base, changedPolicyFiles };
+		return { kind: "ok", sha, base };
 	});
 }

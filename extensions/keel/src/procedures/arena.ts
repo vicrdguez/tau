@@ -79,7 +79,7 @@ async function seats(
 				commit: (fn, ctx) => commit(r, ctx, fn),
 			},
 			{
-				resolve: (_tx, _caller, { seat }) =>
+				resolve: ({ seat }) =>
 					settings(
 						"seat",
 						config,

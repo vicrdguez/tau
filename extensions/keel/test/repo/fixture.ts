@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
+import { Git } from "../../src/repo/git.ts";
 import {
 	type Checkout,
 	converge,
@@ -11,7 +12,6 @@ import {
 	nodeExec,
 	type RepoOp,
 	type RepoResult,
-	readCheckoutHead,
 	readPublishable,
 	readRepo,
 } from "../../src/repo/index.ts";
@@ -87,7 +87,7 @@ export async function fixture(t: TestContext) {
 		await startWorker();
 		await writeFile(join(worker.path, "book"), "new\n");
 		git(worker.path, "commit", "-am", "verified");
-		const item = await readCheckoutHead(nodeExec, worker.path);
+		const item = await new Git(nodeExec, worker.path).checkoutHead();
 		assert.ok(item, "worker commit");
 		return {
 			kind: "merge_item",

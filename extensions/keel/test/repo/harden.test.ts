@@ -94,7 +94,6 @@ test("criss-cross publish compares against both best build bases", async (t) => 
 		git(f.root, "diff", "--name-only", inherited.base, inherited.sha),
 		"",
 	);
-	assert.deepEqual(inherited.changedPolicyFiles, []);
 
 	await writeFile(join(f.worker.path, policy), "edited by item");
 	git(f.worker.path, "commit", "-am", "revise principle");
@@ -105,7 +104,6 @@ test("criss-cross publish compares against both best build bases", async (t) => 
 		git(f.root, "diff", "--name-only", changed.base, changed.sha),
 		policy,
 	);
-	assert.deepEqual(changed.changedPolicyFiles, [policy]);
 });
 
 test("a merged head must contain the current worker before ignored outputs may be discarded", async (t) => {

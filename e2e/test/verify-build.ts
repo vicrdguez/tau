@@ -403,9 +403,7 @@ try {
 		);
 	assert.ok((await readFile(join(w2Source, "agent.md"), "utf8")).length > 0);
 	for (const file of [
-		"roles/designer",
-		"inputs/build/brief",
-		"documents/mandate",
+		"agents/designer",
 		"principles/prove-it-works",
 		"playbooks/architect/rationale-template",
 	])

@@ -8,4 +8,3 @@
 - If the build moves after the hold, advancing must report the new tip and leave it alone.
 - Only a regular `.keel/checks.json` blob at the pinned commit supplies checks. Reject a missing path, a directory, and a symlink. A newer commit or dirty working copy must not replace the pinned contents.
 - Invalid JSON, an empty list, a non-list, or a malformed entry must return a setup error with a reason. Reject blank or duplicate ids, missing or empty commands, non-string or NUL-containing arguments, and timeouts outside the integer range 1 through 2147483647. Preserve check order and valid empty arguments.
-- A worker that changes the checks manifest must disclose its path alongside changed guidance. Do not report neighboring files. Keep v1's guidance-only report.
