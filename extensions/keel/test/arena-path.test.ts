@@ -108,8 +108,9 @@ async function setup(t: TestContext, cwd = process.cwd()) {
 		architecture_seat_1: choice(first),
 		architecture_seat_2: choice(second),
 		architecture_judge: choice(judge),
-		explore_seat_1: choice(first),
-		explore_seat_3: choice(second),
+		interrogate_seat_1: choice(first),
+		interrogate_seat_3: choice(second),
+		explorer: choice(first),
 		challenger: choice(challenger),
 	};
 	const store = await openStore(new MemoryStorage(), { registry, models }, ctx);
@@ -264,7 +265,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	]);
 	await s.submit(ground, arena, idle, idle);
 	await s.settle();
-	const agents = (await s.work())!.agents;
+	const { agents, arenas } = (await s.work())!;
 	assert.equal(agents.length, 3);
 	for (const id of agents)
 		assert.equal(
@@ -289,11 +290,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 		scores: { A: 6, B: 8.5 },
 		report: judgement.report,
 	});
-	const arenaState = (await s.work())!.design.arena;
-	assert.ok(arenaState?.result);
-	const result = await s.commit((tx) =>
-		tx.entry(ArenaEntry, arenaState.result!),
-	);
+	const result = await s.commit((tx) => tx.entry(ArenaEntry, arenas![0]!));
 	assert.deepEqual(result?.data.judgement?.scores, { A: 6, B: 8.5 });
 	assert.match(await s.transcript(), /B needs fewer steps/);
 	assert.match(
@@ -382,8 +379,30 @@ for (const all of [false, true])
 		assert.equal(owners.size, 2);
 		const text = await s.transcript();
 		assert.match(text, /Invalid request/);
-		if (!all) assert.match(text, /Only viable answer/);
-		else {
+		if (!all) {
+			assert.match(text, /Only viable answer/);
+			const id = (await s.work())!.agents.at(-1)!;
+			const judge = (await s.h.conversation(id, ctx))!;
+			s.judge.setResponses([
+				call("judge", {
+					base: "A",
+					scores: [{ candidate: "A", score: 10 }],
+					report: "Late score.",
+				}),
+				idle,
+			]);
+			await judge.submit(
+				{ type: "input", content: "Score the arena now." },
+				ctx,
+			);
+			await s.settle();
+			const entries = await judge.entries({}, 200, undefined, ctx);
+			assert.match(
+				JSON.stringify(entries.items),
+				/judge no longer owns the arena/i,
+			);
+			assert.equal((await s.h.snapshot(SeatDoc, id, ctx))?.judgement, null);
+		} else {
 			await s.submit(call("propose", { document: proposal }), idle);
 			await s.settle();
 			assert.equal((await s.work())?.asked.design, undefined);
@@ -422,9 +441,11 @@ test("options enforce the required architecture roster and choosing judges, not 
 
 test("the arena tool refuses unconfigured kinds and incompatible inputs", async (t) => {
 	const s = await setup(t);
+	const { explorer: _, ...unconfigured } = s.opts;
+	await s.commit((tx) => options.set(tx, unconfigured));
 	await s.submit(
 		ground,
-		call("arena", { kind: "interrogate", task: "Review." }),
+		call("arena", { kind: "explore", task: "Review." }),
 		call("arena", { kind: "architecture", task: "Design." }),
 		call("arena", {
 			kind: "architecture",
@@ -432,16 +453,18 @@ test("the arena tool refuses unconfigured kinds and incompatible inputs", async 
 			rubric: "Clarity",
 		}),
 		call("arena", { kind: "explore", task: "Trace.", rubric: "Clarity" }),
-		call("arena", { kind: "explore", tasks: ["One", "Two", "Three"] }),
+		call("arena", { kind: "explore", task: "Trace.", tasks: ["Trace."] }),
+		call("arena", { kind: "interrogate", tasks: ["One", "Two", "Three"] }),
 		idle,
 	);
 	await s.settle();
 	const text = await s.transcript();
 	for (const reason of [
-		/interrogate_seat_1.*interrogate_seat_2.*interrogate_seat_3/,
+		/configure.*explorer/i,
 		/require.*task.*rubric/i,
 		/do not take.*tasks/i,
 		/do not take.*rubric/i,
+		/either task or tasks, not both/i,
 		/2 configured seats/i,
 	])
 		assert.match(text, reason);
@@ -470,7 +493,7 @@ test("gathering delivers separate answers without a judge and does not unlock a 
 	]);
 	await s.submit(
 		call("arena", {
-			kind: "explore",
+			kind: "interrogate",
 			tasks: ["Trace the renderer", "Trace the store"],
 		}),
 		idle,
@@ -482,7 +505,6 @@ test("gathering delivers separate answers without a judge and does not unlock a 
 	const w = (await s.work())!;
 	assert.equal(w.agents.length, 2);
 	assert.equal(w.asked.design, undefined);
-	assert.equal(w.design.arena, null);
 	const item = await s.commit((tx) => tx.entry(ArenaEntry, w.arenas![0]!));
 	assert.equal(item?.data.judgement, null);
 	assert.deepEqual(
@@ -494,6 +516,175 @@ test("gathering delivers separate answers without a judge and does not unlock a 
 		/Found the rendering entry.*Found the storage entry/,
 	);
 	assert.doesNotMatch(await s.transcript(), /No judgement/);
+});
+
+test("several design arenas can run together; every one informs a single challenge", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	const arch = (task: string, rubric: string) =>
+		call("arena", { kind: "architecture", task, rubric });
+	const release = latch<void>();
+	const fast = latch<void>();
+	const entered = [latch<void>(), latch<void>()];
+	const delivered = latch<void>();
+	for (const [i, provider] of [s.first, s.second].entries()) {
+		provider.setResponses([
+			async () => {
+				entered[i]!.resolve();
+				await release.promise;
+				return fauxAssistantMessage(`Navigation candidate ${i}.`);
+			},
+			async () => {
+				await fast.promise;
+				return fauxAssistantMessage(`Storage candidate ${i}.`);
+			},
+		]);
+	}
+	s.judge.setResponses([
+		call("judge", { ...judgement, report: "Storage scorecard." }),
+		call("judge", { ...judgement, report: "Navigation scorecard." }),
+	]);
+	try {
+		await (
+			await s.submit(
+				ground,
+				arch("Where to navigate?", "Discoverability"),
+				idle,
+			)
+		).wait(ctx);
+		await Promise.all(entered.map((step) => step.promise));
+		await (
+			await s.submit(arch("Where to store?", "Durability"), idle, (c) => {
+				assert.match(body(c), /Storage scorecard/);
+				delivered.resolve();
+				return idle;
+			})
+		).wait(ctx);
+		assert.equal((await s.transcript()).match(/Arena started/g)?.length, 2);
+		fast.resolve();
+		await delivered.promise;
+		await (
+			await s.submit(
+				call("propose", { document: proposal }),
+				ground,
+				idle,
+				idle,
+			)
+		).wait(ctx);
+		assert.equal((await s.work())?.asked.design, undefined);
+		assert.match(
+			await s.transcript(),
+			/Wait for the architecture arena before proposing/,
+		);
+		assert.match(await s.transcript(), /Ground needs an open design desk/);
+	} finally {
+		fast.resolve();
+		release.resolve();
+	}
+	await s.settle();
+	// Transcript entries are newest first; storage finished before navigation.
+	assert.match(await s.transcript(), /Navigation scorecard.*Storage scorecard/);
+	let challenges = 0;
+	s.challenger.setResponses([
+		(c) => {
+			challenges++;
+			const prompt = body(c);
+			for (const part of [
+				/Where to navigate\?.*Discoverability.*Navigation candidate 0.*Navigation candidate 1.*Navigation scorecard/s,
+				/Where to store\?.*Durability.*Storage candidate 0.*Storage candidate 1.*Storage scorecard/s,
+			])
+				assert.match(prompt, part);
+			assert.ok(prompt.includes(proposal));
+			return fauxAssistantMessage("Both decisions need a fallback.");
+		},
+	]);
+	await s.submit(call("propose", { document: proposal }), idle);
+	await s.settle();
+	assert.ok((await s.review()).text.endsWith(proposal));
+	const next = "A revised export design.";
+	await s.submit(call("propose", { document: next }), idle);
+	await s.settle();
+	assert.ok((await s.review()).text.endsWith(next));
+	assert.equal(challenges, 1);
+});
+
+test("explore fans out more than eight tasks on one model, retries only the failed job, and delivers both arenas", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	const tasks = Array.from({ length: 10 }, (_, i) => `Explore angle ${i}.`);
+	const allEntered = latch<void>();
+	const release = latch<void>();
+	const calls: number[] = [];
+	const explore = async (c: ModelCall) => {
+		const text = body(c);
+		if (text.includes("Independent question.")) {
+			await release.promise;
+			return fauxAssistantMessage("Independent answer.");
+		}
+		const i = Number(/Explore angle (\d+)\./.exec(text)?.[1]);
+		assert.ok(Number.isInteger(i));
+		const retry = calls.includes(i);
+		calls.push(i);
+		if (calls.length === tasks.length) allEntered.resolve();
+		await release.promise;
+		return i === 3 && !retry ? fail : fauxAssistantMessage(`Answer #${i}.`);
+	};
+	s.first.setResponses(Array.from({ length: 12 }, () => explore));
+	try {
+		await (
+			await s.submit(ground, call("arena", { kind: "explore", tasks }), idle)
+		).wait(ctx);
+		assert.match(await s.transcript(), /Arena started/);
+		await allEntered.promise;
+		await (
+			await s.submit(
+				call("arena", { kind: "explore", task: "Independent question." }),
+				idle,
+				idle,
+				idle,
+			)
+		).wait(ctx);
+		assert.equal((await s.transcript()).match(/Arena started/g)?.length, 2);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	const w = (await s.work())!;
+	assert.equal(w.agents.length, 12);
+	assert.equal(w.arenas?.length, 2);
+	assert.deepEqual(
+		calls.toSorted((a, b) => a - b),
+		[0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9],
+	);
+	const recorded = await Promise.all(
+		w.arenas!.map((id) => s.commit((tx) => tx.entry(ArenaEntry, id))),
+	);
+	const many = recorded.find(
+		(item) => item && "tasks" in item.data.brief,
+	)!.data;
+	assert.equal(many.judgement, null);
+	assert.equal(many.attempts.length, 11);
+	assert.ok(many.attempts.every((a) => a.model === s.opts.explorer));
+	assert.equal(new Set(many.attempts.map((a) => a.conversation)).size, 11);
+	assert.deepEqual(
+		many.attempts.flatMap((a) => a.answer ?? []),
+		tasks.map((_, i) => `Answer #${i}.`),
+	);
+	const failed = many.attempts.find((a) => a.error);
+	assert.match(failed?.error ?? "", /Invalid request/);
+	assert.partialDeepStrictEqual(failed, { job: 4 });
+	assert.partialDeepStrictEqual(
+		many.attempts.find((a) => a.answer === "Answer #3."),
+		{ job: 4 },
+	);
+	const transcript = await s.transcript();
+	assert.match(transcript, /Independent answer/);
+	assert.match(
+		transcript,
+		/Answer #0\..*Answer #1\..*Answer #2\..*Answer #3\..*Answer #4\..*Answer #5\..*Answer #6\..*Answer #7\..*Answer #8\..*Answer #9\./,
+	);
 });
 
 test("an architecture arena can run on reference, on either side of switching the route", async (t) => {
@@ -532,33 +723,41 @@ test("an architecture arena can run on reference, on either side of switching th
 	assert.equal(w.agents.length, 6);
 });
 
-test("owner cancellation aborts both running seats and discards their late results", {
+test("owner cancellation aborts every running arena; none can complete", {
 	timeout: 5000,
 }, async (t) => {
 	const s = await setup(t);
-	const entered = [latch<void>(), latch<void>()];
+	const entered = Array.from({ length: 3 }, () => latch<void>());
 	const aborted: number[] = [];
-	for (const [i, p] of [s.first, s.second].entries()) {
-		p.setResponses([
-			(_, options) => {
-				const signal = options?.signal;
-				assert.ok(signal);
-				entered[i]!.resolve();
-				return new Promise((_, reject) =>
-					signal.addEventListener(
-						"abort",
-						() => {
-							aborted.push(i);
-							reject(signal.reason);
-						},
-						{ once: true },
-					),
-				);
-			},
-		]);
-	}
-	await s.submit(ground, arena, idle);
-	await Promise.all(entered.map((l) => l.promise));
+	const hold =
+		(i: number): FauxResponseStep =>
+		(_, options) => {
+			const signal = options?.signal;
+			assert.ok(signal);
+			entered[i]!.resolve();
+			return new Promise((resolve) =>
+				signal.addEventListener(
+					"abort",
+					() => {
+						aborted.push(i);
+						resolve(fauxAssistantMessage(`Late answer ${i}.`));
+					},
+					{ once: true },
+				),
+			);
+		};
+	s.first.setResponses([hold(0), hold(2)]);
+	s.second.setResponses([hold(1)]);
+	await (await s.submit(ground, arena, idle)).wait(ctx);
+	await Promise.all(entered.slice(0, 2).map((l) => l.promise));
+	await (
+		await s.submit(
+			call("arena", { kind: "explore", task: "A second question." }),
+			idle,
+		)
+	).wait(ctx);
+	assert.equal((await s.transcript()).match(/Arena started/g)?.length, 2);
+	await entered[2]!.promise;
 	await (await s.submit(call("request_cancel", {}))).wait(ctx);
 	const id = (await s.work())!.asked.cancel!;
 	const d = await s.commit((tx) => decision(tx, id));
@@ -569,8 +768,9 @@ test("owner cancellation aborts both running seats and discards their late resul
 		annotations: [],
 	});
 	await s.settle();
-	assert.deepEqual(aborted.sort(), [0, 1]);
+	assert.deepEqual(aborted.sort(), [0, 1, 2]);
 	assert.equal((await s.work())?.delivery.at, "closed");
-	assert.equal((await s.work())?.agents.length, 2);
+	assert.equal((await s.work())?.agents.length, 3);
 	assert.deepEqual((await s.work())?.arenas, []);
+	assert.doesNotMatch(await s.transcript(), /Late answer/);
 });
