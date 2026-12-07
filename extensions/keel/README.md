@@ -10,7 +10,7 @@ These options apply to the v2 pilot. The rest of this README describes v1.
 | `architecture_seat_1`, `architecture_seat_2`, `architecture_seat_3`, `architecture_judge` | Set at least two seats and the judge. A feature on the review route requires an architecture arena. |
 | `implementation_seat_1`, `implementation_seat_2`, `implementation_seat_3`, `implementation_judge` | Set the seats you want and a judge if you set any seats. |
 | `interrogate_seat_1`, `interrogate_seat_2`, `interrogate_seat_3` | Optional seats for independent reviews. No judge. |
-| `explore_seat_1`, `explore_seat_2`, `explore_seat_3` | Optional seats for independent exploration. No judge. |
+| `explorer` | Optional model for independent exploration, shared by all explore tasks. No judge. |
 | `challenger` | Optional setting. Set it before proposing an architecture result for owner review. |
 | `base`, `trunk` | Default to `main` and `trunk`. They must differ. |
 

@@ -17,7 +17,7 @@ When in doubt, or when no `explore` seats are configured, take the simple path.
 
 ## 2. Explore (complex only)
 
-Decompose the question into 2 to 4 angles, no more than the configured `explore` seats, each a distinct slice of the subsystem. Call `arena` with kind `explore` and one task per angle. Write each task in your own words with the question and its angle, and tell each seat to load the `how/explorer-prompt` playbook.
+Decompose the question into as many distinct angles on the subsystem as it needs. Call `arena` with kind `explore` and one task per angle; they all run on the `explorer` model. Write each task in your own words with the question and its angle, and tell each seat to load the `how/explorer-prompt` playbook.
 
 ## 3. Synthesize (complex only)
 
