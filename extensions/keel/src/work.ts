@@ -73,6 +73,7 @@ export type ArenaResult = {
 	brief: ArenaBrief;
 	attempts: {
 		seat: string;
+		job?: number;
 		model: string;
 		conversation: ConversationId;
 		label: string | null;
@@ -101,7 +102,7 @@ export type Binding = Route & {
 	at: number;
 };
 export type Pending =
-	| { at: "challenge"; proposal: EntryId; arena: number }
+	| { at: "challenge"; proposal: EntryId; run: number }
 	| { at: "review"; proposal: EntryId };
 export type Design = {
 	playbook: string | null;
@@ -109,7 +110,8 @@ export type Design = {
 	bindings: Binding[];
 	pending: Pending | null;
 	rounds: { proposal: EntryId; decision: DecisionId }[];
-	arena: { n: number; result: EntryId | null; challenged: boolean } | null;
+	arena: { result: EntryId; hasCandidates: boolean }[];
+	challenged: boolean;
 };
 export const bound = (d: Design) => d.bindings.at(-1) ?? null;
 export type WorkerRecord = {
@@ -175,8 +177,7 @@ export type Work = {
 	seq: number;
 	started: number;
 	design: Design;
-	// Work recorded before the shared arena has neither field.
-	activeArenas?: Partial<Record<Desk, { n: number; kind: ArenaKind }>>;
+	activeArenas: Record<number, { lead: Desk; kind: ArenaKind }>;
 	arenas?: EntryId[];
 	delivery: Delivery;
 	stuck: Record<number, Retry>;
@@ -190,10 +191,19 @@ const latest = {
 	fork: "initial",
 	checkpointWhen: () => true,
 } as const;
+type PreviousWork = Omit<Work, "design" | "activeArenas"> & {
+	design: Omit<Design, "arena" | "challenged" | "pending"> & {
+		arena?: { result: EntryId | null; challenged: boolean } | null;
+		pending:
+			| Exclude<Pending, { at: "challenge" }>
+			| { at: "challenge"; proposal: EntryId; arena: number };
+	};
+	activeArenas?: Partial<Record<Desk, { n: number; kind: ArenaKind }>>;
+};
 export const WorkDoc = defineDoc<Work>({
 	...latest,
 	kind: "keel.work",
-	version: 2,
+	version: 3,
 	initial: () => ({
 		root: "",
 		name: "",
@@ -206,7 +216,8 @@ export const WorkDoc = defineDoc<Work>({
 			bindings: [],
 			pending: null,
 			rounds: [],
-			arena: null,
+			arena: [],
+			challenged: false,
 		},
 		activeArenas: {},
 		arenas: [],
@@ -216,10 +227,37 @@ export const WorkDoc = defineDoc<Work>({
 		asked: {},
 		procedures: [],
 	}),
-	migrate: () => {
-		throw Error(
-			"Finish this conversation in Keel v1 or start a new Keel conversation.",
-		);
+	migrate: (value, version) => {
+		if (version !== 2)
+			throw Error(
+				"Finish this conversation in Keel v1 or start a new Keel conversation.",
+			);
+		const old = value as PreviousWork;
+		const { arena, pending } = old.design;
+		const activeArenas: Work["activeArenas"] = {};
+		for (const lead of desks) {
+			const active = old.activeArenas?.[lead];
+			if (active) activeArenas[active.n] = { lead, kind: active.kind };
+		}
+		return {
+			...old,
+			activeArenas,
+			design: {
+				...old.design,
+				arena: arena?.result
+					? [{ result: arena.result, hasCandidates: true }]
+					: [],
+				challenged: arena?.challenged ?? false,
+				pending:
+					pending?.at === "challenge"
+						? {
+								at: "challenge",
+								proposal: pending.proposal,
+								run: pending.arena,
+							}
+						: pending,
+			},
+		};
 	},
 });
 export const SeatDoc = defineDoc<Seat>({

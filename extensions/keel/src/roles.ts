@@ -6,7 +6,7 @@ import {
 	type Extension,
 } from "tau/durable";
 import { body } from "./guidance.ts";
-import type { JudgeOption, KeelOptions, SeatOption } from "./options.ts";
+import type { JudgeOption, KeelOptions, SeatModel } from "./options.ts";
 import { type Role, toolRoles } from "./work.ts";
 
 const dir = `${import.meta.dirname}/prose/agents`;
@@ -38,7 +38,7 @@ export function settings(
 	o: KeelOptions,
 	cwd: string | null,
 	extension: Extension,
-	arenaModel?: SeatOption | JudgeOption,
+	arenaModel?: SeatModel | JudgeOption,
 	// Closed roles get the web tools of a bound `webkit`, never other project tools such as memory.
 	web?: Extension,
 ): RoleSettings {

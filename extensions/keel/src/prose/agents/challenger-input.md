@@ -1,14 +1,4 @@
-# Task
-
-{{task}}
-
-# Rubric
-
-{{rubric}}
-
-{{candidates}}
-
-{{scorecard}}
+{{arenas}}
 
 # Proposal
 
