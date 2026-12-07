@@ -8,6 +8,9 @@
 			"path": "extensions/claude-code"
 		},
 		{
+			"path": "extensions/memory"
+		},
+		{
 			"path": "extensions/w1"
 		},
 		{

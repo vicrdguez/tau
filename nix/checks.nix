@@ -12,6 +12,7 @@ let
   verifiedExtensions = [
     "claude-code"
     "keel"
+    "memory"
     "w1"
     "w2"
     "webkit"
