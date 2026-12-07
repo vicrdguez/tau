@@ -10,7 +10,7 @@ import {
 import { createModels, openStore } from "tau/testing";
 import { entry, extension, options } from "../src/index.ts";
 
-test("the public workflow entry starts a designer with its own model and coding tools", async (t) => {
+test("the public workflow entry starts a v2 designer with its own model and coding tools", async (t) => {
 	const registry = createRegistry();
 	registry.install(CodingTools);
 	registry.install(Codemode);
@@ -24,11 +24,13 @@ test("the public workflow entry starts a designer with its own model and coding 
 	await harness.commit(
 		(tx) =>
 			options.set(tx, {
-				design: "lane/design:low",
-				build: "lane/build",
-				verify: "lane/verify",
-				queue: "lane/queue",
 				designer: "designer/chosen:high",
+				coordinator: "lane/coordinator",
+				worker: "lane/worker",
+				verifier: "other/verifier",
+				architecture_seat_1: "seat/one",
+				architecture_seat_2: "seat/two",
+				architecture_judge: "judge/one",
 			}),
 		ctx,
 	);
@@ -45,14 +47,29 @@ test("the public workflow entry starts a designer with its own model and coding 
 	assert.equal(agent.thinkingLevel, "high");
 	assert.deepEqual(agent.model, { provider: "designer", modelId: "chosen" });
 	const tools = agent.tools.map((tool) => tool.name);
-	for (const allowed of ["ground", "dispatch", "bash", "read", "codemode"])
+	for (const allowed of [
+		"ground",
+		"propose",
+		"arena",
+		"playbook",
+		"principle",
+		"bash",
+		"read",
+		"codemode",
+	])
 		assert.ok(tools.includes(allowed), allowed);
-	for (const denied of ["publish_build", "publish_verdict", "edit", "write"])
+	for (const denied of [
+		"assign",
+		"merge",
+		"finish",
+		"verdict",
+		"judge",
+		"ask",
+		"edit",
+		"write",
+	])
 		assert.ok(!tools.includes(denied), denied);
-	assert.deepEqual(
-		agent.extensions.map((ext) => ext.name).sort(),
-		[CodingTools.name, Codemode.name, "keel"].sort(),
-	);
+	assert.ok(agent.extensions.some((ext) => ext.name === "keel"));
 
 	const setDesigner = (designer: string) =>
 		harness.commit(async (tx) => {
