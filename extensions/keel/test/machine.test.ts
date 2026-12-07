@@ -222,12 +222,12 @@ test("the first proposal after an arena waits for its own challenge", () => {
 	refused(fresh(), arena);
 	const feature = { ...ground, playbook: "feature" };
 	refused(after(fresh(), feature), propose);
-	const started = accepted(after(fresh(), feature), arena);
+	const started = accepted(after(withBuild(), feature), arena);
 	const job = started.actions.find((a) => a.do === "start")?.procedure;
 	assert.ok(job?.kind === "arena");
 	const { n } = job;
 	const running = started.work;
-	for (const e of [arena, propose, ground]) refused(running, e);
+	for (const e of [propose, ground]) refused(running, e);
 	const done = {
 		kind: "arena_done",
 		n,
@@ -255,18 +255,41 @@ test("the first proposal after an arena waits for its own challenge", () => {
 		by: { ...job, n: n + 1 },
 		conversations: [verifier],
 	});
+	const additional = accepted(running, arena);
+	const second = additional.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(second?.kind === "arena");
+	for (const e of [propose, ground]) refused(after(additional.work, done), e);
+	const empty = {
+		...done,
+		n: second.n,
+		entry: next,
+		result: { ...done.result, attempts: [], judgement: null },
+	};
 	const cancelled = answer(
-		{ ...running, asked: { cancel: "desk#2" } },
+		{ ...additional.work, asked: { cancel: "desk#2" } },
 		"cancel",
 		"cancel",
 	).work;
-	refused(cancelled, { kind: "created", by: job, conversations: [verifier] });
-	ignored(cancelled, done);
-	const challenge = accepted(after(running, done), propose);
+	for (const entry of [done, empty]) ignored(cancelled, entry);
+	for (const by of [job, second]) {
+		refused(cancelled, { kind: "created", by, conversations: [verifier] });
+		refused(after(additional.work, done, empty), {
+			kind: "created",
+			by,
+			conversations: [verifier],
+		});
+	}
+	const challenge = accepted(after(additional.work, done, empty), propose);
 	assert.deepEqual(starts(challenge.actions), ["challenge"]);
+	const challenger = challenge.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(challenger?.kind === "challenge");
 	for (const e of [propose, arena, ground]) refused(challenge.work, e);
-	const report = { kind: "challenged", n, report: "Check X" } as const;
-	ignored(challenge.work, { ...report, n: n + 1 });
+	const report = {
+		kind: "challenged",
+		n: challenger.n,
+		report: "Check X",
+	} as const;
+	ignored(challenge.work, { ...report, n: report.n + 1 });
 	const reviewed = accepted(challenge.work, report);
 	const basis = ask(reviewed.actions, "design").basis;
 	assert.ok(basis.kind === "design" && basis.report === report.report);
@@ -275,7 +298,41 @@ test("the first proposal after an arena waits for its own challenge", () => {
 		"design",
 		"revise",
 	).work;
-	ask(accepted(revised, propose).actions, "design");
+	const revisedReview = accepted(revised, propose);
+	ask(revisedReview.actions, "design");
+	const declined = answer(
+		{ ...revisedReview.work, asked: { design: "desk#3" } },
+		"design",
+		"decline",
+	).work;
+	refused(after(declined, feature), propose);
+});
+test("v2 work keeps its candidate and running arena numbers when loaded", () => {
+	const old = withBuild();
+	const load = (activeArenas: object) => {
+		const previous = JSON.parse(
+			JSON.stringify({
+				...old,
+				activeArenas,
+				design: {
+					...old.design,
+					playbook: "feature",
+					arena: { n: 12, result: doc, challenged: false },
+				},
+			}),
+		);
+		return WorkDoc.definition.migrate!(previous, 2);
+	};
+	const idle = load({});
+	assert.deepEqual(idle.activeArenas, {});
+	assert.deepEqual(starts(accepted(idle, propose).actions), ["challenge"]);
+	const running = load({ designer: { n: 13, kind: "architecture" } });
+	refused(running, propose);
+	accepted(running, {
+		kind: "created",
+		by: { ...arena, n: 13 },
+		conversations: [verifier],
+	});
 });
 test("arenas run independently for each lead without gating build or gathering", () => {
 	const exploration = {
@@ -291,11 +348,37 @@ test("arenas run independently for each lead without gating build or gathering",
 			rubric: "Clarity",
 		},
 	} as const;
-	const w = after(withBuild(), exploration, implementation);
-	refused(w, exploration);
-	refused(w, implementation);
-	accepted(w, assign);
-	ask(accepted(w, propose).actions, "design");
+	const designer = accepted(withBuild(), exploration);
+	const coordinator = accepted(designer.work, implementation);
+	const second = accepted(coordinator.work, implementation);
+	accepted(second.work, assign);
+	ask(accepted(second.work, propose).actions, "design");
+	let w = second.work;
+	for (const [start, to] of [
+		[second, "coordinator"],
+		[designer, "designer"],
+		[coordinator, "coordinator"],
+	] as const) {
+		const p = start.actions.find((a) => a.do === "start")?.procedure;
+		assert.ok(p?.kind === "arena");
+		const done = accepted(w, {
+			kind: "arena_done",
+			n: p.n,
+			entry: doc,
+			result: {
+				lead: p.lead,
+				brief: p.brief,
+				attempts: [],
+				judgement: null,
+				judgeFailure: null,
+			},
+		});
+		assert.deepEqual(
+			done.actions.flatMap((a) => (a.do === "tell" ? [a.to] : [])),
+			[to],
+		);
+		w = done.work;
+	}
 	const ready = withBuild({
 		at: "build",
 		build: { ...build, receipts: { sha: build.head, reports: [] } },

@@ -84,6 +84,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 				architecture_seat_1: "seat/one",
 				architecture_seat_2: "seat/two",
 				architecture_judge: "judge/model",
+				explorer: "worker/" + providers.worker!.getModel().id,
 				implementation_seat_1: "worker/" + providers.worker!.getModel().id,
 				implementation_seat_2: "verifier/" + providers.verifier!.getModel().id,
 				implementation_judge: "designer/" + providers.designer!.getModel().id,
@@ -403,6 +404,22 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	);
 	assert.match(await s.messages(b.coordinator), /Prefer an explicit result/);
 	assert.doesNotMatch(await s.messages(s.desk.id), /Prefer an explicit result/);
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Designer-only evidence."),
+	]);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("arena", { kind: "explore", task: "Trace the reader." }),
+		idle,
+		idle,
+	);
+	await s.settle();
+	assert.match(await s.messages(s.desk.id), /Designer-only evidence/);
+	assert.doesNotMatch(
+		await s.messages(b.coordinator),
+		/Designer-only evidence/,
+	);
 	await s.coord("playbook", { name: "verify" });
 	const tip = () => git(s.root, "rev-parse", b.branch);
 	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
@@ -571,7 +588,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		`# ${name} · hand-over`,
 		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
 		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
-		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A`,
+		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A\n- explore by designer · explorer (worker/${s.providers.worker!.getModel().id}) · answers only`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
