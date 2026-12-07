@@ -493,21 +493,3 @@ export async function remove(
 	await g.output("worktree", "remove", "--force", "--force", "--", target.path);
 	return { kind: "removed" } as const;
 }
-
-/** Read blobs, not paths on the host: neither a symlink nor an uncommitted
- * edit in a verifier can supply project prose. Parsing bindings belongs to prose. */
-export async function markdown(g: Git, at: Sha, dir: string) {
-	const blobs = await g.output("ls-tree", "-z", oid(at), "--", dir + "/");
-	const files: { name: string; body: string }[] = [];
-	for (const row of zlist(blobs)) {
-		const m = /^100(?:644|755) blob ([0-9a-f]+)\t(.+)$/.exec(row);
-		if (!m) continue;
-		const name = m[2]!.slice(dir.length + 1);
-		if (name.includes("/") || !name.endsWith(".md")) continue;
-		files.push({
-			name: name.slice(0, -3),
-			body: await g.output("cat-file", "blob", m[1]!),
-		});
-	}
-	return files;
-}

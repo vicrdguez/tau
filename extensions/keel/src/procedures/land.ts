@@ -92,7 +92,6 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 					expected: b.head,
 					trunk,
 					checks,
-					checkContained: true,
 				});
 				if (r.kind === "combined")
 					return { kind: r.kind, head: r.sha, receipts: [...r.checks] };

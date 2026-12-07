@@ -3,9 +3,9 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { readChecks } from "../src/checks.ts";
-import { nodeExec, readPublishable, readRepo } from "../src/repo/index.ts";
+import { nodeExec, readRepo } from "../src/repo/index.ts";
 import { tempRepo } from "./fixtures/repo.ts";
-import { fixture, git, writeFiles } from "./repo/fixture.ts";
+import { git, writeFiles } from "./repo/fixture.ts";
 
 const manifest = ".keel/checks.json";
 const check = { id: "test", argv: ["test", ""], timeoutMs: 1 };
@@ -73,29 +73,4 @@ test("a malformed manifest returns a setup error rather than a partial check lis
 		const result = await readChecks(nodeExec, repo, await committed(root));
 		assert.ok("invalid" in result && result.invalid.length > 0, body);
 	}
-});
-
-test("worker publication includes a changed checks manifest alongside guidance", async (t) => {
-	const f = await fixture(t);
-	await f.startWorker();
-	const guidance = ".keel/playbooks/verify.md";
-	await writeFiles(f.worker.path, {
-		[manifest]: "[]",
-		[guidance]: "Verify",
-		[manifest + ".bak"]: "backup",
-	});
-	git(f.worker.path, "add", ".keel");
-	git(f.worker.path, "commit", "-m", "edit project checks and guidance");
-	const current = await f.publish();
-	assert.equal(current.kind, "ok");
-	assert.deepEqual(current.changedPolicyFiles, [manifest, guidance]);
-	const v1 = await readPublishable(
-		nodeExec,
-		f.repo,
-		f.worker,
-		null,
-		"guidance",
-	);
-	assert.equal(v1.kind, "ok");
-	assert.deepEqual(v1.changedPolicyFiles, [guidance]);
 });

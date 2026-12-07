@@ -108,14 +108,6 @@ export async function integrate(
 	if (taking && at === op.expected) {
 		const trunk = await g.head(repo.trunk);
 		if (trunk !== other) moved(trunk);
-		if (!op.checkContained && (await g.ancestor(other, op.expected))) {
-			return {
-				kind: "combined",
-				sha: at,
-				trunk,
-				checks: [],
-			};
-		}
 	}
 
 	if (at === op.expected) await freeBranch(g, into, op.integration);

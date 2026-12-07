@@ -16,7 +16,7 @@ const labels = new Map([
 	["reset", "The conversation was reset"],
 ]);
 
-export function describeRunFailure({
+function describeRunFailure({
 	reason,
 	detail,
 }: {
