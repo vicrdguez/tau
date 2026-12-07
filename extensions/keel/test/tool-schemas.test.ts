@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compile } from "tau/schema";
-import { extension } from "../src/index.ts";
+import { createWorkflow } from "../src/workflow.ts";
+
+const { extension } = createWorkflow();
 
 test("publication tools reject model-supplied commit identities at the schema boundary", () => {
 	const sha = "f".repeat(40);

@@ -235,7 +235,7 @@ async function check(
 							: item.schema.required,
 					),
 				[
-					["build", "design", "queue", "verify"],
+					["coordinator", "designer", "verifier", "worker"],
 					["designer", "implementer", "reviewer", "base"],
 					["model"],
 				],

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { telemetry } from "../src/index.ts";
-import type { Measure } from "../src/kernel/metrics.ts";
+import {
+	type Measure,
+	KEEL_TELEMETRY_SCHEMA as telemetry,
+} from "../src/kernel/metrics.ts";
 
 type Names = keyof typeof telemetry.metrics;
 type Assert<T extends true> = T;
