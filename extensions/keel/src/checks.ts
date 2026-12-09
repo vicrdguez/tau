@@ -1,6 +1,6 @@
 import { arr, compile, int, obj, str } from "tau/schema";
-import { type Exec, Git, oid } from "./repo/git.ts";
-import type { BranchName, Check, RepoInfo, Sha } from "./repo/types.ts";
+import { checksPath, type Exec, Git, oid } from "./repo/git.ts";
+import type { Check, RepoInfo } from "./repo/types.ts";
 
 const check = obj({
 	id: str({ pattern: "\\S" }),
@@ -8,27 +8,48 @@ const check = obj({
 	timeoutMs: int({ minimum: 1, maximum: 2_147_483_647 }),
 });
 const manifest = compile(arr(check, { minItems: 1 }));
-const path = ".keel/checks.json";
-const invalid = (reason: string) => ({ invalid: `${path}: ${reason}` });
+const invalid = (reason: string) => ({ invalid: `${checksPath}: ${reason}` });
+
+export const checksPin = (repo: RepoInfo) => ({
+	branch: repo.trunkHead === null ? repo.base : repo.trunk,
+	at: repo.trunkHead ?? repo.baseHead,
+});
+const missingAt = ({ branch, at }: ReturnType<typeof checksPin>) =>
+	`${checksPath} is missing from ${branch} at ${at.slice(0, 7)}.`;
+export const requestChecks = (repo: RepoInfo) =>
+	`${missingAt(checksPin(repo))} Read the checks playbook and submit the project's gate with checks({ file }).`;
+export const addedChecks = ({
+	ids,
+	at,
+}: {
+	ids: readonly string[];
+	at: string;
+}) =>
+	`Keel added ${checksPath}: ${ids.join(", ")} (proven on ${at.slice(0, 7)}).`;
 
 export async function readChecks(
 	exec: Exec,
 	repo: RepoInfo,
-	{ branch, at }: { branch: BranchName; at: Sha },
-): Promise<readonly Check[] | { invalid: string }> {
+	pin = checksPin(repo),
+): Promise<readonly Check[] | { invalid: string; missing?: true }> {
 	const g = new Git(exec, repo.commonDir);
-	const entry = await g.output("ls-tree", oid(at), "--", path);
+	const entry = await g.output("ls-tree", oid(pin.at), "--", checksPath);
 	if (!entry)
 		return {
+			missing: true,
 			invalid:
-				`${path} is missing from ${branch} at ${at.slice(0, 7)}. Commit it on ${branch} with your project checks, e.g. ` +
+				`${missingAt(pin)} Commit it on ${pin.branch} with your project checks, e.g. ` +
 				`[{"id":"test","argv":["npm","test"],"timeoutMs":60000}]. See the Keel README’s “Project setup”.`,
 		};
 	const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry);
 	if (!blob) return invalid("expected a regular file");
+	return parseChecks(await g.output("cat-file", "blob", blob[1]!));
+}
+
+export function parseChecks(file: string) {
 	let list: unknown;
 	try {
-		list = JSON.parse(await g.output("cat-file", "blob", blob[1]!));
+		list = JSON.parse(file);
 	} catch (error) {
 		return invalid(String(error));
 	}

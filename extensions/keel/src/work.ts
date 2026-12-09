@@ -47,6 +47,7 @@ const desks = [...designer, ...coordinator] as const,
 const all = [...open, "seat", "judge", "challenger"] as const;
 export const toolRoles = {
 	ground: designer,
+	checks: designer,
 	propose: designer,
 	arena: desks,
 	request_cancel: designer,
@@ -142,7 +143,11 @@ export type Landed = { sha: Sha; from: Sha; changed: boolean };
 export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
 export type Delivery =
 	| { at: "unbuilt" }
-	| { at: "starting"; step: "starting" | "blocked"; run: number }
+	| {
+			at: "starting";
+			step: "starting" | "checks" | "creating" | "blocked";
+			run: number;
+	  }
 	| { at: "build"; build: Build }
 	| { at: "verify"; build: Build; run: number; verifier: ConversationId | null }
 	| {
@@ -173,6 +178,8 @@ export type Work = {
 	name: string;
 	origin?: Origin;
 	lastReview?: DecisionId;
+	checksRun?: { n: number; publishing?: true } | null;
+	checksAdded?: { ids: string[]; at: Sha };
 	guidance: { role: Role; kind: GuidanceKind; name: string }[];
 	seq: number;
 	started: number;

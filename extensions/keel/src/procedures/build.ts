@@ -1,9 +1,10 @@
 import { done, once } from "../agent.ts";
-import { readChecks } from "../checks.ts";
+import { checksPin, readChecks, requestChecks } from "../checks.ts";
 import type { Event } from "../machine.ts";
 import { options } from "../options.ts";
 import { layout, nodeExec, readRepo, type Worker } from "../repo/index.ts";
 import { TaskEntry, WorkDoc } from "../work.ts";
+import { projectChecks } from "./checks.ts";
 import { type Input, type Job, job } from "./job.ts";
 import { land } from "./land.ts";
 import { merge } from "./merge.ts";
@@ -13,6 +14,7 @@ async function run(j: Job): Promise<Event> {
 	const { work, procedure: p } = j.input,
 		id = String(work),
 		{ w } = j;
+	if (p.kind === "checks") return projectChecks(j, p);
 	if (p.kind === "start") {
 		const repo = await j.remember("repo", async () =>
 			readRepo(nodeExec, w.root, {
@@ -20,11 +22,10 @@ async function run(j: Job): Promise<Event> {
 				forBuild: true,
 			}),
 		);
-		const trunk = repo.trunkHead ?? repo.baseHead;
-		const checks = await readChecks(nodeExec, repo, {
-			branch: repo.trunkHead === null ? repo.base : repo.trunk,
-			at: trunk,
-		});
+		const { at: trunk } = checksPin(repo);
+		const checks = await readChecks(nodeExec, repo);
+		if ("missing" in checks)
+			return { kind: "checks_needed", run: p.run, text: requestChecks(repo) };
 		if ("invalid" in checks)
 			return { kind: "blocked", procedure: p, reason: checks.invalid };
 		const branch = layout.buildBranch(id);
@@ -118,7 +119,9 @@ export const buildTask = once<Input>(
 					? { kind: "merged", id: p.id, result: { kind: "obstructed", reason } }
 					: p.kind === "verify"
 						? { kind: "verified", run: p.run, outcome: "block", text: reason }
-						: { kind: "blocked", procedure: p, reason };
+						: p.kind === "checks"
+							? { kind: "checks_finished", n: p.n, text: reason }
+							: { kind: "blocked", procedure: p, reason };
 		}
 		await r.commit(async (tx) => {
 			await j.event(tx, event);

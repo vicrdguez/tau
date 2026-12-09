@@ -10,8 +10,11 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
+import { parseChecks, readChecks, requestChecks } from "./checks.ts";
 import { body } from "./guidance.ts";
+import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
+import { type RepoInfo, readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
@@ -81,7 +84,7 @@ async function caller(
 	if (!seat.work) {
 		const record = await tx.conversation(to);
 		if (
-			!["ground", "backlog", "file", "unpark"].includes(name) ||
+			!["ground", "checks", "backlog", "file", "unpark"].includes(name) ||
 			!record ||
 			record.owner ||
 			record.parent ||
@@ -102,13 +105,22 @@ async function caller(
 	return { id: seat.work, cwd: agent.cwd, ...situation };
 }
 type Args<P extends object> = Parameters<ToolRegistration<P>["execute"]>[0];
-function keelTool<P extends object>(
+function keelTool<P extends object, O>(
 	name: Name,
 	description: string,
 	parameters: P,
 	reply: string,
-	command: (args: Args<P>, c: Caller, tx: Tx) => Command | Promise<Command>,
-	observe?: (args: Args<P>, cwd: string) => Promise<void>,
+	command: (
+		args: Args<P>,
+		c: Caller,
+		tx: Tx,
+		observed: NoInfer<O> | undefined,
+	) => Command | Promise<Command>,
+	observe?: (
+		args: Args<P>,
+		cwd: string,
+		branches: { base?: string; trunk?: string },
+	) => Promise<O>,
 ) {
 	return defineTool<P>({
 		name,
@@ -141,12 +153,20 @@ function keelTool<P extends object>(
 			};
 			try {
 				let observed: Caller | undefined;
+				let observation: O | undefined;
 				if (observe) {
 					// A v1 work must surface its migration refusal before checking its v1 role settings.
 					if (name === "ground")
 						await api.snapshot(WorkDoc, api.conversationId, ctx);
-					observed = await api.commit((tx) => caller(tx, api, name), ctx);
-					await observe(args, observed.cwd);
+					const read = await api.commit(
+						async (tx) => ({
+							caller: await caller(tx, api, name),
+							branches: await options.get(tx),
+						}),
+						ctx,
+					);
+					observed = read.caller;
+					observation = await observe(args, observed.cwd, read.branches);
 				}
 				return await api.commit(async (tx) => {
 					const c = await caller(tx, api, name);
@@ -164,11 +184,19 @@ function keelTool<P extends object>(
 						tx,
 						c.id,
 						api.conversationId,
-						await command(args, c, tx),
+						await command(args, c, tx, observation),
 						c.stamp,
 						api.now(),
 					);
-					return finish(tx, published ?? reply, false);
+					return finish(
+						tx,
+						published ??
+							reply +
+								(name === "ground" && typeof observation === "string"
+									? `\n\n${observation}`
+									: ""),
+						false,
+					);
 				}, ctx);
 			} catch (error) {
 				if (!(error instanceof Refused)) throw error;
@@ -178,6 +206,8 @@ function keelTool<P extends object>(
 	});
 }
 const words = str({ pattern: "\\S" });
+const checksArgs = obj({ file: str() });
+type ChecksObservation = { repo?: RepoInfo; invalid?: string };
 async function gitReference(ref: string, cwd: string) {
 	const match = /^git:([a-f0-9]{40}|[a-f0-9]{64}):(.+)$/.exec(ref);
 	if (match) {
@@ -265,11 +295,44 @@ export const tools = [
 			if (a.route === "reference") await storeReference(tx, a.reference ?? "");
 			return { kind: "ground", ...a };
 		},
-		async (a, cwd) => {
+		async (a, cwd, branches) => {
 			if (!body(cwd, "playbook", a.playbook))
 				throw new Refused(`Unknown playbook: ${a.playbook}`);
 			if (a.route === "reference" && a.reference?.startsWith("git:"))
 				await gitReference(a.reference, cwd);
+			try {
+				const repo = await readRepo(nodeExec, cwd, branches);
+				const checks = await readChecks(nodeExec, repo);
+				if ("missing" in checks) return requestChecks(repo);
+			} catch {
+				// Design can start outside a ready Git repository. Start reports setup errors.
+			}
+		},
+	),
+	keelTool<typeof checksArgs, ChecksObservation>(
+		"checks",
+		"Submit .keel/checks.json as JSON text before the build starts. Keel proves it at the pinned commit and reports the result here.",
+		checksArgs,
+		"Keel will report the project checks result here.",
+		({ file }, _c, _tx, observed) => {
+			const parsed = parseChecks(file);
+			if ("invalid" in parsed) throw new Refused(parsed.invalid);
+			if (!observed) throw Error("No project checks observation.");
+			if (observed.invalid) throw new Refused(observed.invalid);
+			return {
+				kind: "checks",
+				plan: observed.repo ? { repo: observed.repo, file } : null,
+			};
+		},
+		async (_a, cwd, branches): Promise<ChecksObservation> => {
+			try {
+				const repo = await readRepo(nodeExec, cwd, branches);
+				const checks = await readChecks(nodeExec, repo);
+				if ("missing" in checks) return { repo };
+				return "invalid" in checks ? { invalid: checks.invalid } : {};
+			} catch (error) {
+				return { invalid: String(error) };
+			}
 		},
 	),
 	keelTool(

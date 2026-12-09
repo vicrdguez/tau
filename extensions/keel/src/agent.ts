@@ -37,6 +37,7 @@ type Input = {
 	key: string;
 	about: About;
 	arenaResult?: boolean;
+	advisory?: true;
 	failureContext?: string;
 };
 type Outcome = { answer: string } | { failure: string };
@@ -162,7 +163,10 @@ export const message = once<Input, Outcome>(
 	async ({ input }, r, ctx) => {
 		const result = await runAgent(r, input, ctx);
 		await r.commit(async (tx) => {
-			if ("failure" in result || input.about.role === "worker")
+			if (
+				("failure" in result && !input.advisory) ||
+				input.about.role === "worker"
+			)
 				await transition(
 					tx,
 					input.work,

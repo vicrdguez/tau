@@ -450,6 +450,10 @@ export async function transition(
 					text: a.text,
 					about: a.about,
 					...(arenaResult && { arenaResult }),
+					...((a.message.kind === "checks_needed" ||
+						a.message.kind === "checks_finished") && {
+						advisory: true as const,
+					}),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
 				};
 				await tx.createTask(message, input, place);
@@ -457,7 +461,7 @@ export async function transition(
 			}
 			case "start":
 				if (
-					["start", "worker", "merge", "verify", "land"].includes(
+					["start", "checks", "worker", "merge", "verify", "land"].includes(
 						a.procedure.kind,
 					)
 				) {

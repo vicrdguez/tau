@@ -1,6 +1,7 @@
 import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
+import { addedChecks } from "./checks.ts";
 import type { Action } from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
@@ -164,6 +165,7 @@ export async function reviewText(
 	const notes = id && (await feedback(tx, id));
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
+		w.checksAdded && addedChecks(w.checksAdded),
 		await originText(tx, w.origin),
 		reviewGuidance(w),
 		await arenaSummary(tx, w),
@@ -219,6 +221,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
 					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
 				designs.join("\n"),
+				w.checksAdded && addedChecks(w.checksAdded),
 				await arenaSummary(tx, w),
 				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
 				["Verification:", ...proofs].join("\n"),
@@ -336,6 +339,8 @@ export async function renderMessage(
 		}
 		case "filed":
 		case "routed":
+		case "checks_needed":
+		case "checks_finished":
 			return m.text;
 		case "assign": {
 			const worker =

@@ -1,6 +1,6 @@
 import type { DecisionId } from "tau";
 import type { ConversationId, EntryId } from "tau/durable";
-import type { CheckReport, Sha, Worker } from "./repo/index.ts";
+import type { CheckReport, RepoInfo, Sha, Worker } from "./repo/index.ts";
 import type {
 	ArenaBrief,
 	ArenaResult,
@@ -47,7 +47,9 @@ export type LandResult =
 			took: Took | null;
 	  }
 	| { kind: "obstructed"; reason: string; took: Took | null };
+type ChecksPlan = { repo: RepoInfo; file: string };
 export type Procedure =
+	| { kind: "checks"; n: number; plan: ChecksPlan }
 	| { kind: "start" | "verify" | "land"; run: number }
 	| { kind: "worker"; label: string; task: EntryId; base: Sha }
 	| { kind: "merge"; id: number; worker: string }
@@ -65,6 +67,7 @@ type Command =
 			route: "reference" | "precedent";
 			reference?: string;
 	  }
+	| { kind: "checks"; plan: ChecksPlan | null }
 	| { kind: "propose"; document: EntryId; text?: string }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
 	| { kind: "ask"; question: string; choices: Choices }
@@ -85,6 +88,13 @@ export type Event =
 	| { kind: "filed"; item: ItemId; text: string }
 	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
+	| { kind: "checks_needed"; run: number; text: string }
+	| {
+			kind: "checks_finished";
+			n: number;
+			text: string;
+			added?: NonNullable<Work["checksAdded"]>;
+	  }
 	| { kind: "authorize"; by: Procedure; document?: EntryId; worktree?: Worker }
 	| { kind: "created"; by: Procedure; conversations: readonly ConversationId[] }
 	| {
@@ -120,6 +130,8 @@ type Message =
 			| "landed"
 			| "arena_done"
 			| "challenged"
+			| "checks_needed"
+			| "checks_finished"
 	  >
 	| Extract<Command, { kind: "assign" | "routed" }>
 	| { kind: "binding"; text?: string }
@@ -161,7 +173,11 @@ function current(w: Work, p: Procedure) {
 	if ("run" in p && (!("run" in d) || p.run !== d.run)) return false;
 	switch (p.kind) {
 		case "start":
-			return d.at === "starting" && d.step === "starting";
+			return (
+				d.at === "starting" && (d.step === "starting" || d.step === "creating")
+			);
+		case "checks":
+			return w.checksRun?.n === p.n;
 		case "worker": {
 			const r = "build" in d && d.build?.workers[p.label];
 			return r && r.busy && r.tasks.at(-1) === p.task;
@@ -227,8 +243,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		const run = ++w.seq;
 		w.delivery = build
 			? { at: "land", build, step: "landing", run, verifier: null }
-			: { at: "starting", step: "starting", run };
-		start({ kind: build ? "land" : "start", run });
+			: { at: "starting", step: w.checksRun ? "checks" : "starting", run };
+		if (build || !w.checksRun) start({ kind: build ? "land" : "start", run });
 	}
 	const nextMerge = (b: Build) => {
 		if (b.merging) return;
@@ -247,6 +263,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		w.stuck = {};
 		design.pending = null;
 		w.activeArenas = {};
+		if (w.checksRun) w.checksRun = null;
 		w.delivery = {
 			at: "closed",
 			outcome,
@@ -367,6 +384,41 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			design.playbook = e.playbook;
 			break;
 		}
+		case "checks":
+			if (d.at !== "unbuilt" && (d.at !== "starting" || d.step === "creating"))
+				return refuse(
+					"The build has already started. File changes to checks in the backlog.",
+				);
+			if (w.checksRun?.publishing)
+				return refuse(
+					"Keel is publishing the proven checks. Wait for its message.",
+				);
+			if (e.plan) {
+				w.checksRun = { n: ++w.seq };
+				if (d.at === "starting" && d.step === "starting") d.step = "checks";
+				start({ kind: "checks", n: w.seq, plan: e.plan });
+			} else {
+				if (d.at !== "starting" || d.step !== "checks")
+					return refuse("The pinned commit already has project checks.");
+				w.checksRun = null;
+				begin(null);
+			}
+			break;
+		case "checks_needed":
+			if (d.at !== "starting" || d.step !== "starting" || d.run !== e.run)
+				return ignored;
+			d.step = "checks";
+			desk("designer", e);
+			break;
+		case "checks_finished":
+			if (w.checksRun?.n !== e.n) return ignored;
+			w.checksRun = null;
+			if (e.added) {
+				w.checksAdded = e.added;
+				if (d.at === "starting" && d.step === "checks") begin(null);
+			}
+			desk("designer", e);
+			break;
 		case "propose": {
 			const { pending, route, arena } = design;
 			if (!route) return refuse("Ground the design before proposing.");
@@ -524,7 +576,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			break;
 		}
 		case "started":
-			if (d.at !== "starting" || d.step !== "starting" || d.run !== e.run)
+			if (!current(w, { kind: "start", run: e.run }) || d.at !== "starting")
 				return ignored;
 			if (!e.build.checks.length) {
 				d.step = "blocked";
@@ -544,6 +596,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					design.bindings.at(-1)?.document !== e.document)
 			)
 				return refuse("This procedure no longer owns this design.");
+			if (e.by.kind === "checks") {
+				w.checksRun!.publishing = true;
+				break;
+			}
+			if (e.by.kind === "start" && d.at === "starting") {
+				d.step = "creating";
+				break;
+			}
 			if (b && e.worktree && e.by.kind === "worker") {
 				b.workers[e.by.label]!.worktree = e.worktree;
 				break;
