@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { conversationName, decision, eventLog } from "tau";
@@ -139,6 +140,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 				reference,
 			}),
 			call("propose", proposal),
+			idle,
 		);
 		await settle();
 	}
@@ -177,7 +179,12 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		const basis = await h.commit((tx) => tx.entry(d.basis), ctx);
 		return { d, text: (basis!.data as { text: string }).text };
 	}
-	async function choice(key: string, answer: string, note?: string) {
+	async function choice(
+		key: string,
+		answer: string,
+		note?: string,
+		wait = true,
+	) {
 		const { d, text } = await opened(key);
 		assert.equal(
 			(
@@ -189,8 +196,24 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			).kind,
 			"answered",
 		);
-		await settle();
+		if (wait) await settle();
 		return text;
+	}
+	async function toolReplies(name: string) {
+		return (await desk.entries({}, 200, undefined, ctx)).items
+			.flatMap((entry) => entry.model ?? [])
+			.flatMap((m) =>
+				m.role === "toolResult" && m.toolName === name
+					? [
+							{
+								isError: m.isError,
+								text: m.content
+									.map((c) => (c.type === "text" ? c.text : ""))
+									.join(""),
+							},
+						]
+					: [],
+			);
 	}
 	return {
 		root,
@@ -208,6 +231,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		settle,
 		send,
 		messages,
+		toolReplies,
 		opened,
 		choice,
 	};
@@ -334,30 +358,251 @@ test("coordinator questions keep the question in the basis, not in the title", a
 	assert.equal(text, question);
 });
 
-test("a missing manifest asks for repair; retry pins the corrected commit", async (t) => {
+const manifest = ".keel/checks.json";
+const checks = [{ id: "lint", argv: ["true"], timeoutMs: 5000 }];
+const submitChecks = (file: string) => call("checks", { file });
+const upload = async (s: Scenario, file = JSON.stringify(checks)) => {
+	await s.send(s.desk.id, "designer", submitChecks(file), idle, idle);
+	await s.settle();
+};
+
+test("Ground and a waiting build ask the designer for the manifest at the selected commit", async (t) => {
 	const s = await setup(t, false);
-	const old = git(s.root, "rev-parse", "main");
-	await s.begin();
-	assert.equal((await s.work()).delivery.at, "starting");
-	const { text } = await s.opened("stuck");
-	assert.ok(
-		text.includes(
-			`.keel/checks.json is missing from main at ${old.slice(0, 7)}.`,
-		),
-		text,
-	);
-	assert.match(text, /README.*Project setup/);
-	assert.match(
-		text,
-		/\[\{"id":"test","argv":\["npm","test"\],"timeoutMs":60000\}\]/,
-	);
 	await s.policy();
-	const base = git(s.root, "rev-parse", "main");
-	await s.choice("stuck", "retry");
-	const b = await s.build();
-	assert.equal(b.trunk, base);
-	assert.equal(git(s.root, "rev-parse", "main"), base);
+	git(s.root, "switch", "-c", "trunk");
+	git(s.root, "rm", manifest);
+	git(s.root, "commit", "-m", "Remove policy from trunk");
+	const trunk = git(s.root, "rev-parse", "trunk");
+	git(s.root, "switch", "main"); // Present on base and in the checkout, but not on trunk.
+	await s.begin();
+	const missing = `${manifest} is missing from trunk at ${trunk.slice(0, 7)}.`;
+	assert.ok(
+		(await s.toolReplies("ground")).some(
+			({ text }) =>
+				text.includes(missing) &&
+				/checks.*playbook|playbook.*checks/i.test(text),
+		),
+		missing,
+	);
+	assert.ok((await s.messages(s.desk.id)).includes(missing));
+	assert.equal((await s.work()).delivery.at, "starting");
+	assert.deepEqual((await s.work()).asked, {});
 });
+
+test("the proof runs in a private checkout with the new file and the waiting build pins it", async (t) => {
+	const s = await setup(t, false);
+	git(s.root, "switch", "-c", "trunk");
+	await writeFiles(s.root, { ".keel/notes.md": "Keep existing guidance.\n" });
+	git(s.root, "add", ".keel");
+	git(s.root, "commit", "-m", "Set guidance");
+	const old = git(s.root, "rev-parse", "trunk");
+	await s.begin();
+	const spec = [
+		...checks,
+		{
+			id: "test",
+			timeoutMs: 5000,
+			argv: [
+				"sh",
+				"-ec",
+				'test -f .keel/checks.json; test "$(cat book)" = old; test "$PWD" != "$1"; test "$(git rev-parse --abbrev-ref HEAD)" = HEAD; git rev-parse HEAD > "$2"',
+				"proof",
+				s.root,
+				s.counter,
+			],
+		},
+	];
+	const file = JSON.stringify(spec, null, 2) + "\n";
+	await upload(s, file);
+	const trunk = git(s.root, "rev-parse", "trunk");
+	assert.notEqual(trunk, old);
+	assert.equal((await s.build()).trunk, trunk);
+	assert.deepEqual((await s.build()).checks, spec);
+	assert.equal(
+		git(s.root, "show", "-s", "--format=%P%n%s", trunk),
+		`${old}\nchore(keel): add project checks`,
+	);
+	assert.equal(git(s.root, "diff", "--name-only", old, trunk), manifest);
+	assert.equal(await readFile(join(s.root, manifest), "utf8"), file);
+	assert.equal(await readFile(s.counter, "utf8"), `${trunk}\n`);
+	assert.match(
+		await s.messages(s.desk.id),
+		/Keel added \.keel\/checks.json: lint, test/,
+	);
+	await upload(s, file);
+	assert.match(
+		(await s.toolReplies("checks")).findLast((r) => r.isError)?.text ?? "",
+		/build.*started/i,
+	);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+
+test("checks can be added before the review and are reported in the review and hand-over", async (t) => {
+	const s = await setup(t, false);
+	const base = git(s.root, "rev-parse", "main");
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("ground", {
+			name: "Revise the book",
+			playbook: "refactoring",
+			route: "precedent",
+		}),
+		idle,
+	);
+	await s.settle();
+	await upload(s);
+	const trunk = git(s.root, "rev-parse", "trunk");
+	assert.equal(git(s.root, "show", "-s", "--format=%P", trunk), base);
+	assert.equal(git(s.root, "rev-parse", "main"), base);
+	const added = `Keel added ${manifest}: lint (proven on ${base.slice(0, 7)}).`;
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("propose", { document: "Revise the book." }),
+	);
+	await s.settle();
+	assert.ok((await s.opened("design")).text.split("\n").includes(added));
+	await s.choice("design", "approve");
+	const b = await s.build();
+	assert.equal(b.trunk, trunk);
+	const w = await s.assign("Revise the book");
+	const agent = await s.h.snapshot(AgentDoc, w.id, ctx);
+	assert.ok(
+		agent?.tools &&
+			"remove" in agent.tools &&
+			agent.tools.remove.includes("checks"),
+	);
+	await writeFiles(w.tree.path, { book: "revised\n" });
+	git(w.tree.path, "commit", "-am", "Revise book");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.ok((await s.opened("handover")).text.split("\n").includes(added));
+});
+
+test("manifest errors and failed commands go to the designer without an owner decision", async (t) => {
+	const s = await setup(t, false);
+	await s.begin();
+	for (const [file, error] of [
+		["invalid JSON", /checks.json:.*SyntaxError/],
+		[JSON.stringify([...checks, ...checks]), /checks.json: duplicate id lint/],
+	] as const) {
+		await upload(s, file);
+		assert.match(
+			(await s.toolReplies("checks")).find((r) => r.isError)?.text ?? "",
+			error,
+		);
+	}
+	const base = git(s.root, "rev-parse", "main");
+	await upload(
+		s,
+		JSON.stringify([
+			{
+				id: "test",
+				argv: ["sh", "-c", "echo the-book-is-red >&2; false"],
+				timeoutMs: 5000,
+			},
+		]),
+	);
+	assert.match(await s.messages(s.desk.id), /test.*the-book-is-red/s);
+	assert.equal(git(s.root, "branch", "--list", "trunk"), "");
+	assert.equal(git(s.root, "rev-parse", "main"), base);
+	assert.deepEqual((await s.work()).asked, {});
+	await upload(s);
+	assert.equal((await s.build()).trunk, git(s.root, "rev-parse", "trunk"));
+});
+
+async function until(ready: () => Promise<boolean>) {
+	for (let i = 0; i < 250; i++) {
+		if (await ready()) return;
+		await setTimeout(20);
+	}
+	assert.fail("timed out waiting for proof boundary");
+}
+for (const stale of ["closed", "superseded", "trunk moved"] as const) {
+	test(`a proof that finishes after its work is ${stale} cannot publish`, {
+		timeout: 15000,
+	}, async (t) => {
+		const s = await setup(t, false);
+		git(s.root, "branch", "trunk");
+		let expected = git(s.root, "rev-parse", "trunk");
+		await s.begin();
+		const marker = join(s.root, ".git", "proof-running");
+		const release = join(s.root, ".git", "proof-release");
+		const file = JSON.stringify([
+			{
+				id: "older",
+				timeoutMs: 10000,
+				argv: [
+					"sh",
+					"-ec",
+					'touch "$1"; until test -f "$2"; do sleep .02; done',
+					"proof",
+					marker,
+					release,
+				],
+			},
+		]);
+		await s.send(s.desk.id, "designer", submitChecks(file), idle, idle);
+		try {
+			await until(() =>
+				stat(marker).then(
+					() => true,
+					() => false,
+				),
+			);
+			if (stale === "closed") {
+				await s.send(s.desk.id, "designer", call("request_cancel"));
+				await s.desk.waitForIdle(ctx);
+				await s.choice("cancel", "cancel", undefined, false);
+				await until(async () => (await s.work()).delivery.at === "closed");
+			} else if (stale === "superseded") {
+				await s.send(
+					s.desk.id,
+					"designer",
+					submitChecks(JSON.stringify([{ ...checks[0], argv: ["false"] }])),
+					idle,
+					idle,
+				);
+				await until(async () => (await s.toolReplies("checks")).length === 2);
+			} else {
+				git(s.root, "commit", "--allow-empty", "-m", "Move the pinned tip");
+				git(s.root, "branch", "-f", "trunk", "main");
+				expected = git(s.root, "rev-parse", "trunk");
+			}
+		} finally {
+			await writeFile(release, "");
+		}
+		await s.settle();
+		assert.equal(git(s.root, "rev-parse", "trunk"), expected);
+		assert.doesNotMatch(await s.messages(s.desk.id), /Keel added/);
+	});
+}
+test("a restart after publishing the manifest completes the waiting start without replaying checks", async (t) => {
+	const s = await setup(t, false, true);
+	await s.begin();
+	await s.h.close(ctx);
+	const probe = fileURLToPath(
+		new URL("./fixtures/checks-restart.ts", import.meta.url),
+	);
+	const run = (phase: string) =>
+		promisify(execFile)(
+			process.execPath,
+			[probe, s.root, s.file, String(s.desk.id), phase, s.counter],
+			{ timeout: 15000 },
+		);
+	await assert.rejects(run("publish"), {
+		signal: "SIGKILL",
+		stdout: "published\n",
+	});
+	const trunk = git(s.root, "rev-parse", "trunk");
+	await run("resume");
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+	assert.equal(await readFile(s.counter, "utf8"), "proof\n");
+});
+
 test("missing checks on the trunk Keel takes name its branch and commit", async (t) => {
 	const { s } = await mergedBook(t);
 	git(s.root, "rm", ".keel/checks.json");
