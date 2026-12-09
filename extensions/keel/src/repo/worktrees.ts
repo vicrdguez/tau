@@ -230,6 +230,8 @@ export async function advance(
 	await compareAndSwap(g, name, old, to, effect, sharedCreation);
 }
 
+type Source = { branch: BranchName; at: Sha };
+
 async function compareAndSwap(
 	g: Git,
 	name: BranchName,
@@ -237,18 +239,20 @@ async function compareAndSwap(
 	to: Sha,
 	effect: string,
 	sharedCreation = false,
+	source?: Source,
 ) {
 	const ref = "refs/heads/" + branch(name);
-	const r = await g.run(
+	const expected = old === null ? "0".repeat(to.length) : oid(old);
+	const r = await g.runWithInput(
+		source &&
+			`verify refs/heads/${branch(source.branch)} ${oid(source.at)}\nupdate ${ref} ${oid(to)} ${expected}\n`,
 		"update-ref",
 		"--no-deref",
 		"--create-reflog",
 		"-m",
 		(old === null ? creationPrefix(name) : `keel advance ${name} `) +
 			key(effect),
-		ref,
-		oid(to),
-		old === null ? "0".repeat(to.length) : oid(old),
+		...(source ? ["--stdin"] : [ref, oid(to), expected]),
 	);
 	if (r.code !== 0) {
 		const actual = await g.head(name);
@@ -258,6 +262,10 @@ async function compareAndSwap(
 			return;
 		}
 		if (actual !== old) moved(actual);
+		if (source) {
+			const at = await g.head(source.branch);
+			if (at !== source.at) moved(at);
+		}
 		if (/cannot lock ref|exists; cannot create/.test(r.stderr)) occupied(ref);
 		success(r);
 	}
@@ -308,10 +316,11 @@ async function different(wt: Git, ...args: string[]) {
 export async function advanceTrunk(
 	g: Git,
 	name: BranchName,
-	old: Sha,
+	old: Sha | null,
 	to: Sha,
 	effect: string,
 	published: boolean,
+	source?: Source,
 ) {
 	const ref = "refs/heads/" + name;
 	const all = await entries(g);
@@ -331,11 +340,17 @@ export async function advanceTrunk(
 	}
 	const entry = attached[0];
 	if (!entry) {
-		if (!published) await compareAndSwap(g, name, old, to, effect);
+		if (!published)
+			await compareAndSwap(g, name, old, to, effect, false, source);
 		return;
 	}
 	const path = entry.worktree!;
-	if (attached.length > 1 || entry.branch !== ref || "prunable" in entry)
+	if (
+		old === null ||
+		attached.length > 1 ||
+		entry.branch !== ref ||
+		"prunable" in entry
+	)
 		occupied(path);
 	const wt = new Git(g.exec, path);
 	const common = (

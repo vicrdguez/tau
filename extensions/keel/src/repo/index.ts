@@ -5,13 +5,15 @@ import {
 	type Exec,
 	Git,
 	key,
+	layout,
 	moved,
 	occupied,
 	oid,
 	report,
 	success,
 } from "./git.ts";
-import { integrate, landingCommit } from "./integrate.ts";
+import { integrate, landingCommit, prove } from "./integrate.ts";
+import { manifestCommit } from "./project-checks.ts";
 import type {
 	PublishResult,
 	RepoInfo,
@@ -34,7 +36,7 @@ import {
 	zlist,
 } from "./worktrees.ts";
 
-export { type Exec, layout, nodeExec } from "./git.ts";
+export { checksPath, type Exec, layout, nodeExec } from "./git.ts";
 export type * from "./types.ts";
 
 function optionBranch(option: "base" | "trunk", value: string) {
@@ -148,6 +150,50 @@ export function converge(
 			case "merge_item":
 			case "take_trunk":
 				return integrate(g, repo, op);
+			case "prove_checks": {
+				const at = await g.head(repo.trunk);
+				if (at !== repo.trunkHead) moved(at);
+				if (at === null) {
+					const base = await g.head(repo.base);
+					if (base !== repo.baseHead) moved(base);
+				}
+				const sha = await manifestCommit(
+					g,
+					at ?? repo.baseHead,
+					op.key,
+					op.file,
+				);
+				return prove(
+					g,
+					repo,
+					{
+						kind: "checkout",
+						key: op.key,
+						path: layout.integration(repo, op.work, op.key),
+						sha,
+					},
+					op.checks,
+				);
+			}
+			case "publish_checks": {
+				const at = await g.head(repo.trunk);
+				const published = at === op.target;
+				if (!published && at !== repo.trunkHead) moved(at);
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					repo.trunkHead,
+					op.target,
+					op.key,
+					published,
+					repo.trunkHead === null
+						? { branch: repo.base, at: repo.baseHead }
+						: undefined,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: op.target };
+			}
 			case "prepare_landing": {
 				const sha = await landingCommit(g, op.landing);
 				if (sha !== op.landing.expectedTrunk) return { kind: "prepared", sha };

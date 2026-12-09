@@ -80,7 +80,15 @@ export type RepoOp =
 	| Remove
 	| Integrate
 	| Readonly<{ kind: "prepare_landing"; key: string; landing: Landing }>
-	| (Landing & Readonly<{ kind: "land"; target: Sha }>);
+	| (Landing & Readonly<{ kind: "land"; target: Sha }>)
+	| Readonly<{
+			kind: "prove_checks";
+			key: string;
+			work: string;
+			file: string;
+			checks: readonly Check[];
+	  }>
+	| Readonly<{ kind: "publish_checks"; key: string; target: Sha }>;
 
 export type Obstruction =
 	| { kind: "occupied"; path: string }
