@@ -108,14 +108,6 @@ export async function integrate(
 	if (taking && at === op.expected) {
 		const trunk = await g.head(repo.trunk);
 		if (trunk !== other) moved(trunk);
-		if (await g.ancestor(other, op.expected)) {
-			return {
-				kind: "combined",
-				sha: at,
-				trunk,
-				checks: [],
-			};
-		}
 	}
 
 	if (at === op.expected) await freeBranch(g, into, op.integration);
@@ -235,6 +227,8 @@ export async function integrate(
 	}
 	if (!owned) occupied(target.path);
 	if (!published && before) return failed(before);
+	if (!taking && op.hold)
+		return { kind: "checked", sha: candidate, checks: reports };
 	if (!published) await advance(g, into, op.expected, candidate, op.key);
 	return taking
 		? {

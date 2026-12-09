@@ -1,0 +1,820 @@
+import assert from "node:assert/strict";
+import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import {
+	type Annotation,
+	conversationName,
+	decision,
+	role,
+	setConversationName,
+} from "tau";
+import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import {
+	Codemode,
+	CodingTools,
+	createRegistry,
+	type Extension,
+	type JsonObject,
+	MemoryStorage,
+	openNodeSqliteStorage,
+	type Tx,
+} from "tau/durable";
+import {
+	createModels,
+	fauxAnswer,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	openStore,
+	renameConversation,
+} from "tau/testing";
+import { entry, extension, options } from "../src/extension.ts";
+import { settings } from "../src/roles.ts";
+import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
+import { git, tempRepo } from "./fixtures/repo.ts";
+import { latch } from "./toy.ts";
+
+const call = (name: string, args: JsonObject) =>
+	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const grounded = {
+	name: "Export books",
+	playbook: "refactoring",
+	route: "precedent",
+};
+const idle = fauxAssistantMessage("Waiting for the owner.");
+async function setup(
+	t: TestContext,
+	cwd: string | null = process.cwd(),
+	installed: Extension = extension,
+	file?: string,
+) {
+	const registry = createRegistry();
+	for (const e of [Codemode, CodingTools, installed]) registry.install(e);
+	const provider = fauxProvider(),
+		models = createModels();
+	models.setProvider(provider.provider);
+	const store = await openStore(
+		file ? await openNodeSqliteStorage(file) : new MemoryStorage(),
+		{ registry, models, settings: { afterFailedRun: "keep" } },
+		ctx,
+	);
+	const h = store.harness;
+	t.after(() => h.close(ctx));
+	const commit = <T>(fn: (tx: Tx) => Promise<T>) => h.commit(fn, ctx);
+	const opts = {
+		designer: `faux/${provider.getModel().id}`,
+		coordinator: "faux/c",
+		worker: "faux/w",
+		verifier: "other/v",
+		architecture_seat_1: "seat/one",
+		architecture_seat_2: "seat/two",
+		architecture_judge: "judge/model",
+	};
+	await commit((tx) => options.set(tx, opts));
+	const root = await h.root(ctx, { agent: { ...(await commit(entry)), cwd } });
+	h.resume();
+	const work = () => h.snapshot(WorkDoc, root.id, ctx);
+	const entries = async () =>
+		(await root.entries({}, 200, undefined, ctx)).items;
+	async function settle() {
+		for (;;) {
+			const { tasks } = await h.inspect(ctx);
+			if (!tasks.length) return;
+			for (const { record } of tasks) {
+				const end = await h.waitForTask(record.id, ctx);
+				assert.notEqual(
+					end.state.outcome.status,
+					"faulted",
+					JSON.stringify(end.state.outcome),
+				);
+			}
+		}
+	}
+	async function run(...steps: Parameters<typeof provider.setResponses>[0]) {
+		namingScript(provider, undefined, ...steps);
+		await (
+			await root.submit({ type: "input", content: "Owner request" }, ctx)
+		).wait(ctx);
+		await settle();
+	}
+	async function ask(key: string) {
+		const ids = (await work())?.asked ?? {};
+		const k = Object.keys(ids).find(
+			(k) => k === key || k.startsWith(key + ":"),
+		);
+		assert.ok(k, JSON.stringify(ids));
+		const d = await commit((tx) => decision(tx, ids[k]!));
+		assert.ok(d?.status === "open");
+		const basis = await commit((tx) => tx.entry(d.basis));
+		return { ...d, text: (basis!.data as { text: string }).text };
+	}
+	async function answer(
+		key: string,
+		choice: string,
+		annotations: Annotation[] = [],
+		...steps: Parameters<typeof provider.setResponses>[0]
+	) {
+		const d = await ask(key);
+		namingScript(provider, undefined, ...steps);
+		assert.equal(
+			(await fauxAnswer(store, d.id, { basis: d.basis, choice, annotations }))
+				.kind,
+			"answered",
+		);
+		await settle();
+	}
+	return {
+		store,
+		h,
+		provider,
+		opts,
+		root,
+		work,
+		entries,
+		run,
+		ask,
+		answer,
+		settle,
+		commit,
+	};
+}
+
+test("the owner reviews changes and notes on the old basis, but binds the new proposal", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-review-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	let s = await setup(t, dir, extension, file);
+	const first = "# Format\nCSV\n# Removed\nRetire this.",
+		second = "# Format\nTSV\n# Added\nKeep the header.";
+	await s.run(call("ground", grounded), call("propose", { document: first }));
+	const d = await s.ask("design");
+	const firstStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.equal(d.title, "Export books · review 1");
+	assert.ok(d.text.endsWith(first));
+	assert.doesNotMatch(d.text, /entry:|\bDesign \d+|keel:\d+:/);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Export books");
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal((await s.ask("design")).id, d.id);
+	const start = d.text.indexOf("CSV");
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "Use tabs", range: { start, end: start + 3 } }],
+		call("propose", { document: second }),
+	);
+	const revised = await s.ask("design");
+	assert.equal(revised.title, "Export books · review 2");
+	const reviewStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
+	assert.notEqual(reviewStamp, firstStamp);
+	for (const expected of [
+		/changed[^\n]*Format/i,
+		/removed[^\n]*Removed/i,
+		/added[^\n]*Added/i,
+		/CSV/,
+		/Use tabs/,
+	])
+		assert.match(revised.text, expected);
+	assert.ok(revised.text.endsWith(second));
+	await s.answer("design", "approve");
+	const w = await s.work();
+	assert.notEqual(
+		(await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp,
+		reviewStamp,
+		"binding retires the reviewing turn",
+	);
+	const docs = (await s.entries()).filter((e) => e.kind === "keel.document");
+	assert.equal(docs.length, 2);
+	assert.equal(w?.design.bindings[0]?.document, docs[0]?.id);
+	assert.notEqual(w?.design.bindings[0]?.document, revised.basis);
+	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
+});
+
+test("reviews describe builder details without exposing them, including details-only revisions", async (t) => {
+	const { root } = await tempRepo(t);
+	const s = await setup(t, root);
+	const document = "# Format\nUse TSV.";
+	const first = "Retain all existing headers.";
+	const revision = "Retain only supported headers.";
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document, details: first }),
+	);
+	assert.match(
+		(await s.ask("design")).text,
+		/# Format\nUse TSV\.\n\nBuilder details \(4 words\) go to the build with this design\.$/,
+	);
+	assert.doesNotMatch((await s.ask("design")).text, /Retain all/);
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document, details: revision }),
+	);
+	const next = await s.ask("design");
+	assert.equal(next.title, "Export books · review 2");
+	assert.match(next.text, /Changes\nBuilder details changed\./);
+	assert.doesNotMatch(next.text, /Retain (all|only)|Changed: Format/);
+	await s.answer("design", "approve");
+	const approved = (await s.work())?.design.bindings.at(-1)?.document;
+	assert.ok(approved);
+	assert.deepEqual((await s.commit((tx) => tx.entry(approved)))?.data, {
+		text: document,
+		details: revision,
+	});
+});
+
+test("review guidance distinguishes the Ground choice from successful designer reads", async (t) => {
+	let replays = 0;
+	const s = await setup(t, process.cwd(), {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "playbook"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							const first = await tool.execute(args, api, ctx);
+							assert.deepEqual(await tool.execute(args, api, ctx), first);
+							replays++;
+							return first;
+						},
+					},
+		),
+	});
+	await s.run(
+		call("ground", grounded),
+		call("playbook", { name: "design-guide" }),
+		call("playbook", { name: "feature" }),
+		call("playbook", { name: "design-guide" }),
+		call("playbook", { name: "not-a-playbook" }),
+		call("propose", { document: "Use tabs." }),
+	);
+	assert.equal(replays, 4);
+	assert.deepEqual((await s.work())?.guidance, [
+		{ role: "designer", kind: "playbook", name: "design-guide" },
+		{ role: "designer", kind: "playbook", name: "feature" },
+	]);
+	assert.equal(
+		(await s.ask("design")).text.split("\n").filter(Boolean)[1],
+		"Guidance: playbook refactoring, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
+	);
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("principle", { name: "model-the-domain" }),
+		call("propose", { document: "Use spaces." }),
+	);
+	assert.match(
+		(await s.ask("design")).text,
+		/Principles read: model-the-domain\./,
+	);
+});
+
+test("the first investigation round starts naming without blocking the designer", {
+	timeout: 3000,
+}, async (t) => {
+	const s = await setup(t);
+	const naming = latch<void>(),
+		next = latch<void>(),
+		finishRound = latch<void>(),
+		release = latch<void>();
+	t.signal.addEventListener(
+		"abort",
+		() => {
+			finishRound.resolve();
+			release.resolve();
+		},
+		{ once: true },
+	);
+	const firstPrompt = "Let readers download their books as CSV.";
+	const name = "Download books as CSV";
+	let prompts: unknown[] = [],
+		selected: string | undefined;
+	namingScript(
+		s.provider,
+		async (request, _options, _state, model) => {
+			prompts = request.messages.flatMap((m) =>
+				m.role === "user" ? [m.content] : [],
+			);
+			selected = model.id;
+			naming.resolve();
+			await release.promise;
+			return fauxAssistantMessage(name);
+		},
+		call("backlog", {}),
+		async () => {
+			next.resolve();
+			await finishRound.promise;
+			return idle;
+		},
+	);
+	try {
+		const run = await s.root.submit(
+			{ type: "input", content: firstPrompt },
+			ctx,
+		);
+		await Promise.all([naming.promise, next.promise]);
+		finishRound.resolve();
+		assert.equal((await run.wait(ctx)).status, "done");
+		assert.equal(await conversationName(s.h, s.root.id, ctx), undefined);
+		assert.deepEqual(prompts, [firstPrompt]);
+		assert.equal(selected, s.provider.getModel().id);
+		release.resolve();
+		await s.settle();
+		assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+		assert.ok(!(await s.work())?.root, "naming must not Ground the work");
+	} finally {
+		finishRound.resolve();
+		release.resolve();
+	}
+
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Export CSV." }),
+	);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+	assert.equal((await s.work())?.name, name);
+	assert.equal(
+		(await s.ask("design")).title,
+		"Download books as CSV · review 1",
+	);
+});
+
+test("an owner rename wins over an in-flight proposal and Ground", {
+	timeout: 3000,
+}, async (t) => {
+	const s = await setup(t);
+	const naming = latch<void>(),
+		release = latch<void>();
+	t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+	namingScript(
+		s.provider,
+		async () => {
+			naming.resolve();
+			await release.promise;
+			return fauxAssistantMessage("Name from the model");
+		},
+		idle,
+	);
+	try {
+		const run = await s.root.submit(
+			{ type: "input", content: "Rename the exports panel." },
+			ctx,
+		);
+		await naming.promise; // A run with no tools still asks for a name.
+		assert.equal((await run.wait(ctx)).status, "done");
+		assert.equal(
+			await s.commit((tx) => renameConversation(tx, s.root.id, "Owner's name")),
+			true,
+		);
+		release.resolve();
+		await s.settle();
+	} finally {
+		release.resolve();
+	}
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Owner's name");
+	await s.run(call("ground", grounded), idle);
+	assert.equal((await s.work())?.name, "Owner's name");
+	assert.equal(await conversationName(s.h, s.root.id, ctx), "Owner's name");
+
+	await s.commit((tx) =>
+		renameConversation(tx, s.root.id, "Renamed after Ground"),
+	);
+	await s.run(call("propose", { document: "Export CSV." }));
+	assert.equal(
+		(await s.ask("design")).title,
+		"Renamed after Ground · review 1",
+	);
+});
+
+test("a failed naming attempt is not retried in later rounds or after reopening", {
+	timeout: 3000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-name-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	let s = await setup(t, dir, extension, file);
+	const id = s.root.id;
+	let attempts = 0;
+	const fail: NamingResponse = () => {
+		attempts++;
+		return fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "Naming unavailable",
+		});
+	};
+	const investigate = async () => {
+		namingScript(
+			s.provider,
+			fail,
+			call("backlog", {}),
+			call("backlog", {}),
+			idle,
+		);
+		assert.equal(
+			(
+				await (
+					await s.root.submit({ type: "input", content: "First prompt" }, ctx)
+				).wait(ctx)
+			).status,
+			"done",
+		);
+		await s.settle();
+		assert.equal(await conversationName(s.h, id, ctx), undefined);
+		assert.equal(attempts, 1);
+	};
+	await investigate();
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal(s.root.id, id);
+	await investigate();
+	await s.run(
+		call("ground", { ...grounded, name: "  Export   books  " }),
+		idle,
+	);
+	assert.equal(await conversationName(s.h, id, ctx), "Export books");
+	assert.equal((await s.work())?.name, "Export books");
+});
+
+test("recovery does not repeat an interrupted naming request", {
+	timeout: 3000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "keel-name-interrupted-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const file = join(dir, "state.sqlite");
+	const first = await setup(t, dir, extension, file);
+	const naming = latch<void>(),
+		stopped = latch<void>();
+	t.signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+	namingScript(
+		first.provider,
+		async (_request, options) => {
+			const signal = options?.signal;
+			if (signal?.aborted) stopped.resolve();
+			else
+				signal?.addEventListener("abort", () => stopped.resolve(), {
+					once: true,
+				});
+			naming.resolve();
+			await stopped.promise;
+			return fauxAssistantMessage("Interrupted model response");
+		},
+		call("backlog", {}),
+		idle,
+	);
+	const run = await first.root.submit(
+		{ type: "input", content: "Keep the book cover." },
+		ctx,
+	);
+	await naming.promise;
+	assert.equal((await run.wait(ctx)).status, "done");
+	await first.h.close(ctx);
+
+	const reopened = await setup(t, dir, extension, file);
+	await reopened.settle();
+	assert.equal(reopened.provider.state.callCount, 0);
+	assert.equal(
+		await conversationName(reopened.h, reopened.root.id, ctx),
+		undefined,
+	);
+});
+
+test("unnamed Keel roles and ordinary chats never request a work name", async (t) => {
+	const s = await setup(t);
+	const model = { provider: "faux", modelId: s.provider.getModel().id };
+	const worker = await s.commit(async (tx) => {
+		const opts = await options.read(tx);
+		const id = await role(
+			tx,
+			settings(
+				"worker",
+				{ ...opts, worker: opts.designer },
+				process.cwd(),
+				extension,
+			),
+			{ kind: "ownerless" },
+		);
+		Object.assign(await tx.doc(SeatDoc, id), {
+			role: "worker",
+			work: s.root.id,
+			stamp: 0,
+		});
+		return id;
+	});
+	const chat = await s.commit((tx) =>
+		role(tx, { model, extensions: { add: [] } }, { kind: "ownerless" }),
+	);
+	let attempts = 0;
+	for (const id of [worker, chat]) {
+		namingScript(
+			s.provider,
+			() => {
+				attempts++;
+				return fauxAssistantMessage("This is not a work");
+			},
+			call("read", { path: "package.json" }),
+			idle,
+		);
+		const c = (await s.h.conversation(id, ctx))!;
+		assert.equal(
+			(
+				await (
+					await c.submit({ type: "input", content: "Check the package." }, ctx)
+				).wait(ctx)
+			).status,
+			"done",
+		);
+		await s.settle();
+		assert.equal(await conversationName(s.h, id, ctx), undefined);
+	}
+	assert.equal(attempts, 0);
+});
+
+test("Ground rejects 51 characters and accepts a 50-character work name", async (t) => {
+	const s = await setup(t);
+	const name = "X".repeat(50);
+	await s.run(call("ground", { ...grounded, name: name + "X" }), idle);
+	const refusal = (await s.entries())
+		.flatMap((e) => e.model ?? [])
+		.find((m) => m.role === "toolResult" && m.toolName === "ground");
+	assert.ok(refusal?.role === "toolResult" && refusal.isError);
+	assert.ok(!(await s.work())?.root);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), undefined);
+	await s.run(call("ground", { ...grounded, name }), idle);
+	assert.equal(await conversationName(s.h, s.root.id, ctx), name);
+});
+
+test("a decision before Ground uses the conversation name if available", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("file", { text: "Keep the page numbers" }),
+		call("request_cancel", {}),
+	);
+	assert.equal((await s.ask("cancel")).title, "Work · cancel?");
+	await s.answer("cancel", "continue");
+	await s.commit((tx) => setConversationName(tx, s.root.id, "Read the book"));
+	await s.run(call("request_cancel", {}));
+	assert.equal((await s.ask("cancel")).title, "Read the book · cancel?");
+});
+
+test("Ground refuses ambiguous and the designer reaches review without asking the owner first", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", {
+			...grounded,
+			route: "ambiguous",
+			readings: ["Export files", "Print pages"],
+		}),
+		idle,
+	);
+	assert.ok(!(await s.work())?.root);
+	await s.run(
+		call("ground", grounded),
+		call("ask", { question: "Which format?", choices: ["CSV", "TSV"] }),
+		call("propose", {
+			document: "# Format\nRecommend CSV; TSV is also possible.",
+		}),
+	);
+	assert.deepEqual(Object.keys((await s.work())!.asked), ["design"]);
+	await s.answer("design", "revise", [], idle);
+	await s.run(call("request_cancel", {}));
+	assert.equal((await s.ask("cancel")).title, "Export books · cancel?");
+	await s.answer("cancel", "continue");
+	assert.equal((await s.work())?.delivery.at, "unbuilt");
+	await s.run(call("request_cancel", {}));
+	await s.answer("cancel", "cancel");
+	assert.equal((await s.work())?.delivery.at, "closed");
+});
+
+test("Ground resolves exact immutable references before adopting", async (t) => {
+	const { root } = await tempRepo(t);
+	await symlink("book", join(root, "link"));
+	git(root, "add", "link");
+	git(root, "commit", "-m", "link");
+	const sha = git(root, "rev-parse", "HEAD");
+	const s = await setup(t, root);
+	const ground = (reference: string) =>
+		call("ground", { ...grounded, route: "reference", reference });
+	await s.run(
+		call("ground", { ...grounded, playbook: "missing" }),
+		ground("decision:absent#1"),
+		ground("entry:99/99"),
+		ground(`git:${sha}:`),
+		ground(`git:${sha}:missing`),
+		idle,
+	);
+	assert.ok(!(await s.work())?.root);
+	await s.run(ground(`git:${sha}:link`), idle);
+	assert.equal((await s.work())?.design.route?.route, "reference");
+	await s.run(
+		ground(`git:${sha}:book`),
+		call("propose", { document: "The book format." }),
+	);
+	const ref = (await s.work())?.design.bindings[0];
+	assert.equal(ref?.route, "reference");
+	assert.ok(ref);
+	await s.run(ground(`entry:${s.root.id}/${ref.document}`), idle);
+	assert.equal((await s.work())?.design.route?.route, "reference");
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Another design" }),
+	);
+	const review = await s.ask("design");
+	await s.answer("design", "approve");
+	await s.run(ground(`decision:${review.id}`), idle);
+	assert.deepEqual((await s.work())?.design.route, {
+		route: "reference",
+		reference: `decision:${review.id}`,
+	});
+});
+
+test("a delayed first execution uses the stamp at its assistant, and replay uses its receipt", async (t) => {
+	let stale = false;
+	const replies: unknown[] = [];
+	const s = await setup(t, process.cwd(), {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "propose"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							if (stale)
+								await api.commit(async (tx) => {
+									// Reproduce the raw history a delayed tool sees after another situation was placed.
+									const seat = await tx.doc(SeatDoc, api.conversationId);
+									const stamp = seat.stamp! + 1;
+									seat.stamp = stamp;
+									await tx.appendEntry(InputEntry, api.conversationId, {
+										data: { stamp },
+									});
+								}, ctx);
+							const first = await tool.execute(args, api, ctx);
+							replies.push(first);
+							if (!stale) replies.push(await tool.execute(args, api, ctx));
+							return first;
+						},
+					},
+		),
+	});
+	await s.run(call("ground", grounded), call("propose", { document: "First" }));
+	assert.equal(replies.length, 2);
+	assert.deepEqual(replies[0], replies[1]);
+	stale = true;
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document: "Delayed" }),
+		idle,
+	);
+	assert.equal((replies.at(-1) as { isError: boolean }).isError, true);
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === "keel.document").length,
+		1,
+	);
+	assert.equal((await s.work())?.design.pending, null);
+});
+
+test("a failed delivery opens one cause-specific stuck decision and retry can propose", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "First draft" }),
+	);
+	await s.commit((tx) =>
+		options.set(tx, { ...s.opts, designer: "absent/unavailable" }),
+	);
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "A unique owner note" }],
+		fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "Invalid request",
+		}),
+	);
+	const stuck = await s.ask("stuck");
+	assert.equal(stuck.title, "Export books · stuck");
+	assert.doesNotMatch(stuck.text, /entry:|\bDesign \d+|keel:\d+:/);
+	assert.match(stuck.text, /Invalid request/i);
+	assert.match(stuck.text, /A unique owner note/);
+	assert.equal(Object.keys((await s.work())!.asked).length, 1);
+	assert.deepEqual(stuck.choices, ["retry", "cancel"]);
+	await s.answer(
+		"stuck",
+		"retry",
+		[],
+		call("propose", { document: "Second draft" }),
+	);
+	assert.deepEqual(Object.keys((await s.work())!.asked), ["design"]);
+	assert.match((await s.ask("design")).text, /Second draft/);
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === "keel.document").length,
+		2,
+	);
+});
+
+test("an owner answer stranded behind a failed designer run is reported with its cause", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Use green." }),
+	);
+	const entered = latch<void>(),
+		release = latch<void>();
+	s.provider.setResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "Invalid request",
+			});
+		},
+	]);
+	await s.root.submit({ type: "input", content: "Another thought" }, ctx);
+	await entered.promise;
+	const d = await s.ask("design");
+	await fauxAnswer(s.store, d.id, {
+		basis: d.basis,
+		choice: "revise",
+		annotations: [],
+	});
+	for (let i = 0; ; i++) {
+		const stamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))?.stamp;
+		if (
+			stamp &&
+			(
+				await s.commit((tx) =>
+					tx.submissionByRequest(s.root.id, `keel:${s.root.id}:input:${stamp}`),
+				)
+			)?.status === "queued"
+		)
+			break;
+		assert.ok(i < 200);
+		await new Promise((r) => setTimeout(r, 5));
+	}
+	release.resolve();
+	await s.settle();
+	const stucks = Object.entries((await s.work())!.asked).filter(([key]) =>
+		key.startsWith("stuck:"),
+	);
+	const reasons = await s.commit(async (tx) =>
+		Promise.all(
+			stucks.map(async ([, id]) => {
+				const d = await decision(tx, id);
+				return (await tx.entry(d!.basis))?.data;
+			}),
+		),
+	);
+	assert.match(JSON.stringify(reasons), /queued|stranded/i);
+});
+
+test("open roles retain project extensions while closed seats cannot gain project tools", async (t) => {
+	const s = await setup(t);
+	const o = await s.commit((tx) => options.read(tx));
+	const agent = settings("designer", o, null, extension);
+	assert.deepEqual(agent.extensions, { add: [extension] });
+	assert.ok(agent.tools && "remove" in agent.tools);
+	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
+	assert.ok(agent.tools.remove.some((t) => t.name === "ask"));
+	assert.match(agent.instructions!, /`arena`/);
+	assert.match(
+		settings("verifier", o, null, extension).instructions!,
+		/Follow the `verify` playbook[\s\S]+# Verify/i,
+	);
+	assert.ok(
+		Array.isArray(
+			settings("seat", o, null, extension, "architecture_seat_1").extensions,
+		),
+	);
+});
+
+test("Ground requires a project directory and independent providers", async (t) => {
+	const s = await setup(t, null);
+	await s.run(call("ground", grounded), idle);
+	assert.ok(!(await s.work())?.root);
+	await assert.rejects(
+		s.commit((tx) => options.set(tx, { ...s.opts, verifier: "faux/v" })),
+		/Worker and verifier must use different providers/,
+	);
+});
+
+test("only the shell opens mutable work drafts and the machine imports only types", async () => {
+	const dir = new URL("../src/", import.meta.url);
+	for await (const file of glob("**/*.ts", { cwd: dir })) {
+		const source = await readFile(new URL(file, dir), "utf8");
+		if (file !== "shell.ts")
+			assert.doesNotMatch(source, /\.doc\(\s*WorkDoc\b/, file);
+		if (file === "machine.ts")
+			assert.doesNotMatch(source, /^import(?! type )/m);
+	}
+});

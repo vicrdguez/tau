@@ -1,0 +1,909 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { conversationName, decision, eventLog } from "tau";
+import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import {
+	AgentDoc,
+	type ConversationId,
+	type JsonObject,
+	MemoryStorage,
+	openNodeSqliteStorage,
+} from "tau/durable";
+import {
+	fauxAnswer,
+	fauxAssistantMessage,
+	fauxToolCall,
+	renameConversation,
+} from "tau/testing";
+import { itemAt } from "../src/backlog.ts";
+import { entry, options } from "../src/extension.ts";
+import { ArenaEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
+import { buildStore } from "./fixtures/build-store.ts";
+import { fixture, git, writeFiles } from "./repo/fixture.ts";
+import { latch } from "./toy.ts";
+
+const idle = fauxAssistantMessage("Waiting.");
+const report = "The revised book is ready as designed. Nothing is left.";
+const longDesign = "Private design text. ".repeat(1000).trim();
+const longVerdict = "Private verifier evidence. ".repeat(2000).trim();
+const details = "Preserve the index before moving page one.";
+const call = (tool: string, args: JsonObject = {}) =>
+	fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" });
+const pass = call("verdict", {
+	outcome: "pass",
+	text: "I reviewed the detached tree.",
+});
+const failure = fauxAssistantMessage("", {
+	stopReason: "error",
+	errorMessage: "Invalid request",
+});
+async function setup(t: TestContext, manifest = true, sqlite = false) {
+	const { root } = await fixture(t);
+	const counter = join(root, "checks-run");
+	const checks = [
+		{
+			id: "book-proof",
+			argv: [
+				"sh",
+				"-c",
+				'git rev-parse HEAD >> "$1"; cat book; test ! -f broken',
+				"check",
+				counter,
+			],
+			timeoutMs: 5000,
+		},
+	];
+	async function policy() {
+		await writeFiles(root, {
+			".keel/checks.json": JSON.stringify(checks),
+		});
+		git(root, "add", ".keel");
+		git(root, "commit", "-m", "set checks");
+	}
+	if (manifest) await policy();
+	const file = join(root, ".git", "restart.sqlite");
+	const { store, providers } = await buildStore(
+		sqlite ? await openNodeSqliteStorage(file) : new MemoryStorage(),
+	);
+	const h = store.harness;
+	t.after(() => h.close(ctx));
+	await h.commit(
+		(tx) =>
+			options.set(tx, {
+				...Object.fromEntries(
+					Object.entries(providers).map(([k, p]) => [
+						k,
+						k + "/" + p.getModel().id,
+					]),
+				),
+				architecture_seat_1: "seat/one",
+				architecture_seat_2: "seat/two",
+				architecture_judge: "judge/model",
+				explorer: "worker/" + providers.worker!.getModel().id,
+				implementation_seat_1: "worker/" + providers.worker!.getModel().id,
+				implementation_seat_2: "verifier/" + providers.verifier!.getModel().id,
+				implementation_judge: "designer/" + providers.designer!.getModel().id,
+			}),
+		ctx,
+	);
+	const desk = await h.root(ctx, {
+		agent: { ...(await h.commit(entry, ctx)), cwd: root },
+	});
+	h.resume();
+	const work = async () => (await h.snapshot(WorkDoc, desk.id, ctx))!;
+	async function settle() {
+		for (;;) {
+			const { tasks } = await h.inspect(ctx);
+			if (!tasks.length) return;
+			for (const { record } of tasks) {
+				const {
+					state: { outcome },
+				} = await h.waitForTask(record.id, ctx);
+				assert.notEqual(outcome.status, "faulted", JSON.stringify(outcome));
+			}
+		}
+	}
+	async function build() {
+		const w = await work();
+		assert.ok("build" in w.delivery && w.delivery.build, JSON.stringify(w));
+		return w.delivery.build;
+	}
+	async function send(
+		id: ConversationId,
+		role: string,
+		...steps: Parameters<(typeof providers)[string]["setResponses"]>[0]
+	) {
+		providers[role]!.setResponses(steps);
+		return (await h.conversation(id, ctx))!.submit(
+			{ type: "input", content: "Continue." },
+			ctx,
+		);
+	}
+	async function begin(
+		reference = "git:" + git(root, "rev-parse", "HEAD") + ":book",
+		proposal: JsonObject = { document: "Revise only the book." },
+	) {
+		providers.coordinator!.setResponses([idle]);
+		await send(
+			desk.id,
+			"designer",
+			call("ground", {
+				name: "Revise the book",
+				playbook: "feature",
+				route: "reference",
+				reference,
+			}),
+			call("propose", proposal),
+		);
+		await settle();
+	}
+	async function coord(tool: string, args: JsonObject = {}, wait = true) {
+		await send(
+			(await build()).coordinator,
+			"coordinator",
+			call(tool, args),
+			idle,
+			idle,
+			idle,
+		);
+		if (wait) await settle();
+	}
+	async function assign(task: string, worker?: string, report = idle) {
+		providers.worker!.setResponses([report]);
+		await coord("assign", { task, ...(worker && { worker }) });
+		const w = (await build()).workers[worker ?? "w1"]!;
+		assert.ok(w.worktree && w.conversation);
+		return { tree: w.worktree, id: w.conversation };
+	}
+	async function messages(id: ConversationId) {
+		return (
+			await (await h.conversation(id, ctx))!.entries({}, 200, undefined, ctx)
+		).items
+			.filter((e) => e.kind === "keel.input")
+			.map((e) => JSON.stringify(e.model))
+			.join("\n");
+	}
+	async function opened(key: string) {
+		const w = await work();
+		const id = Object.entries(w.asked).find(([k]) => k.startsWith(key))?.[1];
+		assert.ok(id, JSON.stringify(w));
+		const d = await h.commit((tx) => decision(tx, id), ctx);
+		assert.ok(d?.status === "open");
+		const basis = await h.commit((tx) => tx.entry(d.basis), ctx);
+		return { d, text: (basis!.data as { text: string }).text };
+	}
+	async function choice(key: string, answer: string, note?: string) {
+		const { d, text } = await opened(key);
+		assert.equal(
+			(
+				await fauxAnswer(store, d.id, {
+					basis: d.basis,
+					choice: answer,
+					annotations: note ? [{ text: note }] : [],
+				})
+			).kind,
+			"answered",
+		);
+		await settle();
+		return text;
+	}
+	return {
+		root,
+		h,
+		desk,
+		counter,
+		file,
+		policy,
+		providers,
+		work,
+		build,
+		begin,
+		assign,
+		coord,
+		settle,
+		send,
+		messages,
+		opened,
+		choice,
+	};
+}
+type Scenario = Awaited<ReturnType<typeof setup>>;
+async function holdRoles(
+	t: TestContext,
+	s: Scenario,
+	coordinator: ConversationId,
+	worker: ConversationId,
+) {
+	const release = latch<void>();
+	t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+	const roles = await Promise.all(
+		(
+			[
+				[coordinator, "coordinator"],
+				[worker, "worker"],
+			] as const
+		).map(async ([id, role]) => {
+			const entered = latch<AbortSignal>();
+			const submission = await s.send(id, role, async (_, opts) => {
+				assert.ok(opts?.signal);
+				const signal = opts.signal;
+				const aborted = latch<void>();
+				signal.addEventListener("abort", () => aborted.resolve(), {
+					once: true,
+				});
+				entered.resolve(signal);
+				await Promise.race([release.promise, aborted.promise]);
+				return fauxAssistantMessage(`${role} run completed normally.`);
+			});
+			return { signal: await entered.promise, submission };
+		}),
+	);
+	return { roles, release: release.resolve };
+}
+
+test("background build roles outlive Stop and terminal creators, but cancellation stops them", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const { coordinator } = await s.build();
+	const worker = (await s.assign("Edit the book")).id;
+	// Begin and assign drained the harness. Rework and its coordinator delivery are new Keel runs.
+	const delivered = latch<void>();
+	let reportInput = "";
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Rework verified the index."),
+	]);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Recheck the index", worker: "w1" }),
+		idle,
+		(context) => {
+			reportInput = JSON.stringify(context.messages.at(-1));
+			delivered.resolve();
+			return fauxAssistantMessage("Coordinator received the second report.");
+		},
+	);
+	await delivered.promise;
+	await s.settle();
+	assert.match(reportInput, /Rework verified the index/);
+	assert.equal(
+		(await s.build()).workers.w1!.report,
+		"Rework verified the index.",
+	);
+	const handle = (await s.h.conversation(coordinator, ctx))!;
+	assert.match(
+		JSON.stringify((await handle.context(ctx)).messages),
+		/Coordinator received the second report/,
+	);
+	assert.ok(
+		!Object.keys((await s.work()).asked).some((key) =>
+			key.startsWith("stuck:"),
+		),
+	);
+	for (const id of [coordinator, worker]) {
+		const record = await s.h.commit((tx) => tx.conversation(id), ctx);
+		assert.equal(record?.owner?.conversationId, s.desk.id);
+		const creator = await s.h.getTask(record!.owner!.taskId, ctx);
+		assert.equal(creator?.state.status, "terminal");
+	}
+
+	const stopped = await holdRoles(t, s, coordinator, worker);
+	try {
+		await s.desk.waitForIdle(ctx);
+		await s.desk.abort(ctx); // The same ordinary abort used by the host's Stop.
+		assert.ok(stopped.roles.every(({ signal }) => !signal.aborted));
+		stopped.release();
+		assert.deepEqual(
+			await Promise.all(
+				stopped.roles.map(
+					async ({ submission }) => (await submission.wait(ctx)).status,
+				),
+			),
+			["done", "done"],
+		);
+	} finally {
+		stopped.release();
+	}
+
+	const cancelling = await holdRoles(t, s, coordinator, worker);
+	try {
+		await s.send(s.desk.id, "designer", call("request_cancel"));
+		await s.desk.waitForIdle(ctx);
+		await s.choice("cancel", "cancel");
+		assert.equal((await s.work()).delivery.at, "closed");
+		assert.ok(cancelling.roles.every(({ signal }) => signal.aborted));
+	} finally {
+		cancelling.release();
+	}
+});
+
+test("coordinator questions keep the question in the basis, not in the title", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const question = "What should happen to the loose pages?";
+	await s.coord("ask", { question, choices: ["Keep", "Remove"] });
+	const { d, text } = await s.opened("question");
+	assert.equal(d.title, "Revise the book · question");
+	assert.equal(text, question);
+});
+
+test("a missing manifest asks for repair; retry pins the corrected commit", async (t) => {
+	const s = await setup(t, false);
+	await s.begin();
+	assert.equal((await s.work()).delivery.at, "starting");
+	await s.policy();
+	const base = git(s.root, "rev-parse", "main");
+	git(s.root, "branch", "-f", "trunk", base);
+	assert.match(await s.choice("stuck", "retry"), /checks.json/);
+	const b = await s.build();
+	assert.equal(b.trunk, base);
+	assert.equal(git(s.root, "rev-parse", "main"), base);
+});
+test("a worker and its verifier cannot bypass either publication gate", {
+	// About 4 s alone; the acceptance gate runs it beside the other real-Git suites.
+	timeout: 30000,
+}, async (t) => {
+	const s = await setup(t);
+	const source = await s.h.commit(
+		(tx) =>
+			tx.appendEntry(DocumentEntry, s.desk.id, {
+				data: { text: "Previous book format." },
+			}),
+		ctx,
+	);
+	await s.begin(`entry:${s.desk.id}/${source.id}`, {
+		document: longDesign,
+		details,
+	});
+	const b = await s.build();
+	const inbox = await s.messages(b.coordinator);
+	assert.ok(inbox.includes(longDesign));
+	assert.match(
+		inbox,
+		/Builder details.*the design.*conflict.*Preserve the index/is,
+	);
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Use an explicit result."),
+	]);
+	s.providers.verifier!.setResponses([
+		fauxAssistantMessage("Throw on failure."),
+	]);
+	s.providers.designer!.setResponses([
+		(request) => {
+			const input = JSON.stringify(request.messages.at(-1)?.content);
+			assert.match(input, /Compare error handling.*Recoverability/);
+			assert.match(input, /Use an explicit result.*Throw on failure/);
+			assert.doesNotMatch(input, /implementation_seat|worker\/|verifier\//);
+			return call("judge", {
+				base: "A",
+				scores: [
+					{ candidate: "A", score: 9 },
+					{ candidate: "B", score: 5 },
+				],
+				report: "Prefer an explicit result.",
+			});
+		},
+	]);
+	await s.coord("arena", {
+		kind: "implementation",
+		task: "Compare error handling.",
+		rubric: "Recoverability",
+	});
+	const arenaId = (await s.work()).arenas![0]!;
+	assert.equal(
+		(await s.h.commit((tx) => tx.entry(ArenaEntry, arenaId), ctx))?.data
+			.judgement?.base,
+		"A",
+	);
+	assert.match(await s.messages(b.coordinator), /Prefer an explicit result/);
+	assert.doesNotMatch(await s.messages(s.desk.id), /Prefer an explicit result/);
+	s.providers.worker!.setResponses([
+		fauxAssistantMessage("Designer-only evidence."),
+	]);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("arena", { kind: "explore", task: "Trace the reader." }),
+		idle,
+		idle,
+	);
+	await s.settle();
+	assert.match(await s.messages(s.desk.id), /Designer-only evidence/);
+	assert.doesNotMatch(
+		await s.messages(b.coordinator),
+		/Designer-only evidence/,
+	);
+	await s.coord("playbook", { name: "verify" });
+	const tip = () => git(s.root, "rev-parse", b.branch);
+	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	assert.equal(
+		await conversationName(s.h, b.coordinator, ctx),
+		"coordinator · Revise the book",
+	);
+	const name = "Restore the first edition";
+	assert.equal(
+		await s.h.commit((tx) => renameConversation(tx, s.desk.id, name), ctx),
+		true,
+	);
+	const w = await s.assign("Change the first page", undefined, failure);
+	assert.equal(git(w.tree.path, "rev-parse", "HEAD"), b.head);
+	assert.equal((await s.h.snapshot(AgentDoc, w.id, ctx))!.cwd, w.tree.path);
+	assert.equal(await conversationName(s.h, w.id, ctx), `w1 · ${name}`);
+	assert.match(await s.messages(b.coordinator), /Invalid request/);
+	await s.send(
+		w.id,
+		"worker",
+		call("principle", { name: "prove-it-works" }),
+		idle,
+	);
+	await s.settle();
+	const again = await s.assign(
+		"Keep the index",
+		"w1",
+		fauxAssistantMessage("Index kept."),
+	);
+	assert.deepEqual(again, w);
+	await writeFiles(w.tree.path, {
+		book: "revised book\n",
+		".keel/checks.json": "[]",
+		broken: "no",
+	});
+	await s.coord("merge", { worker: "w1" });
+	assert.match(await s.messages(b.coordinator), /dirty.*broken/is);
+	git(w.tree.path, "add", ".");
+	git(w.tree.path, "commit", "-m", "change book");
+	await s.coord("merge", { worker: "w1" });
+	assert.match(await s.messages(b.coordinator), /book-proof.*revised book/is);
+	assert.equal(tip(), b.head);
+	git(w.tree.path, "rm", "broken");
+	git(w.tree.path, "commit", "-m", "repair");
+	for (const [response, reason] of [
+		[idle, /inconclusive/i],
+		[failure, /Invalid request/i],
+		[
+			call("verdict", { outcome: "block", text: "Missing page numbers" }),
+			/Missing page numbers/,
+		],
+	] as const) {
+		s.providers.verifier!.setResponses([response]);
+		await s.coord("merge", { worker: "w1" });
+		assert.match(await s.messages(b.coordinator), reason);
+		assert.equal(tip(), b.head);
+		assert.equal(
+			git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
+				?.length,
+			2,
+		);
+	}
+	const blockedMergeVerifier = (await s.work()).agents.at(-1)!;
+	let candidate = "";
+	let evidence = "";
+	s.providers.verifier!.setResponses([
+		async (context) => {
+			evidence = JSON.stringify(context.messages.at(-1));
+			const verifier = (await s.work()).agents.at(-1)!;
+			const record = await s.h.commit((tx) => tx.conversation(verifier), ctx);
+			assert.equal(record?.owner?.conversationId, s.desk.id);
+			const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
+			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+			candidate = git(cwd, "rev-parse", "HEAD");
+			assert.equal(tip(), b.head);
+			return call("playbook", { name: "verify" });
+		},
+		call("verdict", { outcome: "pass", text: longVerdict }),
+	]);
+	await s.coord("merge", { worker: "w1" });
+	const mergeVerifier = (await s.work()).agents.at(-1)!;
+	assert.equal(
+		await conversationName(s.h, mergeVerifier, ctx),
+		`verify w1 · ${name}`,
+	);
+	assert.ok(evidence.includes(`Design for \\"${name}\\"`));
+	assert.equal(tip(), candidate);
+	assert.notEqual(candidate, b.head);
+	for (const fact of [
+		candidate,
+		b.head,
+		"book-proof",
+		"revised book",
+		".keel/checks.json",
+		longDesign,
+		"Change the first page",
+		"Keep the index",
+		"Index kept.",
+	])
+		assert.ok(evidence.includes(fact), fact);
+	assert.equal(
+		(await readFile(s.counter, "utf8"))
+			.split("\n")
+			.filter((s) => s === candidate).length,
+		1,
+	);
+	assert.equal(
+		git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
+			?.length,
+		2,
+	);
+	assert.match(
+		evidence,
+		/Builder details.*the design.*conflict.*Preserve the index/is,
+	);
+	const beforeFinish = (await s.work()).agents;
+	await s.coord("finish");
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.deepEqual((await s.work()).agents, beforeFinish);
+	const replies = (
+		await (await s.h.conversation(b.coordinator, ctx))!.entries(
+			{},
+			200,
+			undefined,
+			ctx,
+		)
+	).items;
+	assert.ok(
+		replies
+			.flatMap(({ model }) => model ?? [])
+			.some(
+				(m) =>
+					m.role === "toolResult" &&
+					m.toolName === "finish" &&
+					m.isError &&
+					/report/i.test(JSON.stringify(m.content)),
+			),
+	);
+	s.providers.verifier!.setResponses([
+		call("verdict", { outcome: "block", text: "Full book lacks a cover." }),
+	]);
+	await s.coord("finish", {
+		report: "Earlier report, which should be replaced.",
+	});
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.match(await s.messages(b.coordinator), /Full book lacks a cover/);
+	const blockVerifier = (await s.work()).agents.at(-1)!;
+	s.providers.verifier!.setResponses([
+		call("verdict", { outcome: "pass", text: longVerdict }),
+	]);
+	await s.coord("finish", { report });
+	const finished = await s.work();
+	const d = finished.delivery;
+	assert.ok(d.at === "handover");
+	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
+	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), b.trunk);
+	const { d: handover, text: basis } = await s.opened("handover");
+	assert.equal(handover.title, `${name} · hand-over`);
+	assert.equal(git(s.root, "show", "-s", "--format=%s", "trunk"), name);
+	assert.doesNotMatch(
+		basis,
+		/entry:|\bDesign \d+|keel:\d+:|Private design|Private verifier|Earlier report|Missing page numbers|Full book lacks/,
+	);
+	assert.ok(basis.length < 4000, String(basis.length));
+	assert.deepEqual(basis.split("\n\n"), [
+		`# ${name} · hand-over`,
+		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
+		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
+		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A\n- explore by designer · explorer (worker/${s.providers.worker!.getModel().id}) · answers only`,
+		"Checks at landing: book-proof pass.",
+		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
+		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
+		"## Coordinator's report",
+		report,
+	]);
+	const closing = await holdRoles(t, s, b.coordinator, w.id);
+	try {
+		await s.choice("handover", "accept");
+		assert.ok(closing.roles.every(({ signal }) => signal.aborted));
+	} finally {
+		closing.release();
+	}
+	assert.equal((await s.work()).delivery.at, "closed");
+	assert.equal(git(s.root, "show", w.tree.branch + ":book"), "revised book");
+	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
+	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
+});
+async function mergedBook(t: TestContext, sqlite = false) {
+	const s = await setup(t, true, sqlite);
+	await s.begin();
+	const b = await s.build(),
+		w = await s.assign("Revise the book");
+	await writeFiles(w.tree.path, { book: "revised" });
+	git(w.tree.path, "commit", "-am", "Revise book");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	git(s.root, "switch", "-c", "independent", "trunk");
+	async function move(files: Record<string, string>) {
+		await writeFiles(s.root, files);
+		git(s.root, "add", ...Object.keys(files));
+		git(s.root, "commit", "-m", "Independent change");
+		git(s.root, "branch", "-f", "trunk", "HEAD");
+		return git(s.root, "rev-parse", "trunk");
+	}
+	return { s, b, move };
+}
+test("a competing CAS requires checks and a fresh review on each one-parent target", async (t) => {
+	const { s, b, move } = await mergedBook(t);
+	let trunk = await move({
+		".keel/checks.json": JSON.stringify([
+			{ id: "new-check", argv: ["true"], timeoutMs: 5000 },
+		]),
+	});
+	const seen: string[] = [];
+	const verifiers: ConversationId[] = [];
+	s.providers.verifier!.setResponses([
+		pass,
+		...[0, 1].map((i) => async () => {
+			const verifier = (await s.work()).agents.at(-1)!;
+			const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
+			verifiers.push(verifier);
+			seen.push(git(cwd, "rev-parse", "HEAD"));
+			assert.equal(git(cwd, "show", "-s", "--format=%P", "HEAD"), trunk);
+			if (!i) trunk = await move({ second: "move" });
+			return pass;
+		}),
+	]);
+	await s.coord("finish", { report });
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover", JSON.stringify(d));
+	assert.equal(seen.length, 2);
+	assert.equal(d.landed.sha, seen[1]);
+	assert.equal(d.landed.from, trunk);
+	s.providers.designer!.setResponses([idle]);
+	const basis = await s.choice("handover", "reject", "The index is missing.");
+	assert.match(basis, /Checks at landing: new-check pass\./);
+	assert.doesNotMatch(basis, /book-proof/);
+	for (const verifier of verifiers)
+		assert.ok(basis.includes(`- Landing: pass (#${verifier}).`));
+	assert.equal(git(s.root, "rev-parse", "trunk"), seen[1]);
+	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
+	assert.match(
+		JSON.stringify(
+			(await s.desk.entries({}, 200, undefined, ctx)).items.filter(
+				(e) => e.kind === "keel.item",
+			),
+		),
+		/The index is missing/,
+	);
+});
+test("a moved trunk already in the build ancestry still requires checks and a landing pass", async (t) => {
+	const { s } = await mergedBook(t);
+	const { workers, head } = await s.build();
+	const ancestor = workers.w1!.merged!;
+	git(s.root, "branch", "-f", "trunk", ancestor);
+	const before = await readFile(s.counter, "utf8");
+	s.providers.verifier!.setResponses([
+		pass,
+		call("verdict", {
+			outcome: "block",
+			text: "Reject landing on the new trunk.",
+		}),
+	]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.match(
+		await s.messages((await s.build()).coordinator),
+		/Reject landing on the new trunk/,
+	);
+	assert.notEqual(await readFile(s.counter, "utf8"), before);
+	assert.equal(git(s.root, "rev-parse", "trunk"), ancestor);
+	assert.notEqual(head, ancestor);
+});
+test("hand-over reports a no-op when trunk already holds the tree", async (t) => {
+	const { s, move } = await mergedBook(t);
+	const trunk = await move({ book: "revised" });
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("file", { text: "Keep the index" }),
+		call("route", { item: 1, action: "take", note: "In this edition" }),
+		idle,
+	);
+	await s.settle();
+	s.providers.verifier!.setResponses([pass, pass]);
+	await s.coord("finish", { report });
+	assert.ok(
+		(await s.choice("handover", "accept")).includes(
+			`Trunk already held this change at ${trunk.slice(0, 7)}.`,
+		),
+	);
+	assert.equal(
+		await s.h.commit(async (tx) => (await itemAt(tx, 1))?.routing.status, ctx),
+		"done",
+	);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+test("a take conflict returns the opposing tip and paths without advancing trunk", async (t) => {
+	const { s, b, move } = await mergedBook(t);
+	const trunk = await move({ book: "conflicting edition" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.equal((await s.build()).takeTrunk, trunk);
+	assert.match(await s.messages(b.coordinator), /conflict.*book/is);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+test("retry after an obstructed CAS cannot publish a different prepared commit under the old pass", async (t) => {
+	const { s, move } = await mergedBook(t);
+	const trunk = await move({ foreword: "new" });
+	git(s.root, "switch", "trunk");
+	s.providers.verifier!.setResponses([pass, pass]);
+	await s.coord("finish", { report });
+	git(s.root, "switch", "independent");
+	s.providers.verifier!.setResponses([
+		call("verdict", { outcome: "block", text: "Rejected replacement SHA." }),
+	]);
+	await s.choice("stuck", "retry");
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+test("a landing block returns the combined head and receipts without moving trunk", async (t) => {
+	const { s, b, move } = await mergedBook(t);
+	const trunk = await move({ foreword: "new" });
+	s.providers.verifier!.setResponses([
+		pass,
+		call("verdict", { outcome: "block", text: "Missing attribution." }),
+	]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.equal(
+		(await s.build()).receipts?.sha,
+		git(s.root, "rev-parse", b.branch),
+	);
+	assert.match(await s.messages(b.coordinator), /Missing attribution/);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+test("landing resumes at each persisted boundary with one review and one trunk update", async (t) => {
+	const { s, b, move } = await mergedBook(t, true);
+	const trunk = await move({ foreword: "new" });
+	await s.h.close(ctx);
+	const probe = fileURLToPath(
+		new URL("./fixtures/build-restart.ts", import.meta.url),
+	);
+	for (const phase of [
+		"pin",
+		"take",
+		"prepare",
+		"reviewed",
+		"claim",
+		"publish",
+		"handover",
+	]) {
+		const child = promisify(execFile)(
+			process.execPath,
+			[probe, s.file, String(s.desk.id), phase, "land"],
+			{ timeout: 15000 },
+		);
+		if (phase === "handover") await child;
+		else
+			await assert.rejects(child, { signal: "SIGKILL", stdout: phase + "\n" });
+	}
+	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), trunk);
+	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
+	assert.equal(
+		(await readFile(s.counter, "utf8")).trim().split("\n").length,
+		2,
+	);
+});
+test("interrupted merge phases reuse the verifier, proof, and Git update", async (t) => {
+	const s = await setup(t, true, true);
+	await s.begin();
+	const b = await s.build(),
+		w = await s.assign("Change the book");
+	await writeFiles(w.tree.path, { book: "recovered" });
+	git(w.tree.path, "commit", "-am", "edit book");
+	await s.h.close(ctx);
+	const probe = fileURLToPath(
+		new URL("./fixtures/build-restart.ts", import.meta.url),
+	);
+	for (const phase of [
+		"plan",
+		"review",
+		"verdict",
+		"advance",
+		"cleanup",
+		"complete",
+	]) {
+		const child = promisify(execFile)(
+			process.execPath,
+			[probe, s.file, String(s.desk.id), phase],
+			{ timeout: 15000 },
+		);
+		if (phase === "complete") await child;
+		else
+			await assert.rejects(child, { signal: "SIGKILL", stdout: phase + "\n" });
+	}
+	const head = git(s.root, "rev-parse", b.branch);
+	assert.notEqual(head, b.head);
+	assert.equal(await readFile(s.counter, "utf8"), head + "\n");
+	assert.equal(
+		git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
+			?.length,
+		2,
+	);
+});
+test("queued merges use successive build heads", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const b = await s.build();
+	await s.assign("Change a");
+	await s.assign("Change b");
+	for (const [label, file] of [
+		["w1", "a"],
+		["w2", "b"],
+	] as const) {
+		const path = (await s.build()).workers[label]!.worktree!.path;
+		await writeFiles(path, { [file]: file });
+		git(path, "add", file);
+		git(path, "commit", "-m", file);
+	}
+	s.providers.verifier!.setResponses([pass, pass]);
+	await s.send(
+		b.coordinator,
+		"coordinator",
+		call("merge", { worker: "w1" }),
+		call("merge", { worker: "w2" }),
+		idle,
+		idle,
+		idle,
+	);
+	await s.settle();
+	const tip = git(s.root, "rev-parse", b.branch);
+	assert.equal(git(s.root, "show", tip + ":a"), "a");
+	assert.equal(git(s.root, "show", tip + ":b"), "b");
+	assert.deepEqual((await readFile(s.counter, "utf8")).trim().split("\n"), [
+		git(s.root, "rev-parse", tip + "^1"),
+		tip,
+	]);
+});
+test("cancelling while the item verifier runs leaves the build unchanged", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const b = await s.build();
+	const w = await s.assign("Edit the book");
+	await writeFiles(w.tree.path, { book: "edited" });
+	git(w.tree.path, "commit", "-am", "edit book");
+	const entered = latch<void>();
+	s.providers.verifier!.setResponses([
+		async (_, opts) => {
+			entered.resolve();
+			await new Promise<void>((r) =>
+				opts?.signal?.addEventListener("abort", () => r(), { once: true }),
+			);
+			return pass;
+		},
+	]);
+	await s.coord("merge", { worker: "w1" }, false);
+	await entered.promise;
+	await s.send(s.desk.id, "designer", call("request_cancel"));
+	await s.desk.waitForIdle(ctx);
+	await writeFiles(w.tree.path, { draft: "keep this file" });
+	await s.choice("cancel", "cancel");
+	assert.equal(
+		await readFile(join(w.tree.path, "draft"), "utf8"),
+		"keep this file",
+	);
+	assert.match(
+		JSON.stringify(
+			await s.h.commit(
+				async (tx) =>
+					tx.scanEntries({ conversationId: await eventLog(tx) }, 100),
+				ctx,
+			),
+		),
+		/Kept:.*draft/,
+	);
+	assert.equal((await s.work()).delivery.at, "closed");
+	assert.equal(git(s.root, "rev-parse", b.branch), b.head);
+	assert.equal(
+		git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
+			?.length,
+		2,
+	);
+});

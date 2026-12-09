@@ -1,2 +1,0 @@
-{{brief}}
-Worker report: {{summary}}

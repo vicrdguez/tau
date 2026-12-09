@@ -1,3 +1,0 @@
-Observation: {{observation}}
-
-{{label}}: {{ruling}}

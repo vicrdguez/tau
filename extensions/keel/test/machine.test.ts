@@ -1,0 +1,880 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { DecisionId } from "tau";
+import type { ConversationId, EntryId } from "tau/durable";
+import {
+	type Action,
+	type Event,
+	type MergeResult,
+	settled,
+	step,
+} from "../src/machine.ts";
+import type { BranchName, Sha, Worker } from "../src/repo/index.ts";
+import {
+	type AskKey,
+	type Build,
+	bound,
+	type Delivery,
+	type Role,
+	toolRoles,
+	type Work,
+	WorkDoc,
+} from "../src/work.ts";
+
+const doc = 10 as EntryId,
+	next = 11 as EntryId,
+	coordinator = 2 as ConversationId,
+	verifier = 3 as ConversationId;
+const sha = "base" as Sha,
+	candidate = "candidate" as Sha,
+	itemHead = "item" as Sha,
+	branch = "build" as BranchName;
+const tree: Worker = {
+	kind: "worktree",
+	key: "worker",
+	path: "/worker",
+	branch,
+	from: branch,
+	base: sha,
+};
+const checks = [{ id: "check", argv: ["check"], timeoutMs: 1 }];
+const build: Build = {
+	repo: {
+		root: "/repo",
+		commonDir: "/repo/.git",
+		base: branch,
+		trunk: branch,
+		baseHead: sha,
+		trunkHead: sha,
+	},
+	branch,
+	trunk: sha,
+	checks,
+	head: sha,
+	receipts: null,
+	coordinator,
+	workers: {},
+	merging: null,
+	queue: [],
+	takeTrunk: null,
+};
+const fresh = () => WorkDoc.definition.initial();
+const stamp = 7,
+	facts = { now: 99, stamp };
+const ground = {
+	kind: "ground",
+	stamp,
+	name: "Feature",
+	playbook: "refactoring",
+	route: "precedent",
+} as const;
+const reference = {
+	...ground,
+	route: "reference",
+	reference: "entry:1/2",
+} as const;
+const propose = { kind: "propose", stamp, document: doc } as const;
+const arena = {
+	kind: "arena",
+	stamp,
+	lead: "designer",
+	brief: { kind: "architecture", task: "How?", rubric: "Cost" },
+} as const;
+const finish = { kind: "finish", stamp, report: next } as const;
+const assign = {
+	kind: "assign",
+	stamp,
+	task: doc,
+	text: "Work on this.",
+} as const;
+const merge = { kind: "merge", stamp, worker: "w1" } as const;
+const routed = {
+	kind: "routed",
+	stamp,
+	action: "build",
+	item: 2,
+	filedByCoordinator: false,
+	text: "Change scope.",
+} as const;
+const landed = { sha: candidate, from: sha, changed: true };
+const pass = { kind: "verified", run: 4, outcome: "pass", text: "ok" } as const;
+const merged = {
+	kind: "merged",
+	sha: candidate,
+	workerHead: itemHead,
+	reports: [{ id: "check", code: 0, tail: "ok" }],
+	verdict: "ok",
+} as const;
+const accepted = (w: Work, e: Event) => {
+	const r = step(w, e, facts);
+	assert.ok(!("refused" in r), JSON.stringify(r));
+	return r;
+};
+const refused = (w: Work, e: Event) =>
+	assert.ok("refused" in step(w, e, facts), e.kind);
+const ignored = (w: Work, e: Event) =>
+	assert.deepEqual(accepted(w, e), { work: w, actions: [] });
+const answer = (
+	w: Work,
+	key: AskKey,
+	choice: string,
+	decision = w.asked[key]!,
+) => accepted(w, { kind: "answered", key, decision, choice });
+const ask = (actions: readonly Action[], key: AskKey) => {
+	const a = actions.find((a) => a.do === "ask" && a.key === key);
+	assert.ok(a?.do === "ask");
+	return a;
+};
+const starts = (actions: readonly Action[]) =>
+	actions.filter((a) => a.do === "start").map((a) => a.procedure.kind);
+const after = (w: Work, ...events: Event[]) =>
+	events.reduce((w, e) => accepted(w, e).work, w);
+const withBuild = (delivery: Delivery = { at: "build", build }): Work => ({
+	...fresh(),
+	seq: 10,
+	delivery,
+	design: {
+		...fresh().design,
+		route: { route: "precedent" },
+		bindings: [
+			{ route: "precedent", decision: "desk#1", document: doc, at: 1 },
+		],
+	},
+});
+const atVerify = (): Delivery => ({ at: "verify", build, run: 4, verifier });
+const atLand = (
+	step: "landing" | "cas",
+): Extract<Delivery, { at: "land" }> => ({
+	at: "land",
+	step,
+	run: 4,
+	verifier,
+	build,
+});
+const review = (w: Work) => ({
+	...after(w, ground, propose),
+	asked: { design: "desk#3" as DecisionId },
+});
+
+test("Ground chooses a route before a proposal can bind", () => {
+	const w = fresh();
+	refused(w, propose);
+	for (const e of [
+		{ ...reference, reference: " " },
+		{ ...ground, route: "reference" },
+	] satisfies Event[])
+		refused(w, e);
+	const first = accepted(after(w, reference), propose);
+	assert.deepEqual(bound(first.work.design), {
+		route: "reference",
+		reference: reference.reference,
+		document: doc,
+		decision: null,
+		at: 99,
+	});
+	assert.ok(!first.actions.some((a) => a.do === "ask"));
+	assert.equal(first.work.delivery.at, "starting");
+	assert.deepEqual(starts(first.actions), ["start"]);
+});
+test("only the current owner round binds, including after revise or supersession", () => {
+	const first = accepted(after(fresh(), ground), propose);
+	assert.deepEqual(ask(first.actions, "design").choices, [
+		"approve",
+		"revise",
+		"decline",
+	]);
+	const w = { ...first.work, asked: { design: "desk#2" as DecisionId } };
+	for (const e of [ground, arena]) refused(w, e);
+	const revised = answer(w, "design", "revise").work;
+	refused(revised, reference);
+	const decline = answer(w, "design", "decline");
+	assert.deepEqual(decline.work.delivery.at, "closed");
+	if (decline.work.delivery.at === "closed")
+		assert.equal(decline.work.delivery.outcome, "declined");
+	const replacement = accepted(w, { ...propose, document: next });
+	ask(replacement.actions, "design");
+	const current = {
+		...replacement.work,
+		asked: { design: "desk#4" as DecisionId },
+	};
+	ignored(current, {
+		kind: "answered",
+		key: "design",
+		decision: "desk#2",
+		choice: "approve",
+	});
+	const ok = answer(current, "design", "approve");
+	assert.equal(bound(ok.work.design)?.document, next);
+	assert.equal(bound(ok.work.design)?.decision, "desk#4");
+	ignored(ok.work, {
+		kind: "answered",
+		key: "design",
+		decision: "desk#4",
+		choice: "approve",
+	});
+	const change = review(withBuild());
+	const declined = answer(change, "design", "decline");
+	assert.deepEqual(bound(declined.work.design), bound(withBuild().design));
+	assert.equal(declined.work.delivery.at, "build");
+	accepted(declined.work, reference);
+});
+test("the first proposal after an arena waits for its own challenge", () => {
+	refused(fresh(), arena);
+	const feature = { ...ground, playbook: "feature" };
+	refused(after(fresh(), feature), propose);
+	const started = accepted(after(withBuild(), feature), arena);
+	const job = started.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(job?.kind === "arena");
+	const { n } = job;
+	const running = started.work;
+	for (const e of [propose, ground]) refused(running, e);
+	const done = {
+		kind: "arena_done",
+		n,
+		entry: doc,
+		result: {
+			lead: "designer",
+			brief: arena.brief,
+			attempts: [
+				{
+					seat: "seat_1",
+					model: "p/1",
+					conversation: coordinator,
+					label: "A",
+					answer: "A",
+					error: null,
+				},
+			],
+			judgement: { report: "A", base: "A", scores: { A: 4 } },
+			judgeFailure: null,
+		},
+	} satisfies Event;
+	ignored(running, { ...done, n: n + 1 });
+	refused(running, {
+		kind: "created",
+		by: { ...job, n: n + 1 },
+		conversations: [verifier],
+	});
+	const additional = accepted(running, arena);
+	const second = additional.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(second?.kind === "arena");
+	for (const e of [propose, ground]) refused(after(additional.work, done), e);
+	const empty = {
+		...done,
+		n: second.n,
+		entry: next,
+		result: { ...done.result, attempts: [], judgement: null },
+	};
+	const cancelled = answer(
+		{ ...additional.work, asked: { cancel: "desk#2" } },
+		"cancel",
+		"cancel",
+	).work;
+	for (const entry of [done, empty]) ignored(cancelled, entry);
+	for (const by of [job, second]) {
+		refused(cancelled, { kind: "created", by, conversations: [verifier] });
+		refused(after(additional.work, done, empty), {
+			kind: "created",
+			by,
+			conversations: [verifier],
+		});
+	}
+	const challenge = accepted(after(additional.work, done, empty), propose);
+	assert.deepEqual(starts(challenge.actions), ["challenge"]);
+	const challenger = challenge.actions.find((a) => a.do === "start")?.procedure;
+	assert.ok(challenger?.kind === "challenge");
+	for (const e of [propose, arena, ground]) refused(challenge.work, e);
+	const report = {
+		kind: "challenged",
+		n: challenger.n,
+		report: "Check X",
+	} as const;
+	ignored(challenge.work, { ...report, n: report.n + 1 });
+	const reviewed = accepted(challenge.work, report);
+	const basis = ask(reviewed.actions, "design").basis;
+	assert.ok(basis.kind === "design" && basis.report === report.report);
+	const revised = answer(
+		{ ...reviewed.work, asked: { design: "desk#2" } },
+		"design",
+		"revise",
+	).work;
+	const revisedReview = accepted(revised, propose);
+	ask(revisedReview.actions, "design");
+	const declined = answer(
+		{ ...revisedReview.work, asked: { design: "desk#3" } },
+		"design",
+		"decline",
+	).work;
+	refused(after(declined, feature), propose);
+});
+test("v2 work keeps its candidate and running arena numbers when loaded", () => {
+	const old = withBuild();
+	const load = (activeArenas: object) => {
+		const previous = JSON.parse(
+			JSON.stringify({
+				...old,
+				activeArenas,
+				design: {
+					...old.design,
+					playbook: "feature",
+					arena: { n: 12, result: doc, challenged: false },
+				},
+			}),
+		);
+		return WorkDoc.definition.migrate!(previous, 2);
+	};
+	const idle = load({});
+	assert.deepEqual(idle.activeArenas, {});
+	assert.deepEqual(starts(accepted(idle, propose).actions), ["challenge"]);
+	const running = load({ designer: { n: 13, kind: "architecture" } });
+	refused(running, propose);
+	accepted(running, {
+		kind: "created",
+		by: { ...arena, n: 13 },
+		conversations: [verifier],
+	});
+});
+test("arenas run independently for each lead without gating build or gathering", () => {
+	const exploration = {
+		...arena,
+		brief: { kind: "explore", task: "Trace the relevant caller." },
+	} as const;
+	const implementation = {
+		...arena,
+		lead: "coordinator",
+		brief: {
+			kind: "implementation",
+			task: "Sketch the error handler.",
+			rubric: "Clarity",
+		},
+	} as const;
+	const designer = accepted(withBuild(), exploration);
+	const coordinator = accepted(designer.work, implementation);
+	const second = accepted(coordinator.work, implementation);
+	accepted(second.work, assign);
+	ask(accepted(second.work, propose).actions, "design");
+	let w = second.work;
+	for (const [start, to] of [
+		[second, "coordinator"],
+		[designer, "designer"],
+		[coordinator, "coordinator"],
+	] as const) {
+		const p = start.actions.find((a) => a.do === "start")?.procedure;
+		assert.ok(p?.kind === "arena");
+		const done = accepted(w, {
+			kind: "arena_done",
+			n: p.n,
+			entry: doc,
+			result: {
+				lead: p.lead,
+				brief: p.brief,
+				attempts: [],
+				judgement: null,
+				judgeFailure: null,
+			},
+		});
+		assert.deepEqual(
+			done.actions.flatMap((a) => (a.do === "tell" ? [a.to] : [])),
+			[to],
+		);
+		w = done.work;
+	}
+	const ready = withBuild({
+		at: "build",
+		build: { ...build, receipts: { sha: build.head, reports: [] } },
+	});
+	assert.deepEqual(
+		starts(accepted(after(ready, implementation), finish).actions),
+		["verify"],
+	);
+});
+test("role permissions, input stamps and the owner's unpark decision", () => {
+	const open: Role[] = ["designer", "coordinator", "worker", "verifier"];
+	assert.deepEqual(toolRoles.ask, ["coordinator"]);
+	assert.deepEqual(toolRoles.arena, ["designer", "coordinator"]);
+	for (const key of ["file", "backlog"] as const)
+		assert.deepEqual(toolRoles[key], open);
+	assert.deepEqual(toolRoles.unpark, ["designer"]);
+	refused(after(fresh(), ground), { ...propose, stamp: stamp - 1 });
+	refused(pool(), { ...merge, stamp: stamp - 1 });
+	const e = { kind: "unpark", item: 3, stamp, text: "Parked item." } as const;
+	const request = accepted(fresh(), e);
+	assert.deepEqual(ask(request.actions, "unpark:3").choices, [
+		"start",
+		"leave_parked",
+	]);
+	assert.ok(!request.actions.some((a) => a.do === "take_parked"));
+	const w = { ...request.work, asked: { "unpark:3": "desk#9" as DecisionId } };
+	assert.ok(
+		!answer(w, "unpark:3", "leave_parked").actions.some(
+			(a) => a.do === "take_parked",
+		),
+	);
+	const start = answer(w, "unpark:3", "start");
+	assert.ok(start.actions.some((a) => a.do === "take_parked" && a.item === 3));
+	ignored(start.work, {
+		kind: "answered",
+		key: "unpark:3",
+		decision: "desk#9",
+		choice: "start",
+	});
+	const q1 = accepted(withBuild(), {
+		kind: "ask",
+		stamp,
+		question: "Which?",
+		choices: ["one", "two"],
+	});
+	const q = q1.actions.find((a) => a.do === "ask")!;
+	const reply = answer(
+		{ ...q1.work, asked: { [q.key]: "desk#5" } },
+		q.key,
+		"one",
+	);
+	const tell = reply.actions.find((a) => a.do === "tell")!;
+	assert.equal(tell.to, "coordinator");
+	const again = answer(
+		{ ...reply.work, asked: { [q.key]: "desk#6" } },
+		q.key,
+		"two",
+	);
+	assert.notEqual(
+		again.actions.find((a) => a.do === "tell")?.stamp,
+		tell.stamp,
+	);
+});
+test("a setup failure asks for retry and starts a fresh attempt", () => {
+	const start = accepted(after(fresh(), reference), propose);
+	assert.ok(start.work.delivery.at === "starting");
+	const run = start.work.delivery.run;
+	const p = start.actions.find((a) => a.do === "start")!.procedure;
+	assert.equal(p.kind, "start");
+	const blocked = accepted(start.work, {
+		kind: "blocked",
+		procedure: p,
+		reason: "missing .keel/checks.json",
+	});
+	const q = blocked.actions.find((a) => a.do === "ask")!;
+	assert.deepEqual(q.choices, ["retry", "cancel"]);
+	assert.match(JSON.stringify(q.basis), /missing .keel\/checks.json/);
+	const retry = answer(
+		{ ...blocked.work, asked: { [q.key]: "desk#6" } },
+		q.key,
+		"retry",
+	);
+	assert.deepEqual(starts(retry.actions), ["start"]);
+	ignored(retry.work, { kind: "started", run, build });
+	refused(retry.work, { kind: "created", by: p, conversations: [coordinator] });
+	const created = accepted(start.work, {
+		kind: "created",
+		by: p,
+		conversations: [coordinator],
+	});
+	assert.deepEqual(created.work.agents, [coordinator]);
+	const ready = accepted(created.work, { kind: "started", run, build });
+	assert.equal(ready.work.delivery.at, "build");
+	assert.ok(
+		ready.actions.some((a) => a.do === "tell" && a.to === "coordinator"),
+	);
+});
+const idleWorker = {
+	conversation: 4 as ConversationId,
+	worktree: tree,
+	tasks: [doc],
+	busy: false,
+	merged: null,
+};
+const workers = {
+	w1: idleWorker,
+	w2: { ...idleWorker, conversation: 5 as ConversationId },
+	w3: { ...idleWorker, conversation: 6 as ConversationId },
+};
+const pool = () => withBuild({ at: "build", build: { ...build, workers } });
+test("only available workers take rework; a failed task frees exactly its own worker", () => {
+	refused(fresh(), assign);
+	refused(withBuild(), { ...assign, worker: "missing" });
+	const one = after(withBuild(), assign);
+	refused(one, { ...assign, worker: "w1" });
+	refused(one, merge);
+	const two = after(one, assign);
+	assert.deepEqual(starts(accepted(two, assign).actions), ["worker"]);
+	refused(two, { ...merge, worker: "unknown" });
+	refused(
+		withBuild({
+			at: "build",
+			build: { ...build, workers: { w1: { ...idleWorker, worktree: null } } },
+		}),
+		merge,
+	);
+	const ready = after(two, {
+		kind: "worker_ready",
+		label: "w1",
+		conversation: idleWorker.conversation,
+		worktree: tree,
+		task: doc,
+		text: assign.text,
+	});
+	const failed = {
+		kind: "settled",
+		about: { role: "worker", label: "w1", task: doc },
+		answer: null,
+		failure: "run failed",
+	} as const;
+	ignored(ready, { ...failed, about: { ...failed.about, task: next } });
+	const result = accepted(ready, failed);
+	assert.ok(
+		result.actions.some(
+			(a) =>
+				a.do === "tell" &&
+				a.to === "coordinator" &&
+				JSON.stringify(a).includes("run failed"),
+		),
+	);
+	accepted(result.work, merge);
+	const reused = after(result.work, { ...assign, worker: "w1", task: next });
+	ignored(reused, failed);
+});
+test("merge outcomes release one FIFO position, and only success changes the head", () => {
+	const w = after(
+		pool(),
+		merge,
+		{ ...merge, worker: "w3" },
+		{ ...merge, worker: "w2" },
+	);
+	assert.ok(w.delivery.at === "build");
+	const id = w.delivery.build.merging!.id;
+	for (const worker of ["w1", "w3", "w2"]) {
+		refused(w, { ...merge, worker });
+		refused(w, { ...assign, worker });
+	}
+	refused(w, finish);
+	ignored(w, { kind: "merged", id: id - 1, result: merged });
+	for (const result of [
+		merged,
+		{ kind: "dirty", files: ["a"] },
+		{ kind: "checks_failed", reports: [] },
+		{ kind: "blocked", text: "no" },
+		{ kind: "conflict", paths: ["c"] },
+		{ kind: "not_descendant" },
+		{ kind: "obstructed", reason: "moved" },
+	] satisfies MergeResult[]) {
+		const out = accepted(w, { kind: "merged", id, result });
+		assert.ok(out.work.delivery.at === "build");
+		const b = out.work.delivery.build;
+		assert.equal(b.head, result.kind === "merged" ? candidate : sha);
+		assert.equal(
+			b.workers.w1!.merged,
+			result.kind === "merged" ? itemHead : null,
+		);
+		assert.equal(b.merging?.worker, "w3");
+		assert.deepEqual(b.queue, ["w2"]);
+		assert.deepEqual(starts(out.actions), ["merge"]);
+		assert.ok(
+			out.actions.some(
+				(a) =>
+					a.do === "tell" &&
+					a.to === "coordinator" &&
+					JSON.stringify(a).includes(result.kind),
+			),
+		);
+	}
+});
+test("finish requires a settled build with a merge and an empty queue", () => {
+	const w = after(pool(), merge);
+	assert.ok(w.delivery.at === "build");
+	const complete = after(w, {
+		kind: "merged",
+		id: w.delivery.build.merging!.id,
+		result: merged,
+	});
+	assert.ok(complete.delivery.at === "build");
+	for (const invalid of [
+		fresh(),
+		pool(),
+		w,
+		review(complete),
+		withBuild({
+			at: "build",
+			build: { ...complete.delivery.build, queue: ["w1"] },
+		}),
+	])
+		refused(invalid, finish);
+	const verify = accepted(complete, finish);
+	assert.ok(verify.work.delivery.at === "verify");
+	const run = verify.work.delivery.run;
+	assert.deepEqual(starts(verify.actions), ["verify"]);
+	for (const [state, outcome] of [
+		[verify.work, "block"],
+		[{ ...verify.work, design: review(complete).design }, "pass"],
+	] as const) {
+		const r = accepted(state, { ...pass, run, outcome });
+		assert.equal(r.work.delivery.at, "build");
+		assert.deepEqual(starts(r.actions), []);
+		assert.ok(r.actions.some((a) => a.do === "tell" && a.to === "coordinator"));
+	}
+	const land = accepted(verify.work, { ...pass, run });
+	assert.ok(
+		land.work.delivery.at === "land" && land.work.delivery.step === "landing",
+	);
+	assert.deepEqual(starts(land.actions), ["land"]);
+});
+test("scope changes revoke full verification and its old pass", () => {
+	for (const e of [propose, routed, { ...propose, document: next }]) {
+		let w = withBuild(atVerify());
+		if ("document" in e && e.document === next) w = after(w, reference);
+		const changed = accepted(w, e);
+		if ("document" in e && e.document === next) {
+			assert.equal(changed.work.design.bindings.length, 2);
+			assert.equal(bound(changed.work.design)?.document, next);
+		}
+		assert.equal(changed.work.delivery.at, "build");
+		ignored(changed.work, pass);
+		assert.ok(
+			changed.actions.some(
+				(a) => a.do === "stop" && a.conversation === verifier,
+			),
+		);
+	}
+});
+test("a failed landing returns the actual build head, receipts and opposing tip", () => {
+	const landing = withBuild({
+		...atLand("landing"),
+		build: { ...build, workers, queue: ["w2"] },
+	});
+	refused(landing, merge);
+	const r = accepted(landing, {
+		kind: "landed",
+		run: 4,
+		result: {
+			kind: "returned",
+			reason: "conflict",
+			detail: "a",
+			takeTrunk: itemHead,
+			took: { head: candidate, trunk: sha, checks, receipts: merged.reports },
+		},
+	});
+	assert.ok(r.work.delivery.at === "build");
+	const b = r.work.delivery.build;
+	assert.equal(b.head, candidate);
+	assert.equal(b.takeTrunk, itemHead);
+	assert.deepEqual(b.receipts, { sha: candidate, reports: merged.reports });
+	assert.equal(b.merging?.worker, "w2");
+});
+test("only a current, settled landing can write; hand-over accepts or rejects once", () => {
+	const w = withBuild(atLand("landing"));
+	for (const op of ["take", "cas"] as const) {
+		const e = { kind: "landing", run: 4, step: op } as const;
+		refused(w, { ...e, run: 5 });
+		refused({ ...w, design: review(withBuild()).design }, e);
+		accepted(w, e);
+	}
+	const cas = after(w, { kind: "landing", run: 4, step: "cas" });
+	for (const work of [w, cas]) {
+		for (const e of [
+			ground,
+			propose,
+			routed,
+			{ ...routed, action: "take" },
+		] as const) {
+			assert.match(
+				(step(work, e, facts) as { refused: string }).refused,
+				/landing/i,
+			);
+		}
+		refused(work, arena);
+	}
+	const success = {
+		kind: "landed",
+		run: 4,
+		result: { kind: "landed", landed },
+	} as const;
+	ignored(w, success);
+	ignored(cas, { ...success, run: 5 });
+	const h = accepted(cas, success);
+	assert.equal(h.work.delivery.at, "handover");
+	ask(h.actions, "handover");
+	for (const choice of ["accept", "reject"]) {
+		const r = answer(
+			{ ...h.work, asked: { handover: "desk#1" } },
+			"handover",
+			choice,
+		);
+		assert.ok(
+			r.work.delivery.at === "closed" &&
+				r.work.delivery.landed?.sha === candidate,
+		);
+		assert.equal(
+			r.actions.filter((a) => a.do === "follow_up").length,
+			choice === "reject" ? 1 : 0,
+		);
+		assert.ok(r.actions.some((a) => a.do === "items" && a.outcome === "done"));
+		ignored(r.work, {
+			kind: "answered",
+			key: "handover",
+			decision: "desk#1",
+			choice,
+		});
+	}
+});
+test("cancel closes every phase and still records a claimed CAS", () => {
+	for (const delivery of [
+		fresh().delivery,
+		{ at: "starting", step: "starting", run: 4 },
+		{ at: "build", build },
+		atVerify(),
+		atLand("landing"),
+		atLand("cas"),
+		{ at: "handover", build, landed },
+	] satisfies Delivery[]) {
+		const w = {
+			...withBuild(delivery),
+			agents: [coordinator, verifier],
+			asked: { cancel: "desk#2", "question:2": "desk#3" },
+		} satisfies Work;
+		const close = answer(w, "cancel", "cancel");
+		assert.ok(
+			close.work.delivery.at === "closed" &&
+				close.work.delivery.outcome === "cancelled",
+		);
+		assert.deepEqual(close.work.asked, {});
+		assert.ok(
+			close.actions.some((a) => a.do === "withdraw" && a.key === "question:2"),
+		);
+		assert.deepEqual(
+			close.actions.filter((a) => a.do === "stop").map((a) => a.conversation),
+			[coordinator, verifier],
+		);
+		assert.ok(
+			close.actions.some((a) => a.do === "items" && a.outcome === "parked"),
+		);
+		refused(close.work, ground);
+		ignored(close.work, pass);
+		const late = {
+			kind: "landed",
+			run: 4,
+			result: { kind: "landed", landed },
+		} as const;
+		ignored(close.work, { ...late, run: 8 });
+		if (delivery.at === "land" && delivery.step === "cas") {
+			const saved = accepted(close.work, late);
+			assert.ok(saved.work.delivery.at === "closed");
+			assert.deepEqual(saved.work.delivery.landed, landed);
+			ignored(saved.work, late);
+		} else ignored(close.work, late);
+	}
+});
+test("agent failures ask to continue that role or cancel", () => {
+	for (const role of ["coordinator", "designer"] as const) {
+		const e = {
+			kind: "settled",
+			about: { role },
+			answer: null,
+			failure: "stranded input",
+		} as const;
+		const failure = accepted(withBuild(), e);
+		const q = failure.actions.find((a) => a.do === "ask")!;
+		assert.deepEqual(q.choices, ["retry", "cancel"]);
+		assert.match(JSON.stringify(q.basis), /stranded input/);
+		const w = { ...failure.work, asked: { [q.key]: "desk#7" as DecisionId } };
+		const retry = answer(w, q.key, "retry");
+		assert.ok(
+			retry.actions.some(
+				(a) =>
+					a.do === "tell" && a.to === role && a.message.kind === "answered",
+			),
+		);
+		assert.equal(answer(w, q.key, "cancel").work.delivery.at, "closed");
+	}
+});
+test("seeded walks preserve ownership of the design, decision, and build ref", () => {
+	let seed = 4738;
+	const draw = (n: number) => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return Math.floor((seed / 2 ** 32) * n);
+	};
+	const seen = new Set<string>();
+	for (let walk = 0; walk < 100; walk++) {
+		let w = [
+			fresh(),
+			pool(),
+			withBuild(atVerify()),
+			withBuild(atLand("landing")),
+		][walk % 4]!;
+		let id = 0;
+		for (let i = 0; i < 60; i++) {
+			const d = w.delivery;
+			const events: Event[] = [
+				ground,
+				reference,
+				arena,
+				propose,
+				merge,
+				assign,
+				finish,
+				{ kind: "request_cancel", stamp },
+				routed,
+			];
+			if (d.at === "verify") events.push({ ...pass, run: d.run });
+			if (d.at === "land")
+				events.push(
+					{ kind: "landing", run: d.run, step: "cas" },
+					{ kind: "landed", run: d.run, result: { kind: "landed", landed } },
+				);
+			if (d.at === "build" && d.build.merging)
+				events.push({ kind: "merged", id: d.build.merging.id, result: merged });
+			if (d.at === "starting")
+				events.push({ kind: "started", run: d.run, build });
+			for (const [key, decision] of Object.entries(w.asked))
+				events.push({
+					kind: "answered",
+					key: key as AskKey,
+					decision,
+					choice:
+						key === "cancel"
+							? "cancel"
+							: key === "design"
+								? "approve"
+								: "accept",
+				});
+			const before = structuredClone(w);
+			const r = step(w, events[draw(events.length)]!, facts);
+			assert.deepEqual(w, before);
+			if ("refused" in r) continue;
+			w = r.work;
+			for (const a of r.actions)
+				if (a.do === "ask")
+					w = {
+						...w,
+						asked: { ...w.asked, [a.key]: `walk#${++id}` as DecisionId },
+					};
+			seen.add(w.delivery.at);
+			const current = w.delivery;
+			if (d.at === "closed") assert.equal(current.at, "closed");
+			if (current.at === "verify" || current.at === "land")
+				assert.ok(settled(w));
+			assert.deepEqual(bound(w.design), w.design.bindings.at(-1) ?? null);
+			if ("build" in current && current.build) {
+				const b = current.build;
+				assert.equal(new Set(b.queue).size, b.queue.length);
+				if (b.merging) {
+					assert.equal(current.at === "build" || current.at === "closed", true);
+					assert.ok(!b.queue.includes(b.merging.worker));
+				}
+			}
+			assert.equal(
+				!!w.asked.design,
+				w.design.pending?.at === "review" && current.at !== "closed",
+			);
+			assert.equal(!!w.asked.handover, current.at === "handover");
+			if (current.at === "closed") assert.deepEqual(w.asked, {});
+		}
+	}
+	assert.deepEqual([...seen].sort(), [
+		"build",
+		"closed",
+		"handover",
+		"land",
+		"starting",
+		"unbuilt",
+		"verify",
+	]);
+});
