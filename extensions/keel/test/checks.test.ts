@@ -24,7 +24,10 @@ test("checks come from the pinned commit, not a newer commit or the working copy
 	await writeFile(join(root, manifest), "[]");
 	await committed(root);
 	await writeFile(join(root, manifest), "{}");
-	assert.deepEqual(await readChecks(nodeExec, repo, at), checks);
+	assert.deepEqual(
+		await readChecks(nodeExec, repo, { branch: repo.base, at }),
+		checks,
+	);
 });
 
 test("a missing manifest, symlink, or tree is not a regular checks blob", async (t) => {
@@ -32,7 +35,7 @@ test("a missing manifest, symlink, or tree is not a regular checks blob", async 
 	const repo = await readRepo(nodeExec, root);
 	const path = join(root, manifest);
 	const invalid = async (at: typeof repo.baseHead) => {
-		const result = await readChecks(nodeExec, repo, at);
+		const result = await readChecks(nodeExec, repo, { branch: repo.base, at });
 		assert.ok("invalid" in result);
 		assert.match(result.invalid, /\.keel\/checks\.json/);
 	};
@@ -70,7 +73,10 @@ test("a malformed manifest returns a setup error rather than a partial check lis
 		),
 	]) {
 		await writeFiles(root, { [manifest]: body });
-		const result = await readChecks(nodeExec, repo, await committed(root));
+		const result = await readChecks(nodeExec, repo, {
+			branch: repo.base,
+			at: await committed(root),
+		});
 		assert.ok("invalid" in result && result.invalid.length > 0, body);
 	}
 });

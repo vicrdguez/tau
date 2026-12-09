@@ -1,6 +1,6 @@
 import { arr, compile, int, obj, str } from "tau/schema";
 import { type Exec, Git, oid } from "./repo/git.ts";
-import type { Check, RepoInfo, Sha } from "./repo/types.ts";
+import type { BranchName, Check, RepoInfo, Sha } from "./repo/types.ts";
 
 const check = obj({
 	id: str({ pattern: "\\S" }),
@@ -14,11 +14,16 @@ const invalid = (reason: string) => ({ invalid: `${path}: ${reason}` });
 export async function readChecks(
 	exec: Exec,
 	repo: RepoInfo,
-	at: Sha,
+	{ branch, at }: { branch: BranchName; at: Sha },
 ): Promise<readonly Check[] | { invalid: string }> {
 	const g = new Git(exec, repo.commonDir);
 	const entry = await g.output("ls-tree", oid(at), "--", path);
-	if (!entry) return invalid("missing at the pinned commit");
+	if (!entry)
+		return {
+			invalid:
+				`${path} is missing from ${branch} at ${at.slice(0, 7)}. Commit it on ${branch} with your project checks, e.g. ` +
+				`[{"id":"test","argv":["npm","test"],"timeoutMs":60000}]. See the Keel README’s “Project setup”.`,
+		};
 	const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry);
 	if (!blob) return invalid("expected a regular file");
 	let list: unknown;

@@ -336,16 +336,46 @@ test("coordinator questions keep the question in the basis, not in the title", a
 
 test("a missing manifest asks for repair; retry pins the corrected commit", async (t) => {
 	const s = await setup(t, false);
+	const old = git(s.root, "rev-parse", "main");
 	await s.begin();
 	assert.equal((await s.work()).delivery.at, "starting");
+	const { text } = await s.opened("stuck");
+	assert.ok(
+		text.includes(
+			`.keel/checks.json is missing from main at ${old.slice(0, 7)}.`,
+		),
+		text,
+	);
+	assert.match(text, /README.*Project setup/);
+	assert.match(
+		text,
+		/\[\{"id":"test","argv":\["npm","test"\],"timeoutMs":60000\}\]/,
+	);
 	await s.policy();
 	const base = git(s.root, "rev-parse", "main");
-	git(s.root, "branch", "-f", "trunk", base);
-	assert.match(await s.choice("stuck", "retry"), /checks.json/);
+	await s.choice("stuck", "retry");
 	const b = await s.build();
 	assert.equal(b.trunk, base);
 	assert.equal(git(s.root, "rev-parse", "main"), base);
 });
+test("missing checks on the trunk Keel takes name its branch and commit", async (t) => {
+	const { s } = await mergedBook(t);
+	git(s.root, "rm", ".keel/checks.json");
+	git(s.root, "commit", "-m", "remove checks from trunk");
+	git(s.root, "branch", "-f", "trunk", "HEAD");
+	const trunk = git(s.root, "rev-parse", "trunk");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	const { text } = await s.opened("stuck");
+	assert.ok(
+		text.includes(
+			`.keel/checks.json is missing from trunk at ${trunk.slice(0, 7)}.`,
+		),
+		text,
+	);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+});
+
 test("a worker and its verifier cannot bypass either publication gate", {
 	// About 4 s alone; the acceptance gate runs it beside the other real-Git suites.
 	timeout: 30000,

@@ -21,8 +21,12 @@ async function run(j: Job): Promise<Event> {
 			}),
 		);
 		const trunk = repo.trunkHead ?? repo.baseHead;
-		const checks = await readChecks(nodeExec, repo, trunk);
-		if ("invalid" in checks) throw Error(checks.invalid);
+		const checks = await readChecks(nodeExec, repo, {
+			branch: repo.trunkHead === null ? repo.base : repo.trunk,
+			at: trunk,
+		});
+		if ("invalid" in checks)
+			return { kind: "blocked", procedure: p, reason: checks.invalid };
 		const branch = layout.buildBranch(id);
 		await j.commit((tx) => j.event(tx, { kind: "authorize", by: p }));
 		const r = await j.apply(repo, {

@@ -59,7 +59,7 @@ Agents file anything outside their task with `file` instead of building it. The 
 
 ## Project setup
 
-Commit `.keel/checks.json` on the base branch. Keel runs these commands for every merge and landing.
+Commit `.keel/checks.json` on trunk, or on base if trunk does not exist yet. Keel reads the pinned branch tip and runs these commands for every merge and landing.
 
 ```json
 [
@@ -91,6 +91,6 @@ Keel v2 does not read v1's work records, decisions or tasks, and the option keys
 1. In each project that uses Keel, finish or cancel every v1 work. A v1 decision answered after the upgrade has no task to continue it.
 2. Install the new extension and restart the server.
 3. Set the options above. The v1 keys `design`, `build`, `verify`, `queue`, `arena_*`, `max_workers` and `sweep_minutes` no longer apply.
-4. Commit `.keel/checks.json` on each project's base branch.
+4. Commit `.keel/checks.json` on each project's trunk, or on base if trunk does not exist yet.
 
 If a project still has v1 work you don't need, bind the repository as a new project instead of draining it.
