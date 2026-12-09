@@ -22,6 +22,7 @@ import type {
 } from "./types.ts";
 import {
 	advance,
+	advanceTrunk,
 	creation,
 	dirt,
 	inspect,
@@ -156,16 +157,26 @@ export function converge(
 			}
 			case "land": {
 				const at = await g.head(repo.trunk);
-				if (at === op.target && at !== op.expectedTrunk)
-					return { kind: "landed", sha: at };
-				if (at !== op.expectedTrunk) moved(at);
-				const target = await landingCommit(g, op);
-				if (target !== op.target)
-					throw new TypeError("stored target does not match landing plan");
-				if (target === op.expectedTrunk)
-					return { kind: "unchanged", sha: target };
-				await advance(g, repo.trunk, op.expectedTrunk, target, op.key);
-				return { kind: "landed", sha: target };
+				const { expectedTrunk, target } = op;
+				const published = at === target && at !== expectedTrunk;
+				if (!published) {
+					if (at !== expectedTrunk) moved(at);
+					if ((await landingCommit(g, op)) !== target)
+						throw new TypeError("stored target does not match landing plan");
+					if (target === expectedTrunk)
+						return { kind: "unchanged", sha: target };
+				}
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					expectedTrunk,
+					target,
+					op.key,
+					published,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: target };
 			}
 		}
 	});

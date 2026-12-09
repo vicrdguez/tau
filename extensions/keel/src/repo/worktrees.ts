@@ -81,17 +81,27 @@ export function workerSpec(repo: RepoInfo, w: Worker) {
 	branch(w.branch);
 	oid(w.base);
 }
+function checksOut(
+	ref: string,
+	entry: Awaited<ReturnType<typeof entries>>[number],
+) {
+	return entry.branch?.toLowerCase() === ref.toLowerCase();
+}
+
 export async function freeBranch(
 	g: Git,
 	name: BranchName,
 	integration?: string,
 ) {
+	const ref = "refs/heads/" + name;
 	const entry = (await entries(g)).find(
-		(e) =>
-			e.worktree !== integration &&
-			e.branch?.toLowerCase() === "refs/heads/" + name.toLowerCase(),
+		(e) => e.worktree !== integration && checksOut(ref, e),
 	);
 	if (entry) occupied(entry.worktree!);
+	if (await branchReservation(g, name)) occupied(ref);
+}
+
+async function branchReservation(g: Git, name: BranchName) {
 	// During rebase and bisect, porcelain reports a detached HEAD even
 	// though Git reserves the original branch. update-ref bypasses this
 	// protection. Inspect the same per-worktree state before using it.
@@ -112,10 +122,9 @@ export async function freeBranch(
 				const lines = (await readFile(join(admin, file), "utf8"))
 					.toLowerCase()
 					.split("\n");
-				if (
-					lines.includes((file === "BISECT_START" ? name : ref).toLowerCase())
-				)
-					occupied(ref);
+				const bisect = file === "BISECT_START";
+				if (lines.includes((bisect ? name : ref).toLowerCase()))
+					return { admin, operation: bisect ? "bisect" : "rebase" };
 			} catch (error) {
 				if (!hasCode(error, "ENOENT")) throw error;
 			}
@@ -217,8 +226,19 @@ export async function advance(
 	effect: string,
 	sharedCreation = false,
 ) {
-	const ref = "refs/heads/" + branch(name);
 	await freeBranch(g, name);
+	await compareAndSwap(g, name, old, to, effect, sharedCreation);
+}
+
+async function compareAndSwap(
+	g: Git,
+	name: BranchName,
+	old: Sha | null,
+	to: Sha,
+	effect: string,
+	sharedCreation = false,
+) {
+	const ref = "refs/heads/" + branch(name);
 	const r = await g.run(
 		"update-ref",
 		"--no-deref",
@@ -243,6 +263,130 @@ export async function advance(
 	}
 }
 
+function parents(path: string) {
+	const dirs = [];
+	for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) dirs.push(dir);
+	return dirs;
+}
+
+async function untrackedCollision(wt: Git, old: Sha, to: Sha) {
+	const added = zlist(
+		await wt.output(
+			"diff-tree",
+			"--no-commit-id",
+			"--no-renames",
+			"--name-only",
+			"--diff-filter=A",
+			"-r",
+			"-z",
+			old,
+			to,
+		),
+	);
+	if (!added.length) return;
+	const config = await wt.run("config", "--bool", "core.ignoreCase");
+	const ignoreCase = config.code !== 1 && success(config).trimEnd() === "true";
+	const normalize = (path: string) => (ignoreCase ? path.toLowerCase() : path);
+	const incoming = new Set(added.map(normalize));
+	const dirs = new Set([...incoming].flatMap(parents));
+	// read-tree's dry run detects normal conflicts, but Git lets it overwrite
+	// ignored files. Enumerate all untracked paths with no ignore rules.
+	for (const file of zlist(await wt.output("ls-files", "--others", "-z"))) {
+		const path = normalize(file.replace(/\/$/, ""));
+		if (dirs.has(path) || [path, ...parents(path)].some((p) => incoming.has(p)))
+			return file;
+	}
+}
+
+async function different(wt: Git, ...args: string[]) {
+	const r = await wt.run("diff", "--quiet", ...args, "--");
+	if (r.code === 1) return true;
+	success(r);
+	return false;
+}
+
+export async function advanceTrunk(
+	g: Git,
+	name: BranchName,
+	old: Sha,
+	to: Sha,
+	effect: string,
+	published: boolean,
+) {
+	const ref = "refs/heads/" + name;
+	const all = await entries(g);
+	const attached = all.filter((entry) => checksOut(ref, entry));
+	const operationIn = (operation: string, path: string) =>
+		`Finish or abort the ${operation} in ${path}, then retry.`;
+	if (!published) {
+		const reserved = await branchReservation(g, name);
+		if (reserved) {
+			let path = all[0]?.worktree ?? g.cwd;
+			if (reserved.admin !== g.cwd) {
+				const link = await readFile(join(reserved.admin, "gitdir"), "utf8");
+				path = dirname(resolve(reserved.admin, link.replace(/\n$/, "")));
+			}
+			return operationIn(reserved.operation, path);
+		}
+	}
+	const entry = attached[0];
+	if (!entry) {
+		if (!published) await compareAndSwap(g, name, old, to, effect);
+		return;
+	}
+	const path = entry.worktree!;
+	if (attached.length > 1 || entry.branch !== ref || "prunable" in entry)
+		occupied(path);
+	const wt = new Git(g.exec, path);
+	const common = (
+		await wt.output("rev-parse", "--path-format=absolute", "--git-common-dir")
+	).replace(/\n$/, "");
+	if (
+		(await realpath(common)) !== g.cwd ||
+		(await wt.output("symbolic-ref", "HEAD")).replace(/\n$/, "") !== ref
+	)
+		occupied(path);
+	const staged = (at: Sha) =>
+		different(wt, "--cached", "--ignore-submodules=none", oid(at));
+	// The ref moves before the index. On replay the index, not HEAD, tells
+	// us whether the two-tree update still needs to run.
+	if (published && !(await staged(to))) return;
+	const admin = (await wt.output("rev-parse", "--absolute-git-dir")).replace(
+		/\n$/,
+		"",
+	);
+	for (const [file, operation] of [
+		["MERGE_HEAD", "merge"],
+		["BISECT_START", "bisect"],
+		["rebase-merge", "rebase"],
+		["rebase-apply", "rebase"],
+	] as const) {
+		if (await stat(join(admin, file))) return operationIn(operation, path);
+	}
+	if (
+		(await staged(old)) ||
+		(await different(wt, "--ignore-submodules=untracked")) ||
+		(await uncertainIndex(wt)).length
+	)
+		return `Commit or stash your changes in ${path}, then retry.`;
+	const file = await untrackedCollision(wt, old, to);
+	if (file)
+		return `Move or delete ${JSON.stringify(file)} in ${path}, then retry.`;
+	await wt.output("read-tree", "-n", "-m", "-u", oid(old), oid(to));
+	if (!published) await compareAndSwap(g, name, old, to, effect);
+	await wt.output("read-tree", "-m", "-u", old, to);
+}
+
+async function uncertainIndex(g: Git, removing = false) {
+	// Git trusts assume-unchanged and skip-worktree bits. It also cannot
+	// certify the absence of ignored/private files INSIDE a submodule.
+	return zlist(await g.output("ls-files", "-v", "--stage", "-z"))
+		.filter(
+			(row) => /^[a-zS]/.test(row) || (removing && row.startsWith("H 160000 ")),
+		)
+		.map((row) => row.slice(row.indexOf("\t") + 1));
+}
+
 export async function dirt(
 	g: Git,
 	mode: "publish" | "remove" | "remove_merged" | "proof" = "publish",
@@ -259,17 +403,10 @@ export async function dirt(
 		...(mode === "remove" ? ["--ignored"] : []),
 	);
 	const files = zlist(out).map((line) => line.slice(3));
-	// status trusts assume-unchanged and skip-worktree bits. It also cannot
-	// certify the absence of ignored/private files INSIDE a submodule.
-	const index = await g.output("ls-files", "-v", "--stage", "-z");
-	const uncertain = zlist(index)
-		.filter(
-			(row) =>
-				/^[a-zS]/.test(row) ||
-				((mode === "remove" || mode === "remove_merged") &&
-					row.startsWith("H 160000 ")),
-		)
-		.map((row) => row.slice(row.indexOf("\t") + 1));
+	const uncertain = await uncertainIndex(
+		g,
+		mode === "remove" || mode === "remove_merged",
+	);
 	return [...new Set([...files, ...uncertain])];
 }
 

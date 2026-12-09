@@ -757,13 +757,41 @@ test("a take conflict returns the opposing tip and paths without advancing trunk
 	assert.match(await s.messages(b.coordinator), /conflict.*book/is);
 	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
 });
+test("a clean checked-out trunk lands and keeps the owner's untracked files", async (t) => {
+	const { s, b } = await mergedBook(t);
+	git(s.root, "switch", "trunk");
+	await writeFiles(s.root, { draft: "private notes" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	await s.opened("handover");
+	assert.equal(git(s.root, "branch", "--show-current"), "trunk");
+	assert.notEqual(git(s.root, "rev-parse", "HEAD"), b.trunk);
+	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
+	assert.equal(git(s.root, "status", "--porcelain"), "?? checks-run\n?? draft");
+	assert.equal(await readFile(join(s.root, "book"), "utf8"), "revised");
+	assert.equal(await readFile(join(s.root, "draft"), "utf8"), "private notes");
+});
+
 test("retry after an obstructed CAS cannot publish a different prepared commit under the old pass", async (t) => {
 	const { s, move } = await mergedBook(t);
 	const trunk = await move({ foreword: "new" });
 	git(s.root, "switch", "trunk");
+	await writeFiles(s.root, { book: "owner edit" });
+	git(s.root, "add", "book");
+	await writeFiles(s.root, { foreword: "owner draft" });
 	s.providers.verifier!.setResponses([pass, pass]);
 	await s.coord("finish", { report });
-	git(s.root, "switch", "independent");
+	const { text } = await s.opened("stuck");
+	assert.ok(
+		text.includes(`Commit or stash your changes in ${s.root}, then retry.`),
+		text,
+	);
+	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
+	assert.equal(
+		git(s.root, "status", "--porcelain"),
+		"M  book\n M foreword\n?? checks-run",
+	);
+	git(s.root, "stash", "push");
 	s.providers.verifier!.setResponses([
 		call("verdict", { outcome: "block", text: "Rejected replacement SHA." }),
 	]);

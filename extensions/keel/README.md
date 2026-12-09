@@ -53,6 +53,8 @@ The designer and the coordinator run arenas with `arena`, as many at once as the
 
 Keel creates a build branch from trunk, or creates trunk from the base branch. Only Keel moves the build branch and trunk, by compare-and-swap, never the base branch. Each worker merge and the full build pass the project's checks and an independent verifier first. If trunk moved, landing takes it in, then runs the checks and the verifier again. The hand-over shows the coordinator's report and one line each for the landing, the design bindings, the checks, every verdict, the guidance used, the arenas and the filed items.
 
+If trunk is checked out, Keel updates that folder when it lands. Keep tracked files clean and let the landing finish before editing files or running Git there. Keel keeps untracked files and refuses if an incoming change would overwrite one.
+
 ## Backlog
 
 Agents file anything outside their task with `file` instead of building it. The designer routes each item: `build` keeps it in this work's build, `take` brings it into this design, `split` starts a separate work, `park` sets it aside and `drop` closes it. Only the owner starts a parked item. Spawned work says where it came from.

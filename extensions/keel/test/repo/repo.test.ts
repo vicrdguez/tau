@@ -449,26 +449,121 @@ test("landing cannot advance trunk underneath a worktree rebasing it", async (t)
 		message: "squash",
 	};
 	const target = await f.prepare(p);
-	is(await f.run({ ...p, kind: "land", target }), "occupied");
+	const refusal = await f.run({ ...p, kind: "land", target });
+	is(refusal, "landing_blocked");
+	assert.ok(refusal.reason.includes(other), refusal.reason);
+	assert.match(refusal.reason, /rebase.*retry/);
 	assert.equal(git(f.root, "rev-parse", "trunk"), trunk);
 });
-test("a foreign checkout of the build or trunk prevents CAS even at the expected commit", async (t) => {
+test("a foreign checkout of the build prevents CAS even at the expected commit", async (t) => {
 	const f = await fixture(t);
 	const merge = await f.item();
 	const other = join(f.root, "other");
 	git(f.root, "worktree", "add", other, f.branch);
 	is(await f.run(merge), "occupied");
-	git(other, "switch", "trunk");
+	assert.equal(git(other, "rev-parse", "HEAD"), f.base);
+});
+
+test("landing resumes after CAS and updates the linked checkout just once", async (t) => {
+	const f = await fixture(t);
+	const merge = await f.item();
+	const other = join(f.root, "owner checkout");
+	git(f.root, "worktree", "add", other, "trunk");
+	await writeFile(join(other, "scratch"), "keep");
 	const plan = {
 		key: "land",
 		expectedTrunk: f.base,
 		combined: merge.item,
 		message: "land",
 	};
-	const sha = await f.prepare(plan);
-	is(await f.run({ kind: "land", ...plan, target: sha }), "occupied");
-	assert.equal(git(other, "rev-parse", "HEAD"), f.base);
+	const target = await f.prepare(plan);
+	const land = { ...plan, target, kind: "land" } as const;
+	const stopped = Error("simulated runner loss after ref advance");
+	await assert.rejects(
+		f.run(land, async (argv, cwd, options) => {
+			const result = await nodeExec(argv, cwd, options);
+			if (
+				argv.includes("update-ref") &&
+				argv.includes("refs/heads/trunk") &&
+				result.code === 0
+			)
+				throw stopped;
+			return result;
+		}),
+		(error) => error === stopped,
+	);
+	assert.equal(git(other, "rev-parse", "HEAD"), target);
+	assert.equal(git(other, "show", ":book"), "old");
+	assert.equal(await readFile(join(other, "book"), "utf8"), "old\n");
+
+	const landed = { kind: "landed", sha: target };
+	assert.deepEqual(await f.run(land), landed);
+	assert.deepEqual(await f.run(land), landed);
+	assert.equal(git(other, "status", "--porcelain"), "?? scratch");
+	assert.equal(await readFile(join(other, "book"), "utf8"), "new\n");
+	assert.equal(await readFile(join(other, "scratch"), "utf8"), "keep");
+	assert.equal(git(other, "rev-parse", "trunk@{1}"), f.base);
+	assert.equal(git(other, "rev-parse", "main"), f.base);
 });
+
+for (const state of ["merge", "bisect"] as const) {
+	test(`landing refuses a trunk checkout with ${state} in progress`, async (t) => {
+		const f = await fixture(t);
+		const merge = await f.item();
+		git(f.root, "switch", "trunk");
+		const plan = {
+			key: "land",
+			expectedTrunk: f.base,
+			combined: merge.item,
+			message: "land",
+		};
+		const target = await f.prepare(plan);
+		if (state === "merge")
+			git(f.root, "merge", "--no-ff", "--no-commit", merge.item);
+		else git(f.root, "bisect", "start", "--no-checkout", merge.item, f.base);
+		const refusal = await f.run({ ...plan, kind: "land", target });
+		is(refusal, "landing_blocked");
+		assert.ok(refusal.reason.includes(f.root), refusal.reason);
+		assert.match(refusal.reason, new RegExp(state + ".*retry"));
+		assert.equal(git(f.root, "rev-parse", "trunk"), f.base);
+	});
+}
+
+for (const ignored of [false, true]) {
+	test(`landing keeps ${ignored ? "an ignored" : "an untracked"} file in the incoming tree's way`, async (t) => {
+		const f = await fixture(t);
+		const merge = await f.item();
+		const file = "draft notes";
+		await writeFile(join(f.worker.path, file), "incoming");
+		git(f.worker.path, "add", "--", file);
+		git(f.worker.path, "commit", "-m", "add notes");
+		const candidate = {
+			...merge,
+			item: git(f.worker.path, "rev-parse", "HEAD") as Sha,
+		};
+		const verified = await f.run(candidate);
+		is(verified, "merged");
+		const plan = {
+			key: "land",
+			expectedTrunk: f.base,
+			combined: verified.sha,
+			message: "land",
+		};
+		const target = await f.prepare(plan);
+		git(f.root, "switch", "trunk");
+		if (ignored)
+			await writeFile(join(f.repo.commonDir, "info/exclude"), file + "\n");
+		await writeFile(join(f.root, file), "private notes");
+		const refusal = await f.run({ ...plan, kind: "land", target });
+		is(refusal, "landing_blocked");
+		assert.equal(
+			refusal.reason,
+			`Move or delete "${file}" in ${f.root}, then retry.`,
+		);
+		assert.equal(git(f.root, "rev-parse", "trunk"), f.base);
+		assert.equal(await readFile(join(f.root, file), "utf8"), "private notes");
+	});
+}
 test("symbolic trunk cannot redirect a landing to main", async (t) => {
 	const f = await fixture(t);
 	const merge = await f.item();

@@ -46,6 +46,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		const r = await j.remember("published", async () => {
 			const r = await apply({ ...plan, kind: "land" });
 			if (r.kind === "moved") return { moved: true as const };
+			if (r.kind === "landing_blocked") throw Error(r.reason);
 			if (r.kind !== "landed" && r.kind !== "unchanged")
 				throw Error(JSON.stringify(r));
 			return {
@@ -149,6 +150,10 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		);
 	} catch (error) {
 		if (j.runtime.signal.aborted) throw error;
-		return finish({ kind: "obstructed", reason: String(error), took });
+		return finish({
+			kind: "obstructed",
+			reason: error instanceof Error ? error.message : String(error),
+			took,
+		});
 	}
 }

@@ -113,7 +113,8 @@ export type RepoResult =
 	  }
 	| { kind: "prepared"; sha: Sha }
 	| { kind: "unchanged"; sha: Sha }
-	| { kind: "landed"; sha: Sha };
+	| { kind: "landed"; sha: Sha }
+	| { kind: "landing_blocked"; reason: string };
 
 export type PublishResult =
 	| Obstruction
