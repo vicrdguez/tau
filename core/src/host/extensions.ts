@@ -48,6 +48,8 @@ function check(name: string, value: unknown): ExtensionModule {
 			throw new Error(
 				"Options require a closed object schema and callable get and set",
 			);
+		if (options.check !== undefined && typeof options.check !== "function")
+			throw new Error("Options check must be a function");
 	}
 	if (
 		value.entry !== undefined &&

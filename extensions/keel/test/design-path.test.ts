@@ -798,14 +798,10 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	);
 });
 
-test("Ground requires a project directory and independent providers", async (t) => {
+test("Ground requires a project directory", async (t) => {
 	const s = await setup(t, null);
 	await s.run(call("ground", grounded), idle);
 	assert.ok(!(await s.work())?.root);
-	await assert.rejects(
-		s.commit((tx) => options.set(tx, { ...s.opts, verifier: "faux/v" })),
-		/Worker and verifier must use different providers/,
-	);
 });
 
 test("only the shell opens mutable work drafts and the machine imports only types", async () => {

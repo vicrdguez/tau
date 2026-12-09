@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { obj, str } from "@earendil-works/pi-schema";
+import { options } from "tau";
 import { modules } from "./extensions.js";
 import { faux, start } from "./helpers.js";
 
@@ -114,6 +116,59 @@ test("setOptions merges a patch, stores set keys only, and refuses at JSON point
 	} finally {
 		await s.close();
 	}
+});
+
+test("whole-value field errors are the same on options reads and refused patches", async (t) => {
+	const schema = obj({
+		base: str({ default: "main" }),
+		trunk: str({ default: "trunk" }),
+		model: str(),
+	});
+	const unchecked = options("flow", schema);
+	const checked = options("flow", schema, (value) =>
+		value.base === value.trunk
+			? [{ path: "/trunk", message: "Choose a trunk different from base." }]
+			: [],
+	);
+	const source = (port: typeof unchecked) => () => ({
+		modules: { flow: { ...modules.flow, options: port } },
+		failures: [],
+	});
+	let s = await start({ source: source(unchecked) });
+	t.after(() => s.close());
+	await s.call("bind", { project: "p", workdir: "/p", extensions: ["flow"] });
+	const set = (patch: object) =>
+		s.call("setOptions", { project: "p", extension: "flow", patch });
+	const view = async () => {
+		const reply = await s.call("options", { project: "p" });
+		assert.equal(reply.status, 200);
+		return reply.body.result.items[0];
+	};
+	assert.equal((await set({ base: "main", trunk: "main" })).status, 200);
+	s = await s.restart({ source: source(checked) });
+
+	const before = await view();
+	const error = {
+		path: "/trunk",
+		message: "Choose a trunk different from base.",
+		keyword: "check",
+	};
+	assert.deepEqual(before.value, { base: "main", trunk: "main" });
+	assert.ok(
+		before.errors.some((e: { keyword: string }) => e.keyword === "required"),
+	);
+	assert.deepEqual(
+		before.errors.filter((e: { keyword: string }) => e.keyword !== "required"),
+		[error],
+	);
+	const refused = await set({ base: null });
+	assert.equal(refused.status, 409);
+	assert.equal(refused.body.refused?.code, "bad_options");
+	assert.deepEqual(refused.body.refused?.errors, [error]);
+	assert.deepEqual(await view(), before);
+	assert.deepEqual((await set({ trunk: null })).body.result, {
+		value: { base: "main" },
+	});
 });
 
 // Failure cases: model options reject a known choice, accept a missing model, or

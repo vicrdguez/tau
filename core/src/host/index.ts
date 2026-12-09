@@ -51,6 +51,10 @@ export type Provider<TApi extends Api = Api> = Pick<
 /** Read-only view of the server's chat catalog, current at each call. */
 export type ModelCatalog = Pick<Models, "getModels">;
 
+export type OptionCheck = (
+	value: Readonly<Record<string, unknown>>,
+) => readonly { path: string; message: string }[];
+
 // docs/host.md, "Options".
 export type ExtensionModule = {
 	readonly extension: Extension;
@@ -59,6 +63,7 @@ export type ExtensionModule = {
 	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
+		readonly check?: OptionCheck;
 		get(tx: Tx): Promise<JsonObject>;
 		set(tx: Tx, value: JsonObject): Promise<void>;
 	};

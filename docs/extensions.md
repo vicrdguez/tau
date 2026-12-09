@@ -44,6 +44,8 @@ Call `prose` at module scope to read and check a template before rendering a sec
 
 `role` creates and configures a conversation in the caller's transaction. Its settings require a model and an extension selection. Supplied settings do not clear inherited settings in task-owned conversations.
 
+For a rule that compares fields, pass `options(name, schema, check)`. The check receives the whole JSON object with schema defaults filled in. It must handle missing or invalid fields and return errors as `{ path, message }` with JSON Pointer paths (for example, `/trunk`). Do not throw for a validation failure or include secret values in errors. Both `read` and the host enforce the check. The host reports its errors on option reads and rejects violating patches before calling `set`.
+
 Mark a secret string with `format: "secret"`. The host returns `true` for a set top-level secret instead of its value. The extension's `set` owns storage. The `options` helper stores secrets in the project store, not a separate vault, so the store and its backups contain secrets in plain text. Read secrets when needed and keep them out of tool results, entries, events, sections, errors, and logs.
 
 ## Add a model provider

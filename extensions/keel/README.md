@@ -74,7 +74,7 @@ A missing or invalid file opens a stuck decision. Projects can add guidance unde
 
 | Option | Requirement |
 | --- | --- |
-| `designer`, `coordinator`, `worker`, `verifier` | Set all four. Worker and verifier must use different providers. |
+| `designer`, `coordinator`, `worker`, `verifier` | Set all four. |
 | `architecture_seat_1`, `architecture_seat_2`, `architecture_seat_3`, `architecture_judge` | Set at least two seats and the judge. A feature on the review route requires an architecture arena. |
 | `implementation_seat_1`, `implementation_seat_2`, `implementation_seat_3`, `implementation_judge` | Set the seats you want, and a judge if you set any seats. |
 | `interrogate_seat_1`, `interrogate_seat_2`, `interrogate_seat_3` | Optional seats for independent reviews. No judge. |
@@ -82,7 +82,7 @@ A missing or invalid file opens a stuck decision. Projects can add guidance unde
 | `challenger` | Set it before proposing an architecture result for owner review. |
 | `base`, `trunk` | Default to `main` and `trunk`. They must differ. |
 
-Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats but not required.
+Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats and for the worker and verifier, but not required.
 
 ## Upgrading from Keel v1
 

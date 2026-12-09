@@ -37,6 +37,8 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `withAnnotationImages` | value | `../store/project-snapshots.js` |
 | `withdraw` | value | `../store/decisions.js` |
 
+`options(name, schema, check?)` accepts an optional whole-value check returning field errors (`{ path, message }`). See [the extension guide](../docs/extensions.md#imports-and-helpers).
+
 ## `tau/ai`
 
 | Name | Kind | Origin |

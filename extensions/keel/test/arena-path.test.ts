@@ -422,8 +422,9 @@ test("options enforce the required architecture roster and choosing judges, not 
 		],
 		[{ ...s.opts, base: "trunk" }, /Base and trunk must differ/],
 	] as const) {
+		await s.commit((tx) => options.set(tx, value));
 		await assert.rejects(
-			s.commit((tx) => options.set(tx, value)),
+			s.commit((tx) => options.read(tx)),
 			reason,
 		);
 	}
