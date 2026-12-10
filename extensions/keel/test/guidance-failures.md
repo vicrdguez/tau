@@ -15,6 +15,7 @@
 - The coordinator's instructions and the `assign` description must make each task a whole brief: the goal and the part of the design it builds, the paths the worker may and must not change, the commits and reports it depends on pasted in full, the evidence that proves it done, and the actions it must not take. The instructions must forbid naming another worker or relaying between workers, take one task through verification before fanning out, reserve `steer` for a running worker's own task, give new work to a new worker, route design changes with action `design`, and ask for a plain hand-over with evidence for each claim.
 - A bundled playbook has no description or a bundled principle no longer parses. The design guide or verify playbook loses its Keel text when the project extends it.
 - A designer or coordinator receives the other role's part of `feature`, or misses their own.
+- `bug-fix`, `refactoring`, `perf-issue`, `prototype` or `investigation` gives the designer and the coordinator one shared text, or lacks either role's part.
 - A worker misses a role's part of `feature`, receives the parts without owner headings, or sees them out of order.
 - The designer before Ground receives every part because they have no seat yet.
 - A playbook loads with undeclared slots, with a `{{role}}` slot and no parts, or with role parts but no `{{role}}` slot.

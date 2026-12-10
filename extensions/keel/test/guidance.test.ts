@@ -382,6 +382,24 @@ test("the guidance tools and section serve the offered tools in a real request",
 	}
 });
 
+test("every work playbook has a designer part and a coordinator part", () => {
+	for (const name of [
+		"bug-fix",
+		"refactoring",
+		"perf-issue",
+		"prototype",
+		"investigation",
+	]) {
+		const text = body(null, "playbook", name) ?? "";
+		assert.match(
+			text,
+			/#### For the designer\n\n[\s\S]*#### For the coordinator\n\n/,
+			name,
+		);
+		assert.doesNotMatch(text, /\{\{role\}\}/, name);
+	}
+});
+
 test("the feature playbook tool renders the caller's part before project additions", async (t) => {
 	const { cwd, put } = await checkout(t);
 	await put(
