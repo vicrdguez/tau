@@ -17,3 +17,5 @@
 - Answering a legacy `question:` decision must complete without changing the work or notifying the coordinator. An entry-backed reference in a hand-over must not expose the entry's ID.
 - The coordinator's implementation arena gets a blind judgement and delivers its candidates and pick to the coordinator alone. Hand-over summarizes the kind, lead, seat models and pick without quoting candidate reports.
 - Provider independence and stamp checks also have coverage in the design-path suite. No idle detection (G10).
+- A worker report or merge result reaches the coordinator without changing its situation. A tool call made before the report or result arrived still publishes.
+- A new design binding supersedes the coordinator's situation. A tool call made before the binding arrived must not publish.

@@ -461,7 +461,11 @@ export async function transition(
 				const supplemental =
 					a.message.kind === "arena_done" ||
 					(a.message.kind === "filed" && a.message.to === "coordinator") ||
-					(a.message.kind === "routed" && a.message.action === "design");
+					(a.message.kind === "routed" && a.message.action === "design") ||
+					(a.to === "coordinator" &&
+						(a.message.kind === "merge_result" ||
+							(a.message.kind === "settled" &&
+								a.message.about.role === "worker")));
 				if (!supplemental) (await tx.doc(SeatDoc, to)).stamp = a.stamp;
 				const key = `keel:${id}:input:${a.stamp}`;
 				const input = {

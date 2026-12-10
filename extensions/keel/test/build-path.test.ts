@@ -22,7 +22,7 @@ import {
 	renameConversation,
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
-import { entry, options } from "../src/extension.ts";
+import { entry, extension, options } from "../src/extension.ts";
 import { ArenaEntry, BasisEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
@@ -43,7 +43,12 @@ const failure = fauxAssistantMessage("", {
 	stopReason: "error",
 	errorMessage: "Invalid request",
 });
-async function setup(t: TestContext, manifest = true, sqlite = false) {
+async function setup(
+	t: TestContext,
+	manifest = true,
+	sqlite = false,
+	installed = extension,
+) {
 	const { root } = await fixture(t);
 	const counter = join(root, "checks-run");
 	const checks = [
@@ -70,6 +75,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	const file = join(root, ".git", "restart.sqlite");
 	const { store, providers } = await buildStore(
 		sqlite ? await openNodeSqliteStorage(file) : new MemoryStorage(),
+		installed,
 	);
 	const h = store.harness;
 	t.after(() => h.close(ctx));
@@ -211,8 +217,9 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		if (wait) await settle();
 		return text;
 	}
-	async function toolReplies(name: string) {
-		return (await desk.entries({}, 200, undefined, ctx)).items
+	async function toolReplies(name: string, id = desk.id) {
+		const handle = (await h.conversation(id, ctx))!;
+		return (await handle.entries({}, 200, undefined, ctx)).items
 			.flatMap((entry) => entry.model ?? [])
 			.flatMap((m) =>
 				m.role === "toolResult" && m.toolName === name
@@ -280,6 +287,98 @@ async function holdRoles(
 		}),
 	);
 	return { roles, release: release.resolve };
+}
+
+for (const [message, inbox, supersedes] of [
+	["worker report", /w1: The first task is complete/, false],
+	["merge result", /Merge of w1:.*merged/, false],
+	["new design binding", /Keep both pages/, true],
+] as const) {
+	test(`a ${message} ${supersedes ? "supersedes" : "does not supersede"} an in-flight coordinator assignment`, {
+		timeout: 15000,
+	}, async (t) => {
+		let duringAssign: (() => Promise<void>) | undefined;
+		const s = await setup(t, true, false, {
+			...extension,
+			tools: extension.tools!.map((tool) =>
+				tool.name !== "assign"
+					? tool
+					: {
+							...tool,
+							async execute(args, api, ctx) {
+								await duringAssign?.();
+								return tool.execute(args, api, ctx);
+							},
+						},
+			),
+		});
+		await s.begin();
+		const { coordinator } = await s.build();
+		const handle = (await s.h.conversation(coordinator, ctx))!;
+		const release = latch<void>();
+		t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+
+		if (message === "worker report") {
+			s.providers.worker!.setResponses([
+				async () => {
+					await release.promise;
+					return fauxAssistantMessage("The first task is complete.");
+				},
+				idle,
+			]);
+			await s.coord("assign", { task: "Edit page one" }, false);
+		} else if (message === "merge result") {
+			const { tree } = await s.assign("Edit page one");
+			await writeFiles(tree.path, { book: "edited" });
+			git(tree.path, "commit", "-am", "edit page one");
+			s.providers.verifier!.setResponses([
+				async () => {
+					await release.promise;
+					return pass;
+				},
+			]);
+			await s.coord("merge", { worker: "w1" }, false);
+		}
+		await handle.waitForIdle(ctx);
+
+		duringAssign = async () => {
+			if (message === "new design binding") {
+				await s.send(
+					s.desk.id,
+					"designer",
+					call("ground", {
+						name: "Revise the book",
+						playbook: "feature",
+						route: "reference",
+						reference: "git:" + git(s.root, "rev-parse", "HEAD") + ":book",
+					}),
+					call("propose", { document: "Keep both pages." }),
+				);
+			} else release.resolve();
+			for (let i = 0; ; i++) {
+				const { submissions } = await s.h.inspect(ctx);
+				if (
+					submissions.some(
+						(x) => x.conversationId === coordinator && x.status === "queued",
+					)
+				)
+					return;
+				assert.ok(i < 500, `${message} was not queued during assign`);
+				await setTimeout(10);
+			}
+		};
+		await s.coord("assign", { task: "Edit page two" });
+		assert.match(await s.messages(coordinator), inbox);
+		const replies = await s.toolReplies("assign", coordinator);
+		assert.equal(replies.length, supersedes ? 1 : 2);
+		const errors = replies.filter((reply) => reply.isError);
+		assert.equal(errors.length, supersedes ? 1 : 0, JSON.stringify(replies));
+		if (supersedes) assert.match(errors[0]!.text, /older situation/);
+		assert.deepEqual(
+			Object.keys((await s.build()).workers),
+			supersedes ? [] : ["w1", "w2"],
+		);
+	});
 }
 
 test("background build roles outlive Stop and terminal creators, but cancellation stops them", {
