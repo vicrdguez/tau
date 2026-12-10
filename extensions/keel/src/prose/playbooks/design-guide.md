@@ -36,4 +36,4 @@ Decide each open choice and build the design on your recommendation. List the op
 
 ## Builder details
 
-Put implementation order, migration steps, edge cases and verification details in the `details` field of `propose`. They go to the build with the design. Keep everything the owner needs to approve in the document.
+Put delivery plans, slices and their order, size or time estimates, migration steps, edge cases and verification details in the `details` field of `propose`, not in the reviewed document. State estimates as targets. Write a hard limit only when the owner requested one. Keep everything the owner needs to approve in the document.

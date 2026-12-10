@@ -10,8 +10,11 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
+import { parseChecks, readChecks, requestChecks } from "./checks.ts";
 import { body } from "./guidance.ts";
+import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
+import { readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
@@ -81,7 +84,9 @@ async function caller(
 	if (!seat.work) {
 		const record = await tx.conversation(to);
 		if (
-			!["ground", "backlog", "file", "unpark"].includes(name) ||
+			!["ground", "checks", "backlog", "file", "route", "unpark"].includes(
+				name,
+			) ||
 			!record ||
 			record.owner ||
 			record.parent ||
@@ -102,13 +107,22 @@ async function caller(
 	return { id: seat.work, cwd: agent.cwd, ...situation };
 }
 type Args<P extends object> = Parameters<ToolRegistration<P>["execute"]>[0];
-function keelTool<P extends object>(
+function keelTool<P extends object, O>(
 	name: Name,
 	description: string,
 	parameters: P,
 	reply: string,
-	command: (args: Args<P>, c: Caller, tx: Tx) => Command | Promise<Command>,
-	observe?: (args: Args<P>, cwd: string) => Promise<void>,
+	command: (
+		args: Args<P>,
+		c: Caller,
+		tx: Tx,
+		observed: NoInfer<O> | undefined,
+	) => Command | Promise<Command>,
+	observe?: (
+		args: Args<P>,
+		cwd: string,
+		branches: { base?: string; trunk?: string },
+	) => Promise<O>,
 ) {
 	return defineTool<P>({
 		name,
@@ -141,12 +155,20 @@ function keelTool<P extends object>(
 			};
 			try {
 				let observed: Caller | undefined;
+				let observation: O | undefined;
 				if (observe) {
 					// A v1 work must surface its migration refusal before checking its v1 role settings.
 					if (name === "ground")
 						await api.snapshot(WorkDoc, api.conversationId, ctx);
-					observed = await api.commit((tx) => caller(tx, api, name), ctx);
-					await observe(args, observed.cwd);
+					const read = await api.commit(
+						async (tx) => ({
+							caller: await caller(tx, api, name),
+							branches: await options.get(tx),
+						}),
+						ctx,
+					);
+					observed = read.caller;
+					observation = await observe(args, observed.cwd, read.branches);
 				}
 				return await api.commit(async (tx) => {
 					const c = await caller(tx, api, name);
@@ -164,11 +186,19 @@ function keelTool<P extends object>(
 						tx,
 						c.id,
 						api.conversationId,
-						await command(args, c, tx),
+						await command(args, c, tx, observation),
 						c.stamp,
 						api.now(),
 					);
-					return finish(tx, published ?? reply, false);
+					return finish(
+						tx,
+						published ??
+							reply +
+								(name === "ground" && typeof observation === "string"
+									? `\n\n${observation}`
+									: ""),
+						false,
+					);
 				}, ctx);
 			} catch (error) {
 				if (!(error instanceof Refused)) throw error;
@@ -178,6 +208,7 @@ function keelTool<P extends object>(
 	});
 }
 const words = str({ pattern: "\\S" });
+const checksArgs = obj({ file: str() });
 async function gitReference(ref: string, cwd: string) {
 	const match = /^git:([a-f0-9]{40}|[a-f0-9]{64}):(.+)$/.exec(ref);
 	if (match) {
@@ -248,7 +279,7 @@ export const tools = [
 	),
 	keelTool(
 		"ground",
-		"Choose the work's playbook and ground its route. Keep the conversation's existing name; use the supplied name only if it is blank.",
+		"Choose the work's playbook and ground its route. Taking a finding requires owner review even with a reference. Use the supplied name only if the conversation has none.",
 		obj({
 			name: str({
 				pattern: "\\S",
@@ -265,11 +296,29 @@ export const tools = [
 			if (a.route === "reference") await storeReference(tx, a.reference ?? "");
 			return { kind: "ground", ...a };
 		},
-		async (a, cwd) => {
+		async (a, cwd, branches) => {
 			if (!body(cwd, "playbook", a.playbook))
 				throw new Refused(`Unknown playbook: ${a.playbook}`);
 			if (a.route === "reference" && a.reference?.startsWith("git:"))
 				await gitReference(a.reference, cwd);
+			try {
+				const repo = await readRepo(nodeExec, cwd, branches);
+				const checks = await readChecks(nodeExec, repo);
+				if ("missing" in checks) return requestChecks(repo);
+			} catch {
+				// Design can start outside a ready Git repository. Start reports setup errors.
+			}
+		},
+	),
+	keelTool(
+		"checks",
+		"Submit .keel/checks.json as JSON text before the build starts. Run the checks yourself first; see the checks playbook.",
+		checksArgs,
+		"Project checks recorded for build start.",
+		({ file }) => {
+			const parsed = parseChecks(file);
+			if ("invalid" in parsed) throw new Refused(parsed.invalid);
+			return { kind: "checks", file };
 		},
 	),
 	keelTool(
@@ -310,20 +359,6 @@ export const tools = [
 		({ base, scores, report }) => ({ kind: "judge", base, scores, report }),
 	),
 	keelTool(
-		"ask",
-		"Ask the owner to resolve a build blocker.",
-		obj({
-			question: words,
-			choices: arr(words, { minItems: 1, maxItems: 6, uniqueItems: true }),
-		}),
-		"Keel will deliver the owner's answer.",
-		(a) => ({
-			kind: "ask",
-			question: a.question,
-			choices: a.choices as [string, ...string[]],
-		}),
-	),
-	keelTool(
 		"request_cancel",
 		"Ask the owner whether to cancel this work.",
 		obj({}),
@@ -332,17 +367,19 @@ export const tools = [
 	),
 	keelTool(
 		"file",
-		"File a finding outside your current task or design. Include why it matters.",
+		"File a finding outside your task and explain why it matters. The coordinator routes build findings. The designer routes its own. Findings filed at hand-over or after close are parked.",
 		obj({ text: words }),
 		"Filed.",
 		({ text }, { assistant }) => ({ kind: "file", text, evidence: assistant }),
 	),
 	keelTool(
 		"route",
-		"Route a finding. Build stays in scope; take brings it into this work's design. Split starts a separate design. Use unpark to start a parked item.",
+		"The coordinator routes build findings with build, park, drop or design. Use design only when the approved design must change. The designer can take, park or drop its own or escalated findings. Before approval the designer can also take parked items into its design for owner review.",
 		obj({
 			item: int({ minimum: 1 }),
-			action: oneOf(routeActions),
+			action: oneOf([
+				...new Set([...routeActions.coordinator, ...routeActions.designer]),
+			]),
 			note: words,
 		}),
 		"Item routed.",

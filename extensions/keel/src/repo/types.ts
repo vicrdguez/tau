@@ -80,7 +80,8 @@ export type RepoOp =
 	| Remove
 	| Integrate
 	| Readonly<{ kind: "prepare_landing"; key: string; landing: Landing }>
-	| (Landing & Readonly<{ kind: "land"; target: Sha }>);
+	| (Landing & Readonly<{ kind: "land"; target: Sha }>)
+	| Readonly<{ kind: "publish_checks"; key: string; file: string }>;
 
 export type Obstruction =
 	| { kind: "occupied"; path: string }
@@ -113,7 +114,8 @@ export type RepoResult =
 	  }
 	| { kind: "prepared"; sha: Sha }
 	| { kind: "unchanged"; sha: Sha }
-	| { kind: "landed"; sha: Sha };
+	| { kind: "landed"; sha: Sha }
+	| { kind: "landing_blocked"; reason: string };
 
 export type PublishResult =
 	| Obstruction

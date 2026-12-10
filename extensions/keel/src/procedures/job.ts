@@ -40,7 +40,14 @@ export function job(runtime: Runtime, ctx: Context, input: Input, w: Work) {
 		repo: RepoInfo,
 		op: Extract<
 			RepoOp,
-			{ kind: "start_build" | "worktree" | "checkout" | "remove" }
+			{
+				kind:
+					| "start_build"
+					| "publish_checks"
+					| "worktree"
+					| "checkout"
+					| "remove";
+			}
 		>,
 	) => {
 		const plan = await runtime.memo(`${op.kind}:${op.key}`, op, ctx);

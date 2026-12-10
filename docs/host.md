@@ -78,6 +78,10 @@ An extension can give the host this contract, from `core/src/host/index.ts`.
 ```ts
 export type ModelCatalog = Pick<Models, "getModels">;
 
+type OptionCheck = (
+	value: Readonly<Record<string, unknown>>,
+) => readonly { path: string; message: string }[];
+
 export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
@@ -85,13 +89,14 @@ export type ExtensionModule = {
 	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
+		readonly check?: OptionCheck;
 		get(tx: Tx): Promise<JsonObject>;
 		set(tx: Tx, value: JsonObject): Promise<void>;
 	};
 };
 ```
 
-`options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults and ignores required-field errors for a patch. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
+`options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults against the schema and optional `check`. Whole-value errors use the same JSON Pointer paths and `keyword: "check"`. The host ignores schema required-field errors for a patch, not errors from `check`. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
 
 The `model` format accepts `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level. The host removes a recognized level after the last colon and checks the remaining model against the server's models. An unrecognized suffix stays part of the model ID. For secret storage and masking, see [extension options](extensions.md#imports-and-helpers).
 

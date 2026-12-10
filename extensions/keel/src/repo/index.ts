@@ -5,6 +5,7 @@ import {
 	type Exec,
 	Git,
 	key,
+	layout,
 	moved,
 	occupied,
 	oid,
@@ -12,6 +13,7 @@ import {
 	success,
 } from "./git.ts";
 import { integrate, landingCommit } from "./integrate.ts";
+import { manifestCommit } from "./project-checks.ts";
 import type {
 	PublishResult,
 	RepoInfo,
@@ -22,6 +24,7 @@ import type {
 } from "./types.ts";
 import {
 	advance,
+	advanceTrunk,
 	creation,
 	dirt,
 	inspect,
@@ -33,7 +36,7 @@ import {
 	zlist,
 } from "./worktrees.ts";
 
-export { type Exec, layout, nodeExec } from "./git.ts";
+export { checksPath, type Exec, layout, nodeExec } from "./git.ts";
 export type * from "./types.ts";
 
 function optionBranch(option: "base" | "trunk", value: string) {
@@ -147,6 +150,31 @@ export function converge(
 			case "merge_item":
 			case "take_trunk":
 				return integrate(g, repo, op);
+			case "publish_checks": {
+				const target = await manifestCommit(
+					g,
+					repo.trunkHead ?? repo.baseHead,
+					op.key,
+					op.file,
+				);
+				const at = await g.head(repo.trunk);
+				const published = at === target;
+				if (!published && at !== repo.trunkHead) moved(at);
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					repo.trunkHead,
+					target,
+					op.key,
+					published,
+					repo.trunkHead === null
+						? { branch: repo.base, at: repo.baseHead }
+						: undefined,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: target };
+			}
 			case "prepare_landing": {
 				const sha = await landingCommit(g, op.landing);
 				if (sha !== op.landing.expectedTrunk) return { kind: "prepared", sha };
@@ -156,16 +184,26 @@ export function converge(
 			}
 			case "land": {
 				const at = await g.head(repo.trunk);
-				if (at === op.target && at !== op.expectedTrunk)
-					return { kind: "landed", sha: at };
-				if (at !== op.expectedTrunk) moved(at);
-				const target = await landingCommit(g, op);
-				if (target !== op.target)
-					throw new TypeError("stored target does not match landing plan");
-				if (target === op.expectedTrunk)
-					return { kind: "unchanged", sha: target };
-				await advance(g, repo.trunk, op.expectedTrunk, target, op.key);
-				return { kind: "landed", sha: target };
+				const { expectedTrunk, target } = op;
+				const published = at === target && at !== expectedTrunk;
+				if (!published) {
+					if (at !== expectedTrunk) moved(at);
+					if ((await landingCommit(g, op)) !== target)
+						throw new TypeError("stored target does not match landing plan");
+					if (target === expectedTrunk)
+						return { kind: "unchanged", sha: target };
+				}
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					expectedTrunk,
+					target,
+					op.key,
+					published,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: target };
 			}
 		}
 	});

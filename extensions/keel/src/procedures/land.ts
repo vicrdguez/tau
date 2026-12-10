@@ -46,6 +46,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		const r = await j.remember("published", async () => {
 			const r = await apply({ ...plan, kind: "land" });
 			if (r.kind === "moved") return { moved: true as const };
+			if (r.kind === "landing_blocked") throw Error(r.reason);
 			if (r.kind !== "landed" && r.kind !== "unchanged")
 				throw Error(JSON.stringify(r));
 			return {
@@ -79,8 +80,12 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		});
 		if (trunk !== b.trunk) {
 			const integration = layout.integration(repo, String(j.input.work), key);
-			const policy = await readChecks(nodeExec, repo, trunk);
-			if ("invalid" in policy) throw Error(policy.invalid);
+			const policy = await readChecks(nodeExec, repo, {
+				branch: repo.trunk,
+				at: trunk,
+			});
+			if ("invalid" in policy)
+				return finish({ kind: "obstructed", reason: policy.invalid, took });
 			const checks = policy.map((c) => ({ ...c, argv: [...c.argv] }));
 			const r = await j.remember("take", async () => {
 				await allow("take");
@@ -145,6 +150,10 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		);
 	} catch (error) {
 		if (j.runtime.signal.aborted) throw error;
-		return finish({ kind: "obstructed", reason: String(error), took });
+		return finish({
+			kind: "obstructed",
+			reason: error instanceof Error ? error.message : String(error),
+			took,
+		});
 	}
 }

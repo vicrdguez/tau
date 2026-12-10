@@ -24,7 +24,7 @@ import {
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { ArenaEntry, DocumentEntry, SeatDoc, WorkDoc } from "../src/work.ts";
-import { fixture } from "./repo/fixture.ts";
+import { checkedRepo } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
 
 const call = (name: string, args: JsonObject) =>
@@ -422,8 +422,9 @@ test("options enforce the required architecture roster and choosing judges, not 
 		],
 		[{ ...s.opts, base: "trunk" }, /Base and trunk must differ/],
 	] as const) {
+		await s.commit((tx) => options.set(tx, value));
 		await assert.rejects(
-			s.commit((tx) => options.set(tx, value)),
+			s.commit((tx) => options.read(tx)),
 			reason,
 		);
 	}
@@ -688,7 +689,7 @@ test("explore fans out more than eight tasks on one model, retries only the fail
 });
 
 test("an architecture arena can run on reference, on either side of switching the route", async (t) => {
-	const { root } = await fixture(t);
+	const root = await checkedRepo(t);
 	const s = await setup(t, root);
 	const source = await s.commit((tx) =>
 		tx.appendEntry(DocumentEntry, s.root.id, {
@@ -715,12 +716,12 @@ test("an architecture arena can run on reference, on either side of switching th
 		await s.settle();
 		assert.equal((await s.work())?.arenas?.length, before ? 2 : 1);
 	}
+	assert.equal((await s.work())?.agents.length, 6);
 	await s.submit(call("propose", { document: proposal }));
 	await s.settle();
 	const w = (await s.work())!;
 	assert.equal(w.design.bindings.at(-1)?.route, "reference");
 	assert.equal(w.asked.design, undefined);
-	assert.equal(w.agents.length, 6);
 });
 
 test("owner cancellation aborts every running arena; none can complete", {

@@ -109,6 +109,26 @@ test("read rejects missing, invalid, unknown and newly required keys", async (t)
 	await assert.rejects(h.commit((tx) => upgraded.read(tx), context));
 });
 
+test("read applies whole-value rules with defaults while get still returns the stored value", async (t) => {
+	const h = await fixture(t);
+	const port = options(
+		"checked",
+		obj({ base: str({ default: "main" }), trunk: str() }),
+		(value) =>
+			value.base === value.trunk
+				? [{ path: "/trunk", message: "Choose a trunk different from base." }]
+				: [],
+	);
+	await h.commit((tx) => port.set(tx, { trunk: "main" }), context);
+	await assert.rejects(
+		h.commit((tx) => port.read(tx), context),
+		/Choose a trunk different from base/,
+	);
+	assert.deepEqual(await h.commit((tx) => port.get(tx), context), {
+		trunk: "main",
+	});
+});
+
 test("options changes roll back with the caller commit", async (t) => {
 	const h = await fixture(t);
 	const port = options("rollback", obj({ key: str() }));

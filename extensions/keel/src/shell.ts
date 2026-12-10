@@ -7,8 +7,8 @@ import {
 	setConversationName,
 	withdraw,
 } from "tau";
-import type { ConversationId, EntryId, Tx } from "tau/durable";
-import { answer, message, stop } from "./agent.ts";
+import type { ConversationId, EntryId, TaskId, Tx } from "tau/durable";
+import { answer, done, message, stop } from "./agent.ts";
 import {
 	browse,
 	describeItem,
@@ -17,6 +17,7 @@ import {
 	itemAt,
 	settleItems,
 } from "./backlog.ts";
+import { checksReady } from "./checks.ts";
 import { entry as designerSettings } from "./extension.ts";
 import { type Event, step } from "./machine.ts";
 import {
@@ -51,6 +52,7 @@ import {
 	type Proposal,
 	ReportEntry,
 	type RouteAction,
+	routeActions,
 	SeatDoc,
 	TaskEntry,
 	WorkDoc,
@@ -143,20 +145,25 @@ export async function publish(
 			command.text,
 		);
 		const item = entry.data.item;
-		const text = await describeItem(tx, entry, { agent: true });
-		if (work.delivery.at === "closed") {
-			const next = await spawn(
-				tx,
-				work.root,
-				{ item, kind: "filed" },
-				text,
-				now,
-			);
-			row.routing = { status: "taken", work: next };
-			return `Filed #${item}. Started ${await workRef(tx, next)}.`;
+		const d = work.delivery;
+		if (d.at === "closed" || d.at === "handover") {
+			row.routing = { status: "parked" };
+			return `Filed #${item} and parked it.`;
 		}
-		if (from !== id)
-			await transition(tx, id, { kind: "filed", item, text }, now);
+		if (seat.role !== "designer" && "build" in d && d.build) {
+			row.routing = { status: "open", desk: "coordinator" };
+			if (from !== d.build.coordinator)
+				await transition(
+					tx,
+					id,
+					{
+						kind: "filed",
+						to: "coordinator",
+						text: await describeItem(tx, entry, { agent: true }),
+					},
+					now,
+				);
+		}
 		return `Filed #${item}.`;
 	}
 	if (command.kind === "verdict") {
@@ -237,22 +244,28 @@ export async function publish(
 		);
 	if (command.kind === "route") {
 		const { item, action, note } = command;
-		const row = await itemAt(tx, item);
-		if (
-			row?.routing.status !== "open" &&
-			!(row?.routing.status === "parked" && action === "drop")
-		)
+		const lead = from === id ? "designer" : "coordinator";
+		const allowed: readonly RouteAction[] = routeActions[lead];
+		if (!allowed.includes(action))
 			throw new Refused(
-				`Item #${item} cannot be routed. Use unpark to start a parked item.`,
+				`The ${lead} cannot use ${action}. Use ${allowed.join(", ")}.`,
 			);
+		const row = await itemAt(tx, item);
+		if (row?.routing.status === "parked") {
+			if (action !== "take" || work.design.bindings.length)
+				throw new Refused(
+					`Item #${item} is parked. A designer can take it before approval, or the owner can start it through unpark.`,
+				);
+		} else if (row?.routing.status !== "open")
+			throw new Refused(`Item #${item} is not open.`);
 		const entry = await filing(tx, row);
-		if (
-			entry.data.from !== id &&
-			row.routing.status === "open" &&
-			(await tx.doc(WorkDoc, entry.data.from)).delivery.at !== "closed"
-		)
-			throw new Refused(`Item #${item} is with its designer.`);
-		const text = `${await describeItem(tx, entry, { agent: true })}\n\nRouted ${action}: ${note}`;
+		if (row.routing.status === "open") {
+			const desk = row.routing.desk ?? "designer";
+			if (desk !== lead || entry.data.from !== id)
+				throw new Refused(
+					`Item #${item} is with the ${desk} of ${await workRef(tx, entry.data.from)}.`,
+				);
+		}
 		await transition(
 			tx,
 			id,
@@ -260,28 +273,23 @@ export async function publish(
 				kind: "routed",
 				item,
 				action,
-				text,
+				note,
+				text: await describeItem(tx, entry, { agent: true }),
 				stamp,
-				filedByCoordinator:
-					entry.data.from === id && entry.data.role === "coordinator",
 			},
 			now,
 			current,
 		);
-		const taking =
-			action === "split"
-				? await spawn(tx, work.root, { item, kind: "split" }, text, now)
-				: id;
 		row.routing =
-			action === "park"
-				? { status: "parked" }
-				: action === "drop"
-					? { status: "dropped" }
-					: { status: "taken", work: taking };
+			action === "design"
+				? { status: "open", desk: "designer" }
+				: action === "park"
+					? { status: "parked" }
+					: action === "drop"
+						? { status: "dropped" }
+						: { status: "taken", work: id };
 		row.notes.push({ by: id, action, note });
-		return action === "split"
-			? `Split #${item} into ${await workRef(tx, taking)}.`
-			: `Routed #${item}: ${action}.`;
+		return `Routed #${item} as ${action}.${action === "take" ? " The design needs owner review." : ""}`;
 	}
 	if (command.kind === "unpark") {
 		const row = await itemAt(tx, command.item);
@@ -371,6 +379,10 @@ export async function transition(
 	work.name = (await conversationName(tx, id)) ?? "";
 	const place = background(id);
 
+	// Park open items before rendering the hand-over basis.
+	const items = actions.find((a) => a.do === "items");
+	if (items) await settleItems(tx, id, items.outcome);
+
 	// Render first because transcript reads cannot follow a table write.
 	const effects = await Promise.all(
 		actions.map(async (a) => {
@@ -402,6 +414,13 @@ export async function transition(
 			return a;
 		}),
 	);
+	const delivery = doc.delivery;
+	if (
+		delivery.at === "starting" &&
+		delivery.step === "checks" &&
+		(event.kind === "checks" || work.delivery.at === "closed")
+	)
+		await tx.signal(delivery.task, checksReady, "resume", true);
 	Object.assign(doc, work);
 	for (const a of effects)
 		switch (a.do) {
@@ -439,8 +458,11 @@ export async function transition(
 								? b.coordinator
 								: b.workers[a.to.worker]?.conversation);
 				if (!to) throw Error("Missing recipient");
-				const arenaResult = a.message.kind === "arena_done";
-				if (!arenaResult) (await tx.doc(SeatDoc, to)).stamp = a.stamp;
+				const supplemental =
+					a.message.kind === "arena_done" ||
+					(a.message.kind === "filed" && a.message.to === "coordinator") ||
+					(a.message.kind === "routed" && a.message.action === "design");
+				if (!supplemental) (await tx.doc(SeatDoc, to)).stamp = a.stamp;
 				const key = `keel:${id}:input:${a.stamp}`;
 				const input = {
 					work: id,
@@ -449,7 +471,10 @@ export async function transition(
 					key,
 					text: a.text,
 					about: a.about,
-					...(arenaResult && { arenaResult }),
+					...(supplemental && { supplemental: true as const }),
+					...(a.message.kind === "checks_needed" && {
+						advisory: true as const,
+					}),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
 				};
 				await tx.createTask(message, input, place);
@@ -539,9 +564,47 @@ export async function transition(
 				);
 				break;
 			case "items":
-				await settleItems(tx, id, a.outcome);
 				break;
 		}
+}
+export async function claimStart(
+	tx: Tx,
+	id: WorkId,
+	{
+		run,
+		task,
+		missing,
+		now,
+	}: { run: number; task: TaskId; missing: string | null; now: number },
+) {
+	const { delivery, checksFile } = await tx.doc(WorkDoc, id);
+	if (
+		delivery.at !== "starting" ||
+		delivery.run !== run ||
+		delivery.step === "blocked"
+	)
+		return done;
+	if (missing && checksFile === undefined) {
+		await transition(
+			tx,
+			id,
+			{ kind: "checks_needed", run, task, text: missing },
+			now,
+		);
+		return {
+			status: "sleeping",
+			checkpoint: { phase: "run" },
+			signals: [checksReady.key("resume")],
+		} as const;
+	}
+	// Freeze the latest recorded file before any Git write, including on replay.
+	await transition(
+		tx,
+		id,
+		{ kind: "authorize", by: { kind: "start", run } },
+		now,
+	);
+	return { file: checksFile ?? null };
 }
 export async function workIsOpen(tx: Tx, id: WorkId) {
 	return (await tx.doc(WorkDoc, id)).delivery.at !== "closed";
@@ -588,7 +651,7 @@ export async function spawn(
 		id,
 		{
 			kind: "filed",
-			item: origin.item,
+			to: "designer",
 			text: backlogInput({ item: text }),
 		},
 		now,

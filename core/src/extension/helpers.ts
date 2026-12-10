@@ -14,6 +14,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { compile, type Schema } from "@earendil-works/pi-schema";
+import type { OptionCheck } from "../host/index.js";
 import { parseModelChoice } from "../host/model-choice.js";
 import { fitName } from "../store/names.js";
 
@@ -35,8 +36,12 @@ export async function role(
 export function options<T extends JsonObject>(
 	extension: string,
 	schema: Schema<T>,
+	check?: OptionCheck,
 ): {
 	readonly schema: Schema<T>;
+	readonly check?: (
+		value: Readonly<Record<string, unknown>>,
+	) => readonly { path: string; message: string }[];
 	get(tx: Tx): Promise<Partial<T>>;
 	set(tx: Tx, value: Partial<T>): Promise<void>;
 	read(tx: Tx): Promise<T>;
@@ -59,6 +64,7 @@ export function options<T extends JsonObject>(
 		JSON.parse(JSON.stringify(await tx.doc(document)));
 	return {
 		schema,
+		...(check === undefined ? {} : { check }),
 		get,
 		async set(tx, value) {
 			const draft = await tx.doc(document);
@@ -67,9 +73,10 @@ export function options<T extends JsonObject>(
 		},
 		async read(tx) {
 			const value = { ...structuredClone(defaults), ...(await get(tx)) };
-			if (!validator.check(value)) {
+			const errors = [...validator.errors(value), ...(check?.(value) ?? [])];
+			if (errors.length) {
 				throw new Error(
-					`Options of ${extension} do not fit: ${JSON.stringify(validator.errors(value))}`,
+					`Options of ${extension} do not fit: ${JSON.stringify(errors)}`,
 				);
 			}
 			return value as T;

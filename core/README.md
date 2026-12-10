@@ -37,6 +37,8 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `withAnnotationImages` | value | `../store/project-snapshots.js` |
 | `withdraw` | value | `../store/decisions.js` |
 
+`options(name, schema, check?)` accepts an optional whole-value check returning field errors (`{ path, message }`). See [the extension guide](../docs/extensions.md#imports-and-helpers).
+
 ## `tau/ai`
 
 | Name | Kind | Origin |
@@ -101,6 +103,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `defineDoc` | value | `@earendil-works/pi-durable` |
 | `defineEntry` | value | `@earendil-works/pi-durable` |
 | `defineExtension` | value | `@earendil-works/pi-durable` |
+| `defineSignal` | value | `@earendil-works/pi-durable` |
 | `defineTask` | value | `@earendil-works/pi-durable` |
 | `defineTool` | value | `@earendil-works/pi-durable` |
 | `hook` | value | `@earendil-works/pi-durable` |
