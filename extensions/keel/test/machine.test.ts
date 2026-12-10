@@ -492,6 +492,12 @@ const steer = {
 	stamp,
 } as const;
 const rework = { ...assign, worker: "w1", task: next };
+test("assign to a starting worker says it is still starting", () => {
+	const w = after(withBuild(), assign);
+	assert.deepEqual(step(w, rework, facts), {
+		refused: "This worker is still starting.",
+	});
+});
 test("only the current assignment can open and report once", () => {
 	refused(fresh(), assign);
 	refused(withBuild(), rework);
@@ -521,8 +527,10 @@ test("only the current assignment can open and report once", () => {
 	const assigned = accepted(opened.work, ready);
 	ignored(assigned.work, ready);
 	ignored(assigned.work, { ...failed, about: { ...failed.about, task: next } });
+	assert.deepEqual(step(assigned.work, rework, facts), {
+		refused: "This worker is busy. Use steer for its current task.",
+	});
 	for (const work of [opened.work, assigned.work]) {
-		assert.match(JSON.stringify(step(work, rework, facts)), /steer/i);
 		refused(work, steer);
 		refused(work, merge);
 	}
@@ -588,6 +596,49 @@ test("a live run on an old multi-task worker permits steer, not rework or merge"
 	for (const e of [merge, rework]) assert.ok("refused" in step(w, e, live));
 	refused(w, steer);
 	assert.deepEqual(starts(accepted(w, rework).actions), ["worker"]);
+});
+const previouslyMerged = {
+	...idleWorker,
+	tasks: [doc, next],
+	merged: itemHead,
+} satisfies WorkerRecord;
+test("a previously merged worker that reported more work can merge again", () => {
+	const w = withBuild({
+		at: "build",
+		build: { ...build, head: candidate, workers: { w1: previouslyMerged } },
+	});
+	refused(w, rework);
+	refused(w, steer);
+	assert.deepEqual(starts(accepted(w, merge).actions), ["merge"]);
+});
+test("a running previously merged worker can be steered but not merged", () => {
+	const w = withBuild({
+		at: "build",
+		build: {
+			...build,
+			head: candidate,
+			workers: { w1: { ...previouslyMerged, busy: true } },
+		},
+	});
+	const live = { ...facts, running: previouslyMerged.conversation };
+	const r = step(w, steer, live);
+	assert.ok("actions" in r, JSON.stringify(r));
+	assert.equal(r.actions.length, 1);
+	const a = r.actions[0];
+	assert.ok(a?.do === "tell");
+	assert.deepEqual(a.to, {
+		role: "worker",
+		label: "w1",
+		task: next,
+		conversation: live.running,
+	});
+	assert.deepEqual(a.message, { kind: "steer", text: steer.text });
+	assert.deepEqual(step(w, merge, live), {
+		refused: "Wait for this worker's run to end before merging.",
+	});
+	assert.deepEqual(step(w, rework, live), {
+		refused: "This worker is busy. Use steer for its current task.",
+	});
 });
 test("merge outcomes release one FIFO position, and only success changes the head", () => {
 	const w = after(

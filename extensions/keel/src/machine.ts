@@ -182,10 +182,10 @@ function availability(b: Build, label: string, running: ConversationId | null) {
 	if (!r) return { at: "unknown" } as const;
 	if (b.merging?.worker === label || b.queue.includes(label))
 		return { at: "merging" } as const;
-	if (r.merged !== null) return { at: "merged" } as const;
 	if (r.conversation === null) return { at: "opening" } as const;
 	if (r.conversation === running) return { at: "running", r } as const;
 	if (r.busy) return { at: "assigned" } as const;
+	if (r.merged !== null) return { at: "merged" } as const;
 	return { at: "reported", r } as const;
 }
 function current(w: Work, p: Procedure) {
@@ -652,6 +652,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 						"This branch has merged. Assign without worker for a fresh worker.",
 					);
 				case "opening":
+					return refuse("This worker is still starting.");
 				case "assigned":
 				case "running":
 					return refuse("This worker is busy. Use steer for its current task.");
@@ -763,6 +764,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const b = d.build;
 			switch (availability(b, e.worker, facts.running).at) {
 				case "reported":
+				case "merged":
 					break;
 				case "running":
 					return refuse("Wait for this worker's run to end before merging.");
