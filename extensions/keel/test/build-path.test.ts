@@ -990,14 +990,8 @@ test("a moved trunk already in the build ancestry still requires checks and a la
 test("hand-over reports a no-op when trunk already holds the tree", async (t) => {
 	const { s, move } = await mergedBook(t);
 	const trunk = await move({ book: "revised" });
-	await s.send(
-		s.desk.id,
-		"designer",
-		call("file", { text: "Keep the index" }),
-		call("route", { item: 1, action: "take", note: "In this edition" }),
-		idle,
-	);
-	await s.settle();
+	await s.coord("file", { text: "Keep the index" });
+	await s.coord("route", { item: 1, action: "build", note: "In this edition" });
 	s.providers.verifier!.setResponses([pass, pass]);
 	await s.coord("finish", { report });
 	assert.ok(

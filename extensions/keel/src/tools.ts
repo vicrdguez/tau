@@ -84,7 +84,9 @@ async function caller(
 	if (!seat.work) {
 		const record = await tx.conversation(to);
 		if (
-			!["ground", "checks", "backlog", "file", "unpark"].includes(name) ||
+			!["ground", "checks", "backlog", "file", "route", "unpark"].includes(
+				name,
+			) ||
 			!record ||
 			record.owner ||
 			record.parent ||
@@ -278,7 +280,7 @@ export const tools = [
 	),
 	keelTool(
 		"ground",
-		"Choose the work's playbook and ground its route. Keep the conversation's existing name; use the supplied name only if it is blank.",
+		"Choose the work's playbook and ground its route. Taking a finding requires owner review even with a reference. Use the supplied name only if the conversation has none.",
 		obj({
 			name: str({
 				pattern: "\\S",
@@ -381,17 +383,19 @@ export const tools = [
 	),
 	keelTool(
 		"file",
-		"File a finding outside your current task or design, or a problem with the bound design. Include why it matters.",
+		"File a finding outside your task and explain why it matters. The coordinator routes build findings. The designer routes its own. Findings filed at hand-over or after close are parked.",
 		obj({ text: words }),
 		"Filed.",
 		({ text }, { assistant }) => ({ kind: "file", text, evidence: assistant }),
 	),
 	keelTool(
 		"route",
-		"Route a finding. Build stays in scope; take brings it into this work's design. Split starts a separate design. Use unpark to start a parked item.",
+		"The coordinator routes build findings with build, park, drop or design. Use design only when the approved design must change. The designer can take, park or drop its own or escalated findings. Before approval the designer can also take parked items into its design for owner review.",
 		obj({
 			item: int({ minimum: 1 }),
-			action: oneOf(routeActions),
+			action: oneOf([
+				...new Set([...routeActions.coordinator, ...routeActions.designer]),
+			]),
 			note: words,
 		}),
 		"Item routed.",

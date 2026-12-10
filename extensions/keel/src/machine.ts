@@ -75,7 +75,7 @@ type Command =
 			kind: "routed";
 			item: ItemId;
 			action: RouteAction;
-			filedByCoordinator: boolean;
+			note: string;
 			text: string;
 	  }
 	| { kind: "unpark"; item: ItemId; text: string }
@@ -84,7 +84,7 @@ type Command =
 	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
-	| { kind: "filed"; item: ItemId; text: string }
+	| { kind: "filed"; to: Desk; text: string }
 	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
 	| { kind: "checks_needed"; run: number; text: string }
@@ -153,7 +153,7 @@ export type Action =
 	| { do: "withdraw"; key: string }
 	| { do: "start"; procedure: Procedure }
 	| { do: "stop"; conversation: ConversationId }
-	| { do: "items"; outcome: "done" | "parked" }
+	| { do: "items"; outcome?: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId }
 	| { do: "emit"; text: string };
@@ -164,7 +164,8 @@ export type Facts = Readonly<{
 export type Step =
 	| { refused: string }
 	| { work: Work; actions: readonly Action[] };
-export const settled = (w: Readonly<Work>) => w.design.pending === null;
+export const settled = (w: Readonly<Work>) =>
+	w.design.pending === null && !w.design.reviewRequired;
 const refuse = (refused: string) => ({ refused });
 function current(w: Work, p: Procedure) {
 	const d = w.delivery,
@@ -300,6 +301,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		stampDesigner();
 		design.bindings.push({ ...route, document, decision, at: facts.now });
 		design.pending = null;
+		delete design.reviewRequired;
 		design.rounds = [];
 		resetArenas();
 		design.route = null;
@@ -375,9 +377,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const { route, reference } = e;
 			if (route === "reference") {
 				if (!reference?.trim()) return refuse("A reference is required.");
-				if (design.rounds.length)
+				if (!design.reviewRequired && design.rounds.length)
 					return refuse("Only the owner can bind this round.");
-				design.route = { route, reference };
+				design.route = design.reviewRequired
+					? { route: "precedent" }
+					: { route, reference };
 			} else design.route = { route };
 			stampDesigner();
 			design.playbook = e.playbook;
@@ -508,15 +512,29 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			ask("cancel", e, ["cancel", "continue"]);
 			break;
 		case "filed":
-			desk("designer", e);
+			desk(e.to, e);
 			break;
 		case "routed":
 			if (e.action === "build") {
 				if (!b) return refuse("The build cannot take this item.");
 				rescope();
-			}
-			if (b && (e.action === "build" || e.filedByCoordinator))
 				desk("coordinator", e);
+			} else if (e.action === "design") {
+				desk("designer", e);
+			} else if (e.action === "take") {
+				design.reviewRequired = true;
+				if (design.playbook) design.route = { route: "precedent" };
+				if (design.pending?.at === "review" && w.asked.design) {
+					design.rounds.push({
+						proposal: design.pending.proposal,
+						decision: w.asked.design,
+					});
+					delete w.asked.design;
+					actions.push({ do: "withdraw", key: "design" });
+				}
+				design.pending = null;
+				rescope();
+			}
 			break;
 		case "answered": {
 			const { key, decision, choice } = e;
@@ -531,6 +549,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				design.rounds.push({ proposal: pending.proposal, decision });
 				design.pending = null;
 				if (choice === "decline") {
+					delete design.reviewRequired;
 					resetArenas();
 					if (!design.bindings.length) close("declined");
 					else {
@@ -764,6 +783,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };
+				actions.push({ do: "items" });
 				ask("handover", { kind: "handover" }, ["accept", "reject"]);
 			} else {
 				const b = d.build;

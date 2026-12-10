@@ -335,8 +335,9 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		}
-		case "filed":
 		case "routed":
+			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : "Routed to this build"}.\n${m.note}`;
+		case "filed":
 		case "checks_needed":
 		case "checks_finished":
 			return m.text;

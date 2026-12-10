@@ -6,6 +6,6 @@ Use `arena` with kind `implementation` when a task has several valid shapes. Use
 
 When a worker's branch is ready, `merge` it. Keel runs the project's checks and an independent verifier before the build moves. If a merge is blocked, retry `merge` when you can or continue other work.
 
-If the design cannot be built as written, use `file` to give the designer your reasons. The designer routes the finding. Only a changed design goes to the owner for review. File anything outside the design rather than building it.
+File anything outside the design rather than building it. Route every finding from your build. Use `design` only when the approved design itself must change.
 
 When the design is built, call `finish` with a short report for the owner at the level of the design review. Say what they get, what you changed from the builder details, and what is left.
