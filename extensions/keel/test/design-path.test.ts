@@ -873,12 +873,29 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 	assert.ok(instructions);
 	assert.match(instructions, /The design binds what gets built/);
 	assert.match(instructions, /The build plan is yours/);
-	assert.match(
-		instructions,
-		/Builder details, including estimates, are guidance you may change/,
-	);
+	assert.match(instructions, /Builder details are guidance you may change/);
 	assert.match(instructions, /Do not ask the owner about execution/);
 	assert.match(instructions, /what you changed from the builder details/);
+	for (const rule of [
+		/one task through `assign`, `merge` and verification before you fan out/,
+		/The goal, and the part of the design the task builds/,
+		/paths the worker may change, and the paths it must not/,
+		/commit and report the task depends on, pasted in full/,
+		/evidence that proves the task done/,
+		/actions the worker must not take/,
+		/Name no other worker by its label/,
+		/never ask one worker to pass something to another/,
+		/Use `steer` to give a running worker new information about its own task/,
+		/Give new work to a new worker with `assign`/,
+		/Route a finding with action `design`/,
+		/give the evidence for each claim/,
+	])
+		assert.match(instructions, rule);
+	const assign = extension.tools!.find((tool) => tool.name === "assign");
+	assert.match(
+		assign!.description,
+		/whole brief.*goal.*paths.*pasted in full.*evidence.*must not do/s,
+	);
 });
 
 test("Ground requires a project directory", async (t) => {

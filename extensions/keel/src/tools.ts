@@ -284,7 +284,7 @@ export const tools = [
 	designTool,
 	keelTool(
 		"assign",
-		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree.",
+		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree. The task is the worker's whole brief. State the goal and the part of the design it builds, the paths it may and must not change, the commits and reports it depends on pasted in full, the evidence that proves it done, and what it must not do.",
 		obj({ task: words, worker: opt(words) }),
 		"Assignment recorded; Keel will deliver the worker's report.",
 		({ task, worker }) => ({
