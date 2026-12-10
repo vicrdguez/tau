@@ -23,7 +23,7 @@ import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { background, transition, workIsOpen } from "./shell.ts";
-import { type AskKey, InputEntry, SeatDoc, type WorkId } from "./work.ts";
+import { InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
@@ -200,7 +200,7 @@ export const answer = once<DecisionInput<string>>(
 				d.conversation === id &&
 				d.subject.startsWith(prefix)
 			) {
-				const key = d.subject.slice(prefix.length) as AskKey;
+				const key = d.subject.slice(prefix.length);
 				await transition(
 					tx,
 					id,

@@ -56,7 +56,6 @@ export const toolRoles = {
 	assign: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	ask: coordinator,
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],
@@ -169,7 +168,6 @@ export type AskKey =
 	| "design"
 	| "handover"
 	| "cancel"
-	| `question:${number}`
 	| `stuck:${number}`
 	| `unpark:${number}`;
 export type Retry = { agent: Desk } | { procedure: Procedure };

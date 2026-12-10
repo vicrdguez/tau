@@ -390,7 +390,6 @@ test("arenas run independently for each lead without gating build or gathering",
 });
 test("role permissions, input stamps and the owner's unpark decision", () => {
 	const open: Role[] = ["designer", "coordinator", "worker", "verifier"];
-	assert.deepEqual(toolRoles.ask, ["coordinator"]);
 	assert.deepEqual(toolRoles.arena, ["designer", "coordinator"]);
 	for (const key of ["file", "backlog"] as const)
 		assert.deepEqual(toolRoles[key], open);
@@ -418,29 +417,6 @@ test("role permissions, input stamps and the owner's unpark decision", () => {
 		decision: "desk#9",
 		choice: "start",
 	});
-	const q1 = accepted(withBuild(), {
-		kind: "ask",
-		stamp,
-		question: "Which?",
-		choices: ["one", "two"],
-	});
-	const q = q1.actions.find((a) => a.do === "ask")!;
-	const reply = answer(
-		{ ...q1.work, asked: { [q.key]: "desk#5" } },
-		q.key,
-		"one",
-	);
-	const tell = reply.actions.find((a) => a.do === "tell")!;
-	assert.equal(tell.to, "coordinator");
-	const again = answer(
-		{ ...reply.work, asked: { [q.key]: "desk#6" } },
-		q.key,
-		"two",
-	);
-	assert.notEqual(
-		again.actions.find((a) => a.do === "tell")?.stamp,
-		tell.stamp,
-	);
 });
 test("a setup failure asks for retry and starts a fresh attempt", () => {
 	const start = accepted(after(fresh(), reference), propose);

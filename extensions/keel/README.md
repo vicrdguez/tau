@@ -20,7 +20,7 @@ stateDiagram-v2
 | Role | Does | Keel tools |
 | --- | --- | --- |
 | Designer | Grounds the request, designs it and stays the owner's desk for the work until hand-over. Routes every finding. | `ground`, `propose`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
-| Coordinator | Splits the approved design into worker tasks, merges ready branches and finishes the build with a report for the owner. | `assign`, `merge`, `finish`, `arena`, `ask`, `file`, `backlog` |
+| Coordinator | Owns the build plan, splits the approved design into worker tasks, merges ready branches and finishes the build with a report for the owner. | `assign`, `merge`, `finish`, `arena`, `file`, `backlog` |
 | Worker | Does one task on its own branch and worktree from the build. | `file`, `backlog` |
 | Verifier | Checks one exact commit independently and passes or blocks it with evidence. | `verdict`, `file`, `backlog` |
 | Arena seat, judge, challenger | Answer one arena task. Leave files unchanged. The judge scores lettered candidates blind. The challenger objects to a design before the owner sees it. | `judge` (judge only) |
@@ -31,7 +31,7 @@ The work's name is its anchor. Keel names the work from the owner's first prompt
 
 ## Design
 
-The designer decides each open choice, builds the design on its recommendations and lists the alternatives. It does not stop to ask the owner before the design. The owner approves, which accepts every recommendation, revises with annotations to pick another option or ask for changes, or declines. Builder details go to the build in a separate document, not into the review.
+The designer decides each open choice, builds the design on its recommendations and lists the alternatives without waiting for owner input. The owner can approve all recommendations, revise with annotations to pick another option or request changes, or decline. Builder details go to the build in a separate document, not into the review, and the coordinator may change them.
 
 - **Review route.** The design sets precedent, so the owner reviews it. A `feature` design on this route needs an architecture arena first, and the challenger reports on it before the owner sees it.
 - **Reference route.** An approved design, decision or file at a commit already settles the work. The design binds without a review. An arena is optional. If it finds a better design, the designer files the improvement to the backlog and builds the reference, or grounds again on the review route.

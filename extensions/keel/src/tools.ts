@@ -373,20 +373,6 @@ export const tools = [
 		({ base, scores, report }) => ({ kind: "judge", base, scores, report }),
 	),
 	keelTool(
-		"ask",
-		"Ask the owner to resolve a build blocker.",
-		obj({
-			question: words,
-			choices: arr(words, { minItems: 1, maxItems: 6, uniqueItems: true }),
-		}),
-		"Keel will deliver the owner's answer.",
-		(a) => ({
-			kind: "ask",
-			question: a.question,
-			choices: a.choices as [string, ...string[]],
-		}),
-	),
-	keelTool(
 		"request_cancel",
 		"Ask the owner whether to cancel this work.",
 		obj({}),
@@ -395,7 +381,7 @@ export const tools = [
 	),
 	keelTool(
 		"file",
-		"File a finding outside your current task or design. Include why it matters.",
+		"File a finding outside your current task or design, or a problem with the bound design. Include why it matters.",
 		obj({ text: words }),
 		"Filed.",
 		({ text }, { assistant }) => ({ kind: "file", text, evidence: assistant }),

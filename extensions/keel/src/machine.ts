@@ -70,7 +70,6 @@ type Command =
 	| { kind: "checks"; plan: ChecksPlan | null }
 	| { kind: "propose"; document: EntryId; text?: string }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
-	| { kind: "ask"; question: string; choices: Choices }
 	| { kind: "request_cancel" }
 	| {
 			kind: "routed";
@@ -86,7 +85,7 @@ type Command =
 export type Event =
 	| (Command & { stamp: number })
 	| { kind: "filed"; item: ItemId; text: string }
-	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
+	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
 	| { kind: "checks_needed"; run: number; text: string }
 	| {
@@ -137,7 +136,7 @@ type Message =
 	| { kind: "binding"; text?: string }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
 type Basis =
-	| Of<"ask" | "unpark" | "request_cancel">
+	| Of<"unpark" | "request_cancel">
 	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
@@ -151,7 +150,7 @@ export type Action =
 			about: About;
 	  }
 	| { do: "ask"; key: AskKey; basis: Basis; choices: Choices }
-	| { do: "withdraw"; key: AskKey }
+	| { do: "withdraw"; key: string }
 	| { do: "start"; procedure: Procedure }
 	| { do: "stop"; conversation: ConversationId }
 	| { do: "items"; outcome: "done" | "parked" }
@@ -255,7 +254,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 	};
 	function close(outcome: Outcome) {
-		for (const key of Object.keys(w.asked) as AskKey[])
+		for (const key of Object.keys(w.asked))
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
 			actions.push({ do: "stop", conversation });
@@ -502,9 +501,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			review(design.pending.proposal, e.report);
 			desk("designer", e);
 			break;
-		case "ask":
-			ask(`question:${++w.seq}`, e, e.choices);
-			break;
 		case "unpark":
 			ask(`unpark:${e.item}`, e, ["start", "leave_parked"]);
 			break;
@@ -524,7 +520,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			break;
 		case "answered": {
 			const { key, decision, choice } = e;
-			if (w.asked[key] !== decision) return ignored;
+			if (key.startsWith("question:") || w.asked[key] !== decision)
+				return ignored;
 			delete w.asked[key];
 			const pending = design.pending;
 			if (key === "cancel") {
@@ -548,8 +545,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				if (choice !== "accept" && choice !== "reject") return ignored;
 				close(choice === "accept" ? "accepted" : "rejected");
 				if (choice === "reject") actions.push({ do: "follow_up", decision });
-			} else if (key.startsWith("question:")) desk("coordinator", e);
-			else if (key.startsWith("unpark:")) {
+			} else if (key.startsWith("unpark:")) {
 				if (choice === "start")
 					actions.push({
 						do: "take_parked",

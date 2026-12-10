@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { conversationName, decision, eventLog } from "tau";
+import { conversationName, decision, eventLog, request } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	AgentDoc,
@@ -23,7 +23,7 @@ import {
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { ArenaEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
+import { ArenaEntry, BasisEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
@@ -348,14 +348,33 @@ test("background build roles outlive Stop and terminal creators, but cancellatio
 	}
 });
 
-test("coordinator questions keep the question in the basis, not in the title", async (t) => {
+test("answering a legacy question leaves the work and coordinator inbox unchanged", async (t) => {
 	const s = await setup(t);
 	await s.begin();
-	const question = "What should happen to the loose pages?";
-	await s.coord("ask", { question, choices: ["Keep", "Remove"] });
-	const { d, text } = await s.opened("question");
-	assert.equal(d.title, "Revise the book · question");
-	assert.equal(text, question);
+	const { answer } = await import("../src/agent.ts");
+	const key = "question:42";
+	const choices: [string, ...string[]] = ["Keep", "Remove"];
+	await s.h.commit(async (tx) => {
+		const basis = await tx.appendEntry(BasisEntry, s.desk.id, {
+			data: { text: "What should happen to the loose pages?" },
+		});
+		const d = await request(tx, {
+			subject: `keel:${s.desk.id}:${key}`,
+			conversation: s.desk.id,
+			title: "Revise the book · question",
+			basis,
+			choices,
+			then: answer,
+			requestedAt: 1,
+		});
+		(await tx.doc(WorkDoc, s.desk.id)).asked[key] = d.id;
+	}, ctx);
+	const before = await s.work();
+	const { coordinator } = await s.build();
+	const inbox = await s.messages(coordinator);
+	await s.choice(key, "Keep", "Keep the loose pages.");
+	assert.deepEqual(await s.work(), before);
+	assert.equal(await s.messages(coordinator), inbox);
 });
 
 const manifest = ".keel/checks.json";
@@ -642,7 +661,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.ok(inbox.includes(longDesign));
 	assert.match(
 		inbox,
-		/Builder details.*the design.*conflict.*Preserve the index/is,
+		/Builder details.*the coordinator owns the build plan.*guidance the coordinator may change.*the design takes precedence.*conflict.*Preserve the index/is,
 	);
 	s.providers.worker!.setResponses([
 		fauxAssistantMessage("Use an explicit result."),

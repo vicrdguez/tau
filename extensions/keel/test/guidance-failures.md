@@ -11,4 +11,5 @@
 - A model can read an arbitrary file by passing a path or by asking for a name backed by a symlink outside the guidance tree.
 - A supporting playbook such as `architect/runner-prompt` cannot be pulled by name or takes space in the standing index. An inter-playbook reference is a file path or names a playbook the tool cannot resolve.
 - A role or input template fails to load because the shipped Markdown is missing or its `prose` slots no longer match. This also prevents loading the v2 extension.
+- The coordinator's rendered instructions must give it ownership of the build plan, identify builder details as changeable guidance, and keep execution questions away from the owner.
 - A bundled playbook has no description or a bundled principle no longer parses. The design guide or verify playbook loses its Keel text when the project extends it.
