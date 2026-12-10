@@ -200,32 +200,96 @@ async function setup(t: TestContext) {
 	};
 }
 
-test("a recorded finding stays with its filer and build routing reaches the coordinator", async (t) => {
+test("a burst of worker findings reaches only the coordinator and stays with its filer", async (t) => {
 	const s = await setup(t);
-	const b = await s.begin();
-	await s.send(b.coordinator, "coordinator", file("Keep the page numbers"));
-	const filings = (await s.entries(b.coordinator)).filter(
+	const { coordinator } = await s.begin();
+	const before = await s.inbox(s.desk);
+	const findings = Array.from(
+		{ length: 8 },
+		(_, i) => `Finding on page ${i + 1}.`,
+	);
+	s.responses("worker", ...findings.map(file));
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Read the book" }),
+	);
+	const worker = (await s.build()).workers.w1!.conversation!;
+	const filings = (await s.entries(worker)).filter(
 		(e) => e.kind === "keel.item",
 	);
-	assert.equal(filings.length, 1);
-	assert.match(await s.inbox(s.desk), /coordinator.*Keep the page numbers/);
-	assert.match(
-		await s.inbox(s.desk),
-		new RegExp(`entry ${filings[0]!.id} in #${b.coordinator}`),
+	assert.equal(filings.length, findings.length);
+	const inbox = await s.inbox(coordinator);
+	for (const finding of findings) assert.ok(inbox.includes(finding), finding);
+	assert.ok(inbox.includes(`entry ${filings[0]!.id} in #${worker}`));
+	assert.equal(await s.inbox(s.desk), before);
+});
+
+test("the leads route their own findings and only the coordinator can escalate a build finding", async (t) => {
+	const s = await setup(t);
+	const { coordinator } = await s.begin();
+	const before = await Promise.all([s.inbox(s.desk), s.inbox(coordinator)]);
+	await s.send(
+		coordinator,
+		"coordinator",
+		file("First"),
+		file("Second"),
+		file("Third"),
+		file("Fourth"),
 	);
-	await s.send(s.desk, "designer", route(1, "build", "Covered by Pages"));
-	assert.match(
-		await s.inbox(b.coordinator),
-		/Keep the page numbers.*Covered by Pages/,
+	await s.send(s.desk, "designer", file("Designer finding"));
+	assert.deepEqual(
+		await Promise.all([s.inbox(s.desk), s.inbox(coordinator)]),
+		before,
 	);
-	await s.send(s.desk, "designer", route(1, "drop"), file("Own finding"));
-	assert.ok((await s.reply(s.desk, "route")).error);
-	assert.doesNotMatch(await s.inbox(s.desk), /Own finding/);
-	await s.send(b.coordinator, "coordinator", call("backlog"));
-	assert.match(
-		(await s.reply(b.coordinator, "backlog")).text,
-		/Own finding.*Keep the page numbers/s,
+
+	const refuse = async (
+		id: ConversationId,
+		lead: "coordinator" | "designer",
+		item: number,
+		action: string,
+		reason?: RegExp,
+	) => {
+		await s.send(id, lead, route(item, action));
+		const result = await s.reply(id, "route");
+		assert.ok(result.error, result.text);
+		if (reason) assert.match(result.text, reason);
+	};
+	await refuse(coordinator, "coordinator", 1, "take", /coordinator.*take/i);
+	await refuse(s.desk, "designer", 1, "build", /designer.*build/i);
+	await refuse(s.desk, "designer", 1, "design", /designer.*design/i);
+	await refuse(s.desk, "designer", 1, "take", /coordinator/i);
+	await refuse(s.desk, "designer", 5, "split");
+	await refuse(coordinator, "coordinator", 5, "drop", /designer/i);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(1, "build", "Covered by Pages"),
 	);
+	assert.match(await s.inbox(coordinator), /First.*Covered by Pages/);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(2, "park"),
+		route(3, "drop"),
+		route(4, "design", "The page order must change"),
+	);
+	assert.match(await s.inbox(s.desk), /Fourth.*The page order must change/);
+	await refuse(coordinator, "coordinator", 4, "park", /designer/i);
+	await s.send(s.desk, "designer", route(4, "park"), route(5, "drop"));
+	await refuse(s.desk, "designer", 4, "take", /parked/i);
+	await s.send(
+		coordinator,
+		"coordinator",
+		file("Outdated claim"),
+		route(6, "design"),
+	);
+	await s.send(s.desk, "designer", route(6, "drop"));
+	await s.send(s.desk, "designer", call("backlog"));
+	const backlog = (await s.reply(s.desk, "backlog")).text;
+	assert.match(backlog, /parked · Item 2,/);
+	assert.match(backlog, /parked · Item 4,/);
+	assert.doesNotMatch(backlog, /Third|Designer finding|Outdated claim/);
 });
 
 test("only the owner can start a parked item, even from a different desk", async (t) => {
@@ -238,10 +302,7 @@ test("only the owner can start a parked item, even from a different desk", async
 		route(1, "park"),
 	);
 	const other = await s.newDesk();
-	for (const action of ["take", "split"]) {
-		await s.send(other, "designer", ground, route(1, action));
-		assert.ok((await s.reply(other, "route")).error);
-	}
+	await s.send(other, "designer", ground);
 	await s.send(other, "designer", call("unpark", { item: 99 }));
 	assert.ok((await s.reply(other, "unpark")).error);
 	await s.send(other, "designer", call("unpark", { item: 1 }));
@@ -319,98 +380,61 @@ test("declining the initial design parks its taken item", async (t) => {
 	assert.match((await s.reply(s.desk, "backlog")).text, /parked.*Index/s);
 });
 
-test("split and closed-desk filing start separate ownerless work", async (t) => {
+test("close parks open items and closed-desk filings without starting work", async (t) => {
 	const s = await setup(t);
 	await s.send(
 		s.desk,
 		"designer",
 		ground,
-		file("Split subject"),
-		route(1, "split"),
+		file("Left open"),
+		call("request_cancel"),
 	);
-	await s.send(s.desk, "designer", call("request_cancel"));
 	await s.answer(await s.opened("cancel"), "cancel");
 	await s.send(s.desk, "designer", file("After closure"));
-	const spawned = (await s.conversations()).filter((c) => c.id !== s.desk);
-	assert.equal(spawned.length, 2);
-	assert.ok(spawned.every((c) => !c.owner && !c.parent));
-	const inboxes = await Promise.all(spawned.map((c) => s.inbox(c.id)));
-	for (const text of [/Split subject/, /After closure/])
-		assert.equal(inboxes.filter((i) => text.test(i)).length, 1);
+	assert.equal((await s.conversations()).length, 1);
 	assert.equal((await s.work()).delivery.at, "closed");
+	await s.send(s.desk, "designer", call("backlog"));
+	const backlog = (await s.reply(s.desk, "backlog")).text;
+	assert.match(backlog, /parked · Item 1,[^\n]*\nLeft open/);
+	assert.match(backlog, /parked · Item 2,[^\n]*\nAfter closure/);
 });
 
-test("split work explains its origin at the start of every review and hand-over", async (t) => {
+test("a new designer can take a parked item at Ground but cannot bind it by reference", async (t) => {
 	const s = await setup(t);
-	const b = await s.begin();
-	await s.send(b.coordinator, "coordinator", file("A separate index"));
 	await s.send(
 		s.desk,
 		"designer",
-		route(
-			1,
-			"split",
-			"The index stands alone. This second sentence is detail.",
-		),
+		ground,
+		file("Make an index"),
+		route(1, "park"),
+		file("Still the first desk's finding"),
 	);
-	const spawned = (await s.conversations()).find(
-		(c) => !c.owner && c.id !== s.desk && c.id !== b.coordinator,
-	);
-	assert.ok(spawned);
+	const other = await s.newDesk();
+	await s.send(other, "designer", call("backlog"), route(1, "take"));
+	assert.equal((await s.reply(other, "route")).error, false);
+	const sha = git(s.root, "rev-parse", "HEAD");
 	await s.send(
-		spawned.id,
+		other,
 		"designer",
 		call("ground", {
-			name: "Index the book",
+			name: "Index",
 			playbook: "refactoring",
-			route: "precedent",
+			route: "reference",
+			reference: `git:${sha}:book`,
 		}),
+		route(2, "take"),
 		call("propose", { document: "Make an index." }),
 	);
-	const origin = `From backlog item 1, filed by the coordinator of "Edit the book" (#${s.desk}) while building it. Split into its own design by that work's designer: The index stands alone.`;
-	const first = await s.opened("design", spawned.id);
-	assert.equal((await s.basis(first)).split("\n").filter(Boolean)[1], origin);
-	s.responses("designer", call("propose", { document: "Make a short index." }));
-	await s.answer(first, "revise");
-	const revised = await s.opened("design", spawned.id);
-	const text = await s.basis(revised);
-	assert.equal(text.split("\n").filter(Boolean)[1], origin);
-	assert.doesNotMatch(text, /entry:|\bDesign \d+|keel:\d+:/);
-	s.responses("coordinator");
-	await s.answer(revised, "approve");
-	const { delivery } = await s.work(spawned.id);
-	assert.ok(delivery.at === "build");
-	await s.send(delivery.build.coordinator, "coordinator", call("backlog"));
-	assert.ok(
-		(await s.reply(delivery.build.coordinator, "backlog")).text.includes(
-			`taken by "Index the book" (#${spawned.id})`,
-		),
+	assert.match((await s.reply(other, "route")).text, /designer/i);
+	assert.deepEqual((await s.work(other)).design.bindings, []);
+	const review = await s.opened("design", other);
+	assert.match(await s.basis(review), /Make an index\./);
+	assert.equal((await s.conversations()).length, 2);
+	await s.send(s.desk, "designer", call("backlog"));
+	assert.match(
+		(await s.reply(s.desk, "backlog")).text,
+		/taken by "Index" .* · Item 1,/,
 	);
-	await s.send(
-		delivery.build.coordinator,
-		"coordinator",
-		call("assign", { task: "Write the index" }),
-	);
-	const built = (await s.work(spawned.id)).delivery;
-	assert.ok(built.at === "build");
-	const tree = built.build.workers.w1!.worktree!;
-	await writeFiles(tree.path, { book: "a short index\n" });
-	git(tree.path, "commit", "-am", "index the book");
-	s.responses("verifier", pass);
-	await s.send(
-		delivery.build.coordinator,
-		"coordinator",
-		call("merge", { worker: "w1" }),
-	);
-	s.responses("verifier", pass, pass);
-	await s.send(
-		delivery.build.coordinator,
-		"coordinator",
-		call("finish", { report: "The book now has an index." }),
-	);
-	const handover = await s.basis(await s.opened("handover", spawned.id));
-	assert.equal(handover.split("\n").filter(Boolean)[1], origin);
-	assert.doesNotMatch(handover, /entry:|\bDesign \d+|keel:\d+:/);
 });
 
 test("backlog pages newest first, excludes dropped items, and bounds text", async (t) => {
@@ -447,6 +471,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		report: "The first page is revised as agreed.",
 	});
 	const details = "Number the new pages before rebuilding the index.";
+	const designerInbox = await s.inbox(s.desk);
 	s.responses(
 		"worker",
 		file("An unrelated worker finding. Do not repeat this background."),
@@ -456,7 +481,16 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		"coordinator",
 		call("assign", { task: "Edit page one" }),
 	);
-	assert.match(await s.inbox(s.desk), /worker.*An unrelated worker finding/);
+	assert.equal(await s.inbox(s.desk), designerInbox);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(1, "design", "Two pages are needed"),
+	);
+	assert.match(
+		await s.inbox(s.desk),
+		/worker.*An unrelated worker finding.*Two pages are needed/,
+	);
 	const tree = (await s.build()).workers.w1!.worktree!;
 	await writeFiles(tree.path, { book: "revised first page\n" });
 	git(tree.path, "commit", "-am", "edit the book");
@@ -466,7 +500,6 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		s.desk,
 		"designer",
 		route(1, "take"),
-		ground,
 		call("propose", {
 			document: "# Pages\nKeep the first two pages.",
 			details,
@@ -479,11 +512,13 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		file("An unrelated verifier finding"),
 		pass,
 	);
+	const beforeMerge = await s.inbox(s.desk);
 	await s.send(coordinator, "coordinator", call("merge", { worker: "w1" }));
 	assert.match(
-		await s.inbox(s.desk),
+		await s.inbox(coordinator),
 		/verifier.*An unrelated verifier finding/,
 	);
+	assert.equal(await s.inbox(s.desk), beforeMerge);
 	assert.notEqual(git(s.root, "rev-parse", b.branch), b.head);
 	await s.send(coordinator, "coordinator", finish);
 	assert.ok((await s.reply(coordinator, "finish")).error);
@@ -538,7 +573,11 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 	await verifying.promise;
 	try {
 		assert.equal((await s.work()).delivery.at, "verify");
-		await s.submit(s.desk, "designer", route(2, "build", "Still within Pages"));
+		await s.submit(
+			coordinator,
+			"coordinator",
+			route(2, "build", "Still within Pages"),
+		);
 		assert.equal((await s.work()).delivery.at, "build");
 		assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
 	} finally {
@@ -566,7 +605,10 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		/Item 2, filed by the verifier .*: An unrelated verifier finding · taken by/,
 	);
 	assert.match(basis, /Item 4, filed by the designer .*: New cover · parked/);
-	assert.match(basis, /Item 5, filed by the designer .*: Loose binding · open/);
+	assert.match(
+		basis,
+		/Item 5, filed by the designer .*: Loose binding · parked/,
+	);
 	assert.doesNotMatch(
 		basis,
 		/entry:|\bDesign \d+|keel:\d+:|Do not repeat|Still within Pages|Wait for artwork|Another book|Number the new pages/,
@@ -597,7 +639,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		{ status: "done", work: s.desk },
 		{ status: "taken", work: other },
 		{ status: "parked" },
-		{ status: "open" },
+		{ status: "parked" },
 		{ status: "taken", work: next },
 		{},
 	]);

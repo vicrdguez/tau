@@ -6,6 +6,7 @@ import {
 } from "tau/durable";
 import { workRef } from "./shell.ts";
 import {
+	type Desk,
 	type Filer,
 	ItemEntry,
 	type ItemId,
@@ -17,7 +18,8 @@ import {
 type Item = {
 	entry: EntryId;
 	routing:
-		| { status: "open" | "parked" | "dropped" }
+		| { status: "open"; desk?: Desk }
+		| { status: "parked" | "dropped" }
 		| { status: "taken" | "done"; work: WorkId };
 	notes: { by: WorkId; action: RouteAction; note: string }[];
 };
@@ -94,13 +96,7 @@ export async function originText(tx: Tx, origin: Origin | undefined) {
 	const when = ["coordinator", "worker", "verifier"].includes(data.role)
 		? " while building it"
 		: "";
-	const from = `From backlog item ${origin.item}, ${filer}${when}.`;
-	if (origin.kind !== "split") return from;
-	const split = row.notes.find((n) => n.action === "split")!;
-	const router =
-		split.by === data.from ? "that work" : await workRef(tx, split.by);
-	const note = firstSentence(split.note);
-	return `${from} Split into its own design by ${router}'s designer: ${note}`;
+	return `From backlog item ${origin.item}, ${filer}${when}.`;
 }
 export async function browse(
 	tx: Tx,
@@ -148,9 +144,19 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 export async function settleItems(
 	tx: Tx,
 	work: WorkId,
-	status: "done" | "parked",
+	status?: "done" | "parked",
 ) {
-	for (const row of (await tx.doc(Backlog)).items)
-		if (row.routing.status === "taken" && row.routing.work === work)
+	for (const row of (await tx.doc(Backlog)).items) {
+		if (
+			row.routing.status === "open" &&
+			(await filing(tx, row)).data.from === work
+		)
+			row.routing = { status: "parked" };
+		else if (
+			status &&
+			row.routing.status === "taken" &&
+			row.routing.work === work
+		)
 			row.routing = status === "done" ? { status, work } : { status };
+	}
 }

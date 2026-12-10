@@ -14,6 +14,7 @@ import {
 } from "./git.ts";
 import type {
 	Check,
+	Checkout,
 	CheckReport,
 	Integrate,
 	Landing,
@@ -138,14 +139,35 @@ export async function integrate(
 		taking ? "Take trunk" : op.message,
 	);
 	if (at !== op.expected && at !== candidate) moved(at);
-	const target = {
-		kind: "checkout",
-		key: op.key,
-		path: op.integration,
-		sha: candidate,
-	} as const;
-	// Never recreate missing proof evidence on the strength of a branch update.
 	const published = at === candidate;
+	const proof = await prove(
+		g,
+		repo,
+		{
+			kind: "checkout",
+			key: op.key,
+			path: op.integration,
+			sha: candidate,
+		},
+		op.checks,
+		published,
+	);
+	if (proof.kind !== "checked" || (!taking && op.hold)) return proof;
+	if (!published) await advance(g, into, op.expected, candidate, op.key);
+	return taking
+		? { kind: "combined", sha: candidate, trunk: other, checks: proof.checks }
+		: { kind: "merged", sha: candidate, checks: proof.checks };
+}
+
+async function prove(
+	g: Git,
+	repo: RepoInfo,
+	target: Checkout,
+	checks: readonly Check[],
+	published: boolean,
+) {
+	const candidate = target.sha;
+	// Never recreate missing proof evidence on the strength of a branch update.
 	const { admin, owned } = await integrationCheckout(
 		g,
 		repo,
@@ -213,7 +235,7 @@ export async function integrate(
 		checks: reports,
 		...(changes ? { changes } : {}),
 	});
-	for (const [index, spec] of op.checks.entries()) {
+	for (const [index, spec] of checks.entries()) {
 		const r = await check(
 			admin,
 			candidate,
@@ -227,17 +249,7 @@ export async function integrate(
 	}
 	if (!owned) occupied(target.path);
 	if (!published && before) return failed(before);
-	if (!taking && op.hold)
-		return { kind: "checked", sha: candidate, checks: reports };
-	if (!published) await advance(g, into, op.expected, candidate, op.key);
-	return taking
-		? {
-				kind: "combined",
-				sha: candidate,
-				trunk: other,
-				checks: reports,
-			}
-		: { kind: "merged", sha: candidate, checks: reports };
+	return { kind: "checked" as const, sha: candidate, checks: reports };
 }
 
 export async function landingCommit(g: Git, plan: Landing) {

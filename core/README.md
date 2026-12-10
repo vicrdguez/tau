@@ -103,6 +103,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `defineDoc` | value | `@earendil-works/pi-durable` |
 | `defineEntry` | value | `@earendil-works/pi-durable` |
 | `defineExtension` | value | `@earendil-works/pi-durable` |
+| `defineSignal` | value | `@earendil-works/pi-durable` |
 | `defineTask` | value | `@earendil-works/pi-durable` |
 | `defineTool` | value | `@earendil-works/pi-durable` |
 | `hook` | value | `@earendil-works/pi-durable` |

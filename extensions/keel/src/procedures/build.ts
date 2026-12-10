@@ -1,34 +1,68 @@
 import { done, once } from "../agent.ts";
-import { readChecks } from "../checks.ts";
+import {
+	checksPin,
+	parseChecks,
+	readChecks,
+	requestChecks,
+} from "../checks.ts";
 import type { Event } from "../machine.ts";
 import { options } from "../options.ts";
 import { layout, nodeExec, readRepo, type Worker } from "../repo/index.ts";
+import { claimStart } from "../shell.ts";
 import { TaskEntry, WorkDoc } from "../work.ts";
 import { type Input, type Job, job } from "./job.ts";
 import { land } from "./land.ts";
 import { merge } from "./merge.ts";
 import { verifyCommit } from "./verify.ts";
 
-async function run(j: Job): Promise<Event> {
+async function run(j: Job): Promise<Event | undefined> {
 	const { work, procedure: p } = j.input,
 		id = String(work),
 		{ w } = j;
 	if (p.kind === "start") {
-		const repo = await j.remember("repo", async () =>
+		let repo = await j.remember("repo", async () =>
 			readRepo(nodeExec, w.root, {
 				...(await j.commit(options.read)),
 				forBuild: true,
 			}),
 		);
-		const trunk = repo.trunkHead ?? repo.baseHead;
-		const checks = await readChecks(nodeExec, repo, {
-			branch: repo.trunkHead === null ? repo.base : repo.trunk,
-			at: trunk,
-		});
-		if ("invalid" in checks)
-			return { kind: "blocked", procedure: p, reason: checks.invalid };
-		const branch = layout.buildBranch(id);
-		await j.commit((tx) => j.event(tx, { kind: "authorize", by: p }));
+		let checks = await readChecks(nodeExec, repo);
+		const { runtime, ctx } = j;
+		let input: { file: string | null } | undefined;
+		await runtime.commit(async (tx) => {
+			const claim = await claimStart(tx, work, {
+				run: p.run,
+				task: runtime.taskId,
+				missing: "missing" in checks ? requestChecks(repo) : null,
+				now: runtime.now(),
+			});
+			if (claim.status !== undefined) return claim;
+			input = claim;
+		}, ctx);
+		if (!input) return; // The start is parked or no longer current.
+		let checksAdded: NonNullable<typeof w.checksAdded> | undefined;
+		if ("invalid" in checks) {
+			const manifest = input.file;
+			if (!checks.missing || manifest === null)
+				return { kind: "blocked", procedure: p, reason: checks.invalid };
+			checks = parseChecks(manifest);
+			if ("invalid" in checks)
+				return { kind: "blocked", procedure: p, reason: checks.invalid };
+			const published = await j.remember("checks-published", async () => {
+				const r = await j.apply(repo, {
+					kind: "publish_checks",
+					key: j.key,
+					file: manifest,
+				});
+				if (r.kind === "landing_blocked") throw Error(r.reason);
+				if (r.kind !== "landed") throw Error(JSON.stringify(r));
+				return { trunkHead: r.sha };
+			});
+			repo = { ...repo, ...published };
+			checksAdded = { ids: checks.map(({ id }) => id) };
+		}
+		const branch = layout.buildBranch(id),
+			{ at: trunk } = checksPin(repo);
 		const r = await j.apply(repo, {
 			kind: "start_build",
 			branch,
@@ -39,6 +73,7 @@ async function run(j: Job): Promise<Event> {
 		return {
 			kind: "started",
 			run: p.run,
+			...(checksAdded && { checksAdded }),
 			build: {
 				repo,
 				branch,
@@ -106,7 +141,7 @@ export const buildTask = once<Input>(
 		const w = await r.snapshot(WorkDoc, input.work, ctx);
 		if (!w) throw Error("Missing work");
 		const j = job(r, ctx, input, w);
-		let event: Event;
+		let event: Event | undefined;
 		try {
 			event = await run(j);
 		} catch (error) {
@@ -120,6 +155,7 @@ export const buildTask = once<Input>(
 						? { kind: "verified", run: p.run, outcome: "block", text: reason }
 						: { kind: "blocked", procedure: p, reason };
 		}
+		if (!event) return;
 		await r.commit(async (tx) => {
 			await j.event(tx, event);
 			return done;

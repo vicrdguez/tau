@@ -93,7 +93,7 @@ const routed = {
 	stamp,
 	action: "build",
 	item: 2,
-	filedByCoordinator: false,
+	note: "Change scope.",
 	text: "Change scope.",
 } as const;
 const landed = { sha: candidate, from: sha, changed: true };
@@ -390,7 +390,6 @@ test("arenas run independently for each lead without gating build or gathering",
 });
 test("role permissions, input stamps and the owner's unpark decision", () => {
 	const open: Role[] = ["designer", "coordinator", "worker", "verifier"];
-	assert.deepEqual(toolRoles.ask, ["coordinator"]);
 	assert.deepEqual(toolRoles.arena, ["designer", "coordinator"]);
 	for (const key of ["file", "backlog"] as const)
 		assert.deepEqual(toolRoles[key], open);
@@ -418,29 +417,6 @@ test("role permissions, input stamps and the owner's unpark decision", () => {
 		decision: "desk#9",
 		choice: "start",
 	});
-	const q1 = accepted(withBuild(), {
-		kind: "ask",
-		stamp,
-		question: "Which?",
-		choices: ["one", "two"],
-	});
-	const q = q1.actions.find((a) => a.do === "ask")!;
-	const reply = answer(
-		{ ...q1.work, asked: { [q.key]: "desk#5" } },
-		q.key,
-		"one",
-	);
-	const tell = reply.actions.find((a) => a.do === "tell")!;
-	assert.equal(tell.to, "coordinator");
-	const again = answer(
-		{ ...reply.work, asked: { [q.key]: "desk#6" } },
-		q.key,
-		"two",
-	);
-	assert.notEqual(
-		again.actions.find((a) => a.do === "tell")?.stamp,
-		tell.stamp,
-	);
 });
 test("a setup failure asks for retry and starts a fresh attempt", () => {
 	const start = accepted(after(fresh(), reference), propose);
@@ -616,6 +592,28 @@ test("finish requires a settled build with a merge and an empty queue", () => {
 		land.work.delivery.at === "land" && land.work.delivery.step === "landing",
 	);
 	assert.deepEqual(starts(land.actions), ["land"]);
+});
+test("taking a finding on a grounded reference needs owner review", () => {
+	const grounded = after(fresh(), reference);
+	const taken = after(grounded, { ...routed, action: "take" });
+	const proposal = accepted(taken, propose);
+	assert.equal(bound(proposal.work.design), null);
+	ask(proposal.actions, "design");
+});
+test("taking a finding while a proposal waits supersedes that proposal", () => {
+	const reviewing = review(after(fresh(), ground));
+	const taken = accepted(reviewing, { ...routed, action: "take" });
+	assert.ok(
+		taken.actions.some((a) => a.do === "withdraw" && a.key === "design"),
+	);
+	const oldApproval = answer(
+		taken.work,
+		"design",
+		"approve",
+		reviewing.asked.design,
+	);
+	assert.equal(bound(oldApproval.work.design), null);
+	ask(accepted(taken.work, propose).actions, "design");
 });
 test("scope changes revoke full verification and its old pass", () => {
 	for (const e of [propose, routed, { ...propose, document: next }]) {

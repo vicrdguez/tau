@@ -11,5 +11,5 @@
 - After the CAS claim, cancellation must drain the claimed update and record its result.
 - If CAS is obstructed after a take, a retry prepares a new target. The previous verifier did not pass that SHA.
 - A restart after pinning, taking, preparing, reviewing, claiming, or publishing must converge on one trunk update and one owner decision.
-- Hand-over must show the old and new trunk, bindings, merge and verification evidence, and filed items with routing notes when available. Reject must preserve the owner's notes for one follow-up and must not rewind trunk.
+- Hand-over must show the old and new trunk, bindings, merge and verification evidence, and filed items with their final routing status, including any items parked at hand-over. Reject must preserve the owner's notes for one follow-up and must not rewind trunk.
 - Close withdraws open decisions, stops created agents, and waits for git tasks before cleanup. Keep dirty, foreign, and unprovable checkouts and report why. Never delete a branch.

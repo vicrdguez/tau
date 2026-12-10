@@ -19,10 +19,13 @@ import type {
 declare const brand: unique symbol;
 export type WorkId = ConversationId & { readonly [brand]: "work" };
 export type ItemId = number;
-export type Origin = { item: ItemId; kind: "split" | "parked" | "filed" };
-export const routeActions = ["build", "take", "park", "split", "drop"] as const;
-export type RouteAction = (typeof routeActions)[number];
-export type Desk = "designer" | "coordinator";
+export type Origin = { item: ItemId; kind: "parked" | "filed" };
+export const routeActions = {
+	coordinator: ["build", "park", "drop", "design"],
+	designer: ["take", "park", "drop"],
+} as const;
+export type Desk = keyof typeof routeActions;
+export type RouteAction = (typeof routeActions)[Desk][number];
 export const arenaKinds = [
 	"architecture",
 	"implementation",
@@ -47,15 +50,15 @@ const desks = [...designer, ...coordinator] as const,
 const all = [...open, "seat", "judge", "challenger"] as const;
 export const toolRoles = {
 	ground: designer,
+	checks: designer,
 	propose: designer,
 	arena: desks,
 	request_cancel: designer,
-	route: designer,
+	route: desks,
 	unpark: designer,
 	assign: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	ask: coordinator,
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],
@@ -105,6 +108,7 @@ export type Pending =
 	| { at: "challenge"; proposal: EntryId; run: number }
 	| { at: "review"; proposal: EntryId };
 export type Design = {
+	reviewRequired?: true;
 	playbook: string | null;
 	route: Route | null;
 	bindings: Binding[];
@@ -142,7 +146,12 @@ export type Landed = { sha: Sha; from: Sha; changed: boolean };
 export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
 export type Delivery =
 	| { at: "unbuilt" }
-	| { at: "starting"; step: "starting" | "blocked"; run: number }
+	| {
+			at: "starting";
+			step: "starting" | "creating" | "blocked";
+			run: number;
+	  }
+	| { at: "starting"; step: "checks"; run: number; task: TaskId }
 	| { at: "build"; build: Build }
 	| { at: "verify"; build: Build; run: number; verifier: ConversationId | null }
 	| {
@@ -164,7 +173,6 @@ export type AskKey =
 	| "design"
 	| "handover"
 	| "cancel"
-	| `question:${number}`
 	| `stuck:${number}`
 	| `unpark:${number}`;
 export type Retry = { agent: Desk } | { procedure: Procedure };
@@ -173,6 +181,8 @@ export type Work = {
 	name: string;
 	origin?: Origin;
 	lastReview?: DecisionId;
+	checksFile?: string;
+	checksAdded?: { ids: string[] };
 	guidance: { role: Role; kind: GuidanceKind; name: string }[];
 	seq: number;
 	started: number;

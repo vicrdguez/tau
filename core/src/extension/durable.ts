@@ -33,6 +33,7 @@ export {
 	defineDoc,
 	defineEntry,
 	defineExtension,
+	defineSignal,
 	defineTask,
 	defineTool,
 	GenerationTask,

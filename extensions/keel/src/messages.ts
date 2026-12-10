@@ -1,6 +1,7 @@
 import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
+import { addedChecks, parseChecks } from "./checks.ts";
 import type { Action } from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
@@ -71,7 +72,7 @@ export async function designChanges(
 }
 export const buildDocument = ({ text, details }: Proposal) =>
 	details
-		? `${text}\n\n## Builder details\n\nThe design takes precedence if it conflicts with these details.\n\n${details}`
+		? `${text}\n\n## Builder details\n\nThe coordinator owns the build plan. Builder details are guidance the coordinator may change. The design takes precedence if it conflicts with these details.\n\n${details}`
 		: text;
 export async function feedback(tx: Tx, id: DecisionId) {
 	const d = await decision(tx, id);
@@ -162,8 +163,17 @@ export async function reviewText(
 		id = prior?.decision ?? binding?.decision;
 	const changes = await designChanges(tx, previous, proposal);
 	const notes = id && (await feedback(tx, id));
+	const checks =
+		w.delivery.at === "unbuilt" && w.checksFile !== undefined
+			? parseChecks(w.checksFile)
+			: undefined;
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
+		w.checksAdded
+			? addedChecks(w.checksAdded)
+			: checks &&
+				!("invalid" in checks) &&
+				`Keel will add .keel/checks.json: ${checks.map(({ id }) => id).join(", ")} if missing at build start.`,
 		await originText(tx, w.origin),
 		reviewGuidance(w),
 		await arenaSummary(tx, w),
@@ -219,6 +229,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
 					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
 				designs.join("\n"),
+				w.checksAdded && addedChecks(w.checksAdded),
 				await arenaSummary(tx, w),
 				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
 				["Verification:", ...proofs].join("\n"),
@@ -231,8 +242,6 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 				.join("\n\n");
 			return { title, text };
 		}
-		case "ask":
-			return { title: `${name} · question`, text: b.question };
 		case "request_cancel":
 			return {
 				title: `${name} · cancel?`,
@@ -334,8 +343,10 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		}
-		case "filed":
 		case "routed":
+			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : "Routed to this build"}.\n${m.note}`;
+		case "filed":
+		case "checks_needed":
 			return m.text;
 		case "assign": {
 			const worker =
@@ -375,10 +386,7 @@ export async function renderMessage(
 			if (!d) throw Error("Missing decision");
 			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
 			const notes = await feedback(tx, d.id);
-			const context =
-				m.key.startsWith("question:") || m.key.startsWith("stuck:")
-					? basis
-					: d.title;
+			const context = m.key.startsWith("stuck:") ? basis : d.title;
 			return [`Owner chose ${m.choice}: ${context}`, notes]
 				.filter(Boolean)
 				.join("\n\n");

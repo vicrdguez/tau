@@ -3,24 +3,29 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { BranchName, Obstruction, RepoInfo, Sha } from "./types.ts";
 
+export const checksPath = ".keel/checks.json";
+
 type Output = { code: number; stdout: string; stderr: string };
 /** env REPLACES the inherited environment. For a timed check kill its process group,
  * and retain only trailing output. Git output, in contrast, must never be truncated. */
 export type Exec = (
 	argv: readonly string[],
 	cwd: string,
-	options: { env: NodeJS.ProcessEnv; timeoutMs?: number },
+	options: { env: NodeJS.ProcessEnv; timeoutMs?: number; input?: string },
 ) => Promise<Output>;
 
-export const nodeExec: Exec = (argv, cwd, { env, timeoutMs }) =>
+export const nodeExec: Exec = (argv, cwd, { env, timeoutMs, input }) =>
 	new Promise((resolve, reject) => {
 		const proof = timeoutMs !== undefined;
 		const child = spawn(argv[0]!, argv.slice(1), {
 			cwd,
 			env,
 			detached: proof,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 		});
+		// Git can exit before reading stdin; report its exit status and stderr.
+		child.stdin?.on("error", () => {});
+		child.stdin?.end(input);
 		const out: Buffer[] = [],
 			err: Buffer[] = [];
 		let timedOut = false;
@@ -37,8 +42,8 @@ export const nodeExec: Exec = (argv, cwd, { env, timeoutMs }) =>
 		function stopWaiting() {
 			timedOut = true;
 			if (!exited) killProofGroup();
-			child.stdout.destroy();
-			child.stderr.destroy();
+			child.stdout!.destroy();
+			child.stderr!.destroy();
 		}
 		const timer = proof ? setTimeout(stopWaiting, timeoutMs) : undefined;
 		// "close" waits for inherited pipes. Stop any surviving group members
@@ -58,8 +63,8 @@ export const nodeExec: Exec = (argv, cwd, { env, timeoutMs }) =>
 					-4096,
 				);
 		}
-		child.stdout.on("data", (chunk: Buffer) => collect(out, chunk));
-		child.stderr.on("data", (chunk: Buffer) => collect(err, chunk));
+		child.stdout!.on("data", (chunk: Buffer) => collect(out, chunk));
+		child.stderr!.on("data", (chunk: Buffer) => collect(err, chunk));
 		child.on("error", (error) => {
 			clearTimeout(timer);
 			if (proof) resolve({ code: 127, stdout: "", stderr: error.message });
@@ -196,6 +201,9 @@ export class Git {
 		this.cwd = cwd;
 	}
 	run(...args: string[]) {
+		return this.runWithInput(undefined, ...args);
+	}
+	runWithInput(input: string | undefined, ...args: string[]) {
 		return this.exec(
 			[
 				"git",
@@ -214,7 +222,7 @@ export class Git {
 				...args,
 			],
 			this.cwd,
-			{ env: environment() },
+			{ env: environment(), ...(input !== undefined && { input }) },
 		);
 	}
 	async output(...args: string[]) {
