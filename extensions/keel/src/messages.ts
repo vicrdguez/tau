@@ -348,6 +348,12 @@ export async function renderMessage(
 		}
 		case "settled":
 			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;
+		case "resend": {
+			const notes = await feedback(tx, m.decision);
+			return [m.texts.join("\n\n---\n\n"), notes && `Owner notes\n${notes}`]
+				.filter(Boolean)
+				.join("\n\n");
+		}
 		case "merge_result":
 			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
 		case "landed":
@@ -375,10 +381,7 @@ export async function renderMessage(
 			if (!d) throw Error("Missing decision");
 			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
 			const notes = await feedback(tx, d.id);
-			const context =
-				m.key.startsWith("question:") || m.key.startsWith("stuck:")
-					? basis
-					: d.title;
+			const context = m.key.startsWith("question:") ? basis : d.title;
 			return [`Owner chose ${m.choice}: ${context}`, notes]
 				.filter(Boolean)
 				.join("\n\n");

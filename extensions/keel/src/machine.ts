@@ -98,6 +98,7 @@ export type Event =
 	| {
 			kind: "settled";
 			about: About;
+			input: string;
 			answer: string | null;
 			failure: string | null;
 	  }
@@ -123,6 +124,7 @@ type Message =
 	  >
 	| Extract<Command, { kind: "assign" | "routed" }>
 	| { kind: "binding"; text?: string }
+	| { kind: "resend"; texts: readonly string[]; decision: DecisionId }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
 type Basis =
 	| Of<"ask" | "unpark" | "request_cancel">
@@ -218,11 +220,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			message,
 		});
 	const desk = (role: Desk, message: Message) => tell({ role }, message);
-	const stuck = (retry: Retry, reason: string) => {
-		const n = ++w.seq;
-		w.stuck[n] = retry;
-		ask(`stuck:${n}`, { kind: "stuck", reason }, ["retry", "cancel"]);
+	const stuck = (id: number | Desk, retry: Retry, reason: string) => {
+		w.stuck[id] = retry;
+		ask(`stuck:${id}`, { kind: "stuck", reason }, ["retry", "cancel"]);
 	};
+	const blocked = (procedure: Procedure, reason: string) =>
+		stuck(++w.seq, { procedure }, reason);
 	function begin(build: Build | null) {
 		const run = ++w.seq;
 		w.delivery = build
@@ -504,13 +507,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 						item: Number(key.slice(7)),
 					});
 			} else if (key.startsWith("stuck:")) {
-				const n = Number(key.slice(6)),
-					r = w.stuck[n];
-				delete w.stuck[n];
+				const id = key.slice(6),
+					r = w.stuck[id];
+				delete w.stuck[id];
 				if (!r) return ignored;
 				if (choice === "cancel") close("cancelled");
 				else if (choice === "retry") {
-					if ("agent" in r) desk(r.agent, e);
+					if ("agent" in r)
+						desk(r.agent, { kind: "resend", texts: r.undelivered, decision });
 					else if (
 						(d.at === "starting" || d.at === "land") &&
 						d.step === "blocked" &&
@@ -528,8 +532,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				return ignored;
 			if (!e.build.checks.length) {
 				d.step = "blocked";
-				stuck(
-					{ procedure: { kind: "start", run: d.run } },
+				blocked(
+					{ kind: "start", run: d.run },
 					"No checks at the pinned trunk.",
 				);
 			} else {
@@ -602,8 +606,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				r.busy = false;
 				r.report = e.failure ?? e.answer ?? "";
 				desk("coordinator", e);
-			} else if (e.failure !== null) stuck({ agent: a.role }, e.failure);
-			else return ignored;
+			} else if (e.failure !== null) {
+				const open = w.stuck[a.role];
+				if (open && "agent" in open) open.undelivered.push(e.input);
+				else
+					stuck(a.role, { agent: a.role, undelivered: [e.input] }, e.failure);
+			} else return ignored;
 			break;
 		}
 		case "merge": {
@@ -713,7 +721,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				const b = d.build;
 				if (r.kind === "obstructed") {
 					d.step = "blocked";
-					stuck({ procedure: { kind: "land", run: d.run } }, r.reason);
+					blocked({ kind: "land", run: d.run }, r.reason);
 				} else {
 					b.takeTrunk = r.takeTrunk;
 					w.delivery = { at: "build", build: b };
@@ -730,7 +738,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				(d.at === "starting" || d.at === "land")
 			)
 				d.step = "blocked";
-			stuck({ procedure: e.procedure }, e.reason);
+			blocked(e.procedure, e.reason);
 			break;
 		case "cleaned":
 			return ignored;
