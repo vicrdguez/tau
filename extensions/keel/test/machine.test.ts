@@ -93,7 +93,7 @@ const routed = {
 	stamp,
 	action: "build",
 	item: 2,
-	filedByCoordinator: false,
+	note: "Change scope.",
 	text: "Change scope.",
 } as const;
 const landed = { sha: candidate, from: sha, changed: true };
@@ -592,6 +592,28 @@ test("finish requires a settled build with a merge and an empty queue", () => {
 		land.work.delivery.at === "land" && land.work.delivery.step === "landing",
 	);
 	assert.deepEqual(starts(land.actions), ["land"]);
+});
+test("taking a finding on a grounded reference needs owner review", () => {
+	const grounded = after(fresh(), reference);
+	const taken = after(grounded, { ...routed, action: "take" });
+	const proposal = accepted(taken, propose);
+	assert.equal(bound(proposal.work.design), null);
+	ask(proposal.actions, "design");
+});
+test("taking a finding while a proposal waits supersedes that proposal", () => {
+	const reviewing = review(after(fresh(), ground));
+	const taken = accepted(reviewing, { ...routed, action: "take" });
+	assert.ok(
+		taken.actions.some((a) => a.do === "withdraw" && a.key === "design"),
+	);
+	const oldApproval = answer(
+		taken.work,
+		"design",
+		"approve",
+		reviewing.asked.design,
+	);
+	assert.equal(bound(oldApproval.work.design), null);
+	ask(accepted(taken.work, propose).actions, "design");
 });
 test("scope changes revoke full verification and its old pass", () => {
 	for (const e of [propose, routed, { ...propose, document: next }]) {
