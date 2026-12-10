@@ -23,7 +23,7 @@ import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { background, transition, workIsOpen } from "./shell.ts";
-import { type AskKey, InputEntry, SeatDoc, type WorkId } from "./work.ts";
+import { InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
@@ -36,7 +36,8 @@ type Input = {
 	text: string;
 	key: string;
 	about: About;
-	arenaResult?: boolean;
+	supplemental?: true;
+	arenaResult?: boolean; // Messages queued before supplemental inputs were generalized.
 	advisory?: true;
 	failureContext?: string;
 };
@@ -126,7 +127,8 @@ export async function runAgent(
 	input: Omit<Input, "about" | "failureContext">,
 	ctx: Context,
 ): Promise<Outcome> {
-	const { to, work, text, stamp, key, arenaResult } = input;
+	const { to, work, text, stamp, key } = input;
+	const supplemental = input.supplemental || input.arenaResult;
 	try {
 		const handle = await r.conversation(to, ctx);
 		if (!handle) return { failure: `Missing conversation ${to}.` };
@@ -134,14 +136,14 @@ export async function runAgent(
 			const saved = await tx.submissionByRequest(to, key);
 			if (saved) return saved.id;
 			const seat = await tx.doc(SeatDoc, to);
-			// Arena results supplement the current turn without superseding other results.
-			const inputStamp = arenaResult ? seat.stamp : stamp;
+			// Findings and arena results supplement the current situation without superseding it.
+			const inputStamp = supplemental ? seat.stamp : stamp;
 			if (
 				!seat.role ||
 				seat.work !== work ||
 				inputStamp === null ||
 				seat.stamp !== inputStamp ||
-				(arenaResult && !(await workIsOpen(tx, work)))
+				(supplemental && !(await workIsOpen(tx, work)))
 			)
 				throw Error("The recipient no longer holds this situation.");
 			return handle.admit(tx, {
@@ -200,7 +202,7 @@ export const answer = once<DecisionInput<string>>(
 				d.conversation === id &&
 				d.subject.startsWith(prefix)
 			) {
-				const key = d.subject.slice(prefix.length) as AskKey;
+				const key = d.subject.slice(prefix.length);
 				await transition(
 					tx,
 					id,

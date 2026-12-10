@@ -70,13 +70,12 @@ type Command =
 	| { kind: "checks"; plan: ChecksPlan | null }
 	| { kind: "propose"; document: EntryId; text?: string }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
-	| { kind: "ask"; question: string; choices: Choices }
 	| { kind: "request_cancel" }
 	| {
 			kind: "routed";
 			item: ItemId;
 			action: RouteAction;
-			filedByCoordinator: boolean;
+			note: string;
 			text: string;
 	  }
 	| { kind: "unpark"; item: ItemId; text: string }
@@ -85,8 +84,8 @@ type Command =
 	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
-	| { kind: "filed"; item: ItemId; text: string }
-	| { kind: "answered"; key: AskKey; decision: DecisionId; choice: string }
+	| { kind: "filed"; to: Desk; text: string }
+	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
 	| { kind: "started"; run: number; build: Build }
 	| { kind: "checks_needed"; run: number; text: string }
 	| {
@@ -137,7 +136,7 @@ type Message =
 	| { kind: "binding"; text?: string }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
 type Basis =
-	| Of<"ask" | "unpark" | "request_cancel">
+	| Of<"unpark" | "request_cancel">
 	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
@@ -151,10 +150,10 @@ export type Action =
 			about: About;
 	  }
 	| { do: "ask"; key: AskKey; basis: Basis; choices: Choices }
-	| { do: "withdraw"; key: AskKey }
+	| { do: "withdraw"; key: string }
 	| { do: "start"; procedure: Procedure }
 	| { do: "stop"; conversation: ConversationId }
-	| { do: "items"; outcome: "done" | "parked" }
+	| { do: "items"; outcome?: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId }
 	| { do: "emit"; text: string };
@@ -165,7 +164,8 @@ export type Facts = Readonly<{
 export type Step =
 	| { refused: string }
 	| { work: Work; actions: readonly Action[] };
-export const settled = (w: Readonly<Work>) => w.design.pending === null;
+export const settled = (w: Readonly<Work>) =>
+	w.design.pending === null && !w.design.reviewRequired;
 const refuse = (refused: string) => ({ refused });
 function current(w: Work, p: Procedure) {
 	const d = w.delivery,
@@ -255,7 +255,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 	};
 	function close(outcome: Outcome) {
-		for (const key of Object.keys(w.asked) as AskKey[])
+		for (const key of Object.keys(w.asked))
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
 			actions.push({ do: "stop", conversation });
@@ -301,6 +301,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		stampDesigner();
 		design.bindings.push({ ...route, document, decision, at: facts.now });
 		design.pending = null;
+		delete design.reviewRequired;
 		design.rounds = [];
 		resetArenas();
 		design.route = null;
@@ -376,9 +377,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const { route, reference } = e;
 			if (route === "reference") {
 				if (!reference?.trim()) return refuse("A reference is required.");
-				if (design.rounds.length)
+				if (!design.reviewRequired && design.rounds.length)
 					return refuse("Only the owner can bind this round.");
-				design.route = { route, reference };
+				design.route = design.reviewRequired
+					? { route: "precedent" }
+					: { route, reference };
 			} else design.route = { route };
 			stampDesigner();
 			design.playbook = e.playbook;
@@ -502,9 +505,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			review(design.pending.proposal, e.report);
 			desk("designer", e);
 			break;
-		case "ask":
-			ask(`question:${++w.seq}`, e, e.choices);
-			break;
 		case "unpark":
 			ask(`unpark:${e.item}`, e, ["start", "leave_parked"]);
 			break;
@@ -512,19 +512,34 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			ask("cancel", e, ["cancel", "continue"]);
 			break;
 		case "filed":
-			desk("designer", e);
+			desk(e.to, e);
 			break;
 		case "routed":
 			if (e.action === "build") {
 				if (!b) return refuse("The build cannot take this item.");
 				rescope();
-			}
-			if (b && (e.action === "build" || e.filedByCoordinator))
 				desk("coordinator", e);
+			} else if (e.action === "design") {
+				desk("designer", e);
+			} else if (e.action === "take") {
+				design.reviewRequired = true;
+				if (design.playbook) design.route = { route: "precedent" };
+				if (design.pending?.at === "review" && w.asked.design) {
+					design.rounds.push({
+						proposal: design.pending.proposal,
+						decision: w.asked.design,
+					});
+					delete w.asked.design;
+					actions.push({ do: "withdraw", key: "design" });
+				}
+				design.pending = null;
+				rescope();
+			}
 			break;
 		case "answered": {
 			const { key, decision, choice } = e;
-			if (w.asked[key] !== decision) return ignored;
+			if (key.startsWith("question:") || w.asked[key] !== decision)
+				return ignored;
 			delete w.asked[key];
 			const pending = design.pending;
 			if (key === "cancel") {
@@ -534,6 +549,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				design.rounds.push({ proposal: pending.proposal, decision });
 				design.pending = null;
 				if (choice === "decline") {
+					delete design.reviewRequired;
 					resetArenas();
 					if (!design.bindings.length) close("declined");
 					else {
@@ -548,8 +564,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				if (choice !== "accept" && choice !== "reject") return ignored;
 				close(choice === "accept" ? "accepted" : "rejected");
 				if (choice === "reject") actions.push({ do: "follow_up", decision });
-			} else if (key.startsWith("question:")) desk("coordinator", e);
-			else if (key.startsWith("unpark:")) {
+			} else if (key.startsWith("unpark:")) {
 				if (choice === "start")
 					actions.push({
 						do: "take_parked",
@@ -768,6 +783,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };
+				actions.push({ do: "items" });
 				ask("handover", { kind: "handover" }, ["accept", "reject"]);
 			} else {
 				const b = d.build;

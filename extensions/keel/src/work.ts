@@ -19,10 +19,13 @@ import type {
 declare const brand: unique symbol;
 export type WorkId = ConversationId & { readonly [brand]: "work" };
 export type ItemId = number;
-export type Origin = { item: ItemId; kind: "split" | "parked" | "filed" };
-export const routeActions = ["build", "take", "park", "split", "drop"] as const;
-export type RouteAction = (typeof routeActions)[number];
-export type Desk = "designer" | "coordinator";
+export type Origin = { item: ItemId; kind: "parked" | "filed" };
+export const routeActions = {
+	coordinator: ["build", "park", "drop", "design"],
+	designer: ["take", "park", "drop"],
+} as const;
+export type Desk = keyof typeof routeActions;
+export type RouteAction = (typeof routeActions)[Desk][number];
 export const arenaKinds = [
 	"architecture",
 	"implementation",
@@ -51,12 +54,11 @@ export const toolRoles = {
 	propose: designer,
 	arena: desks,
 	request_cancel: designer,
-	route: designer,
+	route: desks,
 	unpark: designer,
 	assign: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	ask: coordinator,
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],
@@ -106,6 +108,7 @@ export type Pending =
 	| { at: "challenge"; proposal: EntryId; run: number }
 	| { at: "review"; proposal: EntryId };
 export type Design = {
+	reviewRequired?: true;
 	playbook: string | null;
 	route: Route | null;
 	bindings: Binding[];
@@ -169,7 +172,6 @@ export type AskKey =
 	| "design"
 	| "handover"
 	| "cancel"
-	| `question:${number}`
 	| `stuck:${number}`
 	| `unpark:${number}`;
 export type Retry = { agent: Desk } | { procedure: Procedure };

@@ -575,7 +575,6 @@ test("Ground refuses ambiguous and the designer reaches review without asking th
 	assert.ok(!(await s.work())?.root);
 	await s.run(
 		call("ground", grounded),
-		call("ask", { question: "Which format?", choices: ["CSV", "TSV"] }),
 		call("propose", {
 			document: "# Format\nRecommend CSV; TSV is also possible.",
 		}),
@@ -785,7 +784,7 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	assert.deepEqual(agent.extensions, { add: [extension] });
 	assert.ok(agent.tools && "remove" in agent.tools);
 	assert.ok(agent.tools.remove.some((t) => t.name === "edit"));
-	assert.ok(agent.tools.remove.some((t) => t.name === "ask"));
+	assert.ok(!extension.tools?.some((t) => t.name === "ask"));
 	assert.match(agent.instructions!, /`arena`/);
 	assert.match(
 		settings("verifier", o, null, extension).instructions!,
@@ -796,6 +795,21 @@ test("open roles retain project extensions while closed seats cannot gain projec
 			settings("seat", o, null, extension, "architecture_seat_1").extensions,
 		),
 	);
+});
+
+test("the coordinator's instructions leave build planning to the coordinator", async (t) => {
+	const s = await setup(t);
+	const o = await s.commit((tx) => options.read(tx));
+	const { instructions } = settings("coordinator", o, null, extension);
+	assert.ok(instructions);
+	assert.match(instructions, /The design binds what gets built/);
+	assert.match(instructions, /The build plan is yours/);
+	assert.match(
+		instructions,
+		/Builder details, including estimates, are guidance you may change/,
+	);
+	assert.match(instructions, /Do not ask the owner about execution/);
+	assert.match(instructions, /what you changed from the builder details/);
 });
 
 test("Ground requires a project directory", async (t) => {

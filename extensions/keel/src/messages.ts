@@ -72,7 +72,7 @@ export async function designChanges(
 }
 export const buildDocument = ({ text, details }: Proposal) =>
 	details
-		? `${text}\n\n## Builder details\n\nThe design takes precedence if it conflicts with these details.\n\n${details}`
+		? `${text}\n\n## Builder details\n\nThe coordinator owns the build plan. Builder details are guidance the coordinator may change. The design takes precedence if it conflicts with these details.\n\n${details}`
 		: text;
 export async function feedback(tx: Tx, id: DecisionId) {
 	const d = await decision(tx, id);
@@ -234,8 +234,6 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 				.join("\n\n");
 			return { title, text };
 		}
-		case "ask":
-			return { title: `${name} · question`, text: b.question };
 		case "request_cancel":
 			return {
 				title: `${name} · cancel?`,
@@ -337,8 +335,9 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		}
-		case "filed":
 		case "routed":
+			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : "Routed to this build"}.\n${m.note}`;
+		case "filed":
 		case "checks_needed":
 		case "checks_finished":
 			return m.text;
@@ -380,10 +379,7 @@ export async function renderMessage(
 			if (!d) throw Error("Missing decision");
 			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
 			const notes = await feedback(tx, d.id);
-			const context =
-				m.key.startsWith("question:") || m.key.startsWith("stuck:")
-					? basis
-					: d.title;
+			const context = m.key.startsWith("stuck:") ? basis : d.title;
 			return [`Owner chose ${m.choice}: ${context}`, notes]
 				.filter(Boolean)
 				.join("\n\n");
