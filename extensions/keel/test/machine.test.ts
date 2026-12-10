@@ -334,6 +334,24 @@ test("v2 work keeps its candidate and running arena numbers when loaded", () => 
 		conversations: [verifier],
 	});
 });
+test("v3 work with an open agent stuck decision still resends on retry", () => {
+	const legacy = JSON.parse(
+		JSON.stringify({
+			...withBuild(),
+			stuck: { 9: { agent: "coordinator" } },
+			asked: { "stuck:9": "desk#9" },
+		}),
+	);
+	const retry = answer(
+		WorkDoc.definition.migrate!(legacy, 3),
+		"stuck:9",
+		"retry",
+	);
+	const told = retry.actions.find((a) => a.do === "tell");
+	assert.ok(told?.do === "tell" && told.message.kind === "resend");
+	assert.equal(told.to, "coordinator");
+	assert.match(told.message.texts.join(), /did not keep/);
+});
 test("arenas run independently for each lead without gating build or gathering", () => {
 	const exploration = {
 		...arena,
@@ -492,6 +510,7 @@ test("only available workers take rework; a failed task frees exactly its own wo
 	const failed = {
 		kind: "settled",
 		about: { role: "worker", label: "w1", task: doc },
+		input: assign.text,
 		answer: null,
 		failure: "run failed",
 	} as const;
@@ -760,26 +779,35 @@ test("cancel closes every phase and still records a claimed CAS", () => {
 		} else ignored(close.work, late);
 	}
 });
-test("agent failures ask to continue that role or cancel", () => {
+test("agent failures collect in one decision per role that resends them or cancels", () => {
 	for (const role of ["coordinator", "designer"] as const) {
-		const e = {
-			kind: "settled",
-			about: { role },
-			answer: null,
-			failure: "stranded input",
-		} as const;
-		const failure = accepted(withBuild(), e);
+		const e = (input: string) =>
+			({
+				kind: "settled",
+				about: { role },
+				input,
+				answer: null,
+				failure: "stranded input",
+			}) as const;
+		const failure = accepted(withBuild(), e("First message"));
 		const q = failure.actions.find((a) => a.do === "ask")!;
 		assert.deepEqual(q.choices, ["retry", "cancel"]);
 		assert.match(JSON.stringify(q.basis), /stranded input/);
+		assert.doesNotMatch(JSON.stringify(q.basis), /First message/);
 		const w = { ...failure.work, asked: { [q.key]: "desk#7" as DecisionId } };
-		const retry = answer(w, q.key, "retry");
-		assert.ok(
-			retry.actions.some(
-				(a) =>
-					a.do === "tell" && a.to === role && a.message.kind === "answered",
+		const again = accepted(w, e("Second message"));
+		assert.deepEqual(again.actions, []);
+		const retry = answer(again.work, q.key, "retry");
+		assert.deepEqual(
+			retry.actions.flatMap((a) =>
+				a.do === "tell" && a.to === role && a.message.kind === "resend"
+					? [a.message.texts]
+					: [],
 			),
+			[["First message", "Second message"]],
 		);
+		const next = accepted(retry.work, e("Third message"));
+		assert.ok(next.actions.some((a) => a.do === "ask" && a.key === q.key));
 		assert.equal(answer(w, q.key, "cancel").work.delivery.at, "closed");
 	}
 });

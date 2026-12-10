@@ -175,6 +175,7 @@ export const message = once<Input, Outcome>(
 					{
 						kind: "settled",
 						about: input.about,
+						input: input.text,
 						answer: "answer" in result ? result.answer : null,
 						failure:
 							"failure" in result

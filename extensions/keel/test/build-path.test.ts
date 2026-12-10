@@ -360,6 +360,50 @@ test("background build roles outlive Stop and terminal creators, but cancellatio
 	}
 });
 
+test("an outage collects failed coordinator deliveries in one stuck decision and retry resends them", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const { coordinator } = await s.build();
+	const stuck = async () =>
+		Object.keys((await s.work()).asked).filter((k) => k.startsWith("stuck:"));
+	for (const [args, report] of [
+		[{ task: "Edit the book" }, "Report one: the book is edited."],
+		[
+			{ task: "Recheck the index", worker: "w1" },
+			"Report two: the index holds.",
+		],
+	] as const) {
+		s.providers.worker!.setResponses([fauxAssistantMessage(report)]);
+		await s.send(
+			coordinator,
+			"coordinator",
+			call("assign", args),
+			idle,
+			failure,
+		);
+		await s.settle();
+	}
+	assert.equal((await stuck()).length, 1);
+	const { text } = await s.opened("stuck");
+	assert.match(text, /Invalid request/);
+	assert.doesNotMatch(text, /Report (one|two)/);
+	let resent = "";
+	s.providers.coordinator!.setResponses([
+		(context) => {
+			resent = JSON.stringify(context.messages.at(-1));
+			return idle;
+		},
+	]);
+	await s.choice("stuck", "retry", "Reports from the outage.");
+	assert.match(
+		resent,
+		/Report one[\s\S]*Report two[\s\S]*Reports from the outage/,
+	);
+	assert.deepEqual(await stuck(), []);
+});
+
 test("answering a legacy question leaves the work and coordinator inbox unchanged", async (t) => {
 	const s = await setup(t);
 	await s.begin();

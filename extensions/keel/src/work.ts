@@ -173,9 +173,11 @@ export type AskKey =
 	| "design"
 	| "handover"
 	| "cancel"
-	| `stuck:${number}`
+	| `stuck:${number | Desk}`
 	| `unpark:${number}`;
-export type Retry = { agent: Desk } | { procedure: Procedure };
+export type Retry =
+	| { agent: Desk; undelivered: string[] }
+	| { procedure: Procedure };
 export type Work = {
 	root: string;
 	name: string;
@@ -190,7 +192,7 @@ export type Work = {
 	activeArenas: Record<number, { lead: Desk; kind: ArenaKind }>;
 	arenas?: EntryId[];
 	delivery: Delivery;
-	stuck: Record<number, Retry>;
+	stuck: Record<string, Retry>;
 	agents: ConversationId[];
 	asked: Record<string, DecisionId>;
 	procedures: TaskId[];
@@ -210,10 +212,18 @@ type PreviousWork = Omit<Work, "design" | "activeArenas"> & {
 	};
 	activeArenas?: Partial<Record<Desk, { n: number; kind: ArenaKind }>>;
 };
+// Version 3 did not keep the message an agent failed to receive.
+function keepUndelivered<W extends Pick<Work, "stuck">>(w: W): W {
+	const lost =
+		"The owner chose retry. Keel did not keep the message that failed to reach you.";
+	for (const r of Object.values(w.stuck))
+		if ("agent" in r) r.undelivered ??= [lost];
+	return w;
+}
 export const WorkDoc = defineDoc<Work>({
 	...latest,
 	kind: "keel.work",
-	version: 3,
+	version: 4,
 	initial: () => ({
 		root: "",
 		name: "",
@@ -238,11 +248,12 @@ export const WorkDoc = defineDoc<Work>({
 		procedures: [],
 	}),
 	migrate: (value, version) => {
+		if (version === 3) return keepUndelivered(value as Work);
 		if (version !== 2)
 			throw Error(
 				"Finish this conversation in Keel v1 or start a new Keel conversation.",
 			);
-		const old = value as PreviousWork;
+		const old = keepUndelivered(value as PreviousWork);
 		const { arena, pending } = old.design;
 		const activeArenas: Work["activeArenas"] = {};
 		for (const lead of desks) {
