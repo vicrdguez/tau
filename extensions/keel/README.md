@@ -57,7 +57,9 @@ If trunk is checked out, Keel updates that folder when it lands. Keep tracked fi
 
 ## Backlog
 
-Agents file anything outside their task with `file` instead of building it. The designer routes each item: `build` keeps it in this work's build, `take` brings it into this design, `split` starts a separate work, `park` sets it aside and `drop` closes it. Only the owner starts a parked item. Spawned work says where it came from.
+Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Use `design` only when the approved design must change. The designer gets the finding with the coordinator's note.
+
+The designer can `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. Use `unpark` to ask the owner to start a parked item as a new work with a fresh designer.
 
 ## Project setup
 
