@@ -15,12 +15,13 @@ import {
 	type Proposal,
 	ReportEntry,
 	type Role,
+	TaskEntry,
 	type Work,
 	type WorkId,
 } from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
-type Message = Extract<Action, { do: "tell" }>["message"];
+type Tell = Extract<Action, { do: "tell" }>;
 function sections(text: string) {
 	const parts = new Map<string, string[]>();
 	let name = "Introduction",
@@ -320,7 +321,7 @@ export async function renderMessage(
 	tx: Tx,
 	id: WorkId,
 	w: Work,
-	m: Message,
+	{ message: m, to }: Tell,
 ): Promise<string> {
 	const b = "build" in w.delivery && w.delivery.build;
 
@@ -349,14 +350,35 @@ export async function renderMessage(
 		case "filed":
 		case "checks_needed":
 			return m.text;
+		case "steer":
+			return m.text;
+		case "worker_notice": {
+			const heading = {
+				late_answer: "Late answer",
+				not_delivered: "Steer not delivered",
+				unanswered: "Steer got no answer",
+			}[m.notice];
+			return `${heading} from ${m.from.label} (conversation ${m.from.conversation}): ${m.text}`;
+		}
 		case "assign": {
-			const worker =
-				b &&
-				Object.entries(b.workers).find(([, r]) => r.tasks.at(-1) === m.task);
-			if (!worker || !worker[1].worktree)
-				throw Error("Missing worker checkout");
-			const { path, branch, base, from } = worker[1].worktree;
-			return `${m.text}\n\n${worker[0]} · ${path} · ${branch} from ${from} at ${base}`;
+			const r = b && typeof to !== "string" && b.workers[to.label];
+			if (!r || !r.worktree) throw Error("Missing worker checkout");
+			const texts = await Promise.all(
+				r.tasks.map(
+					async (task) => (await tx.entry(TaskEntry, task))!.data.text,
+				),
+			);
+			const current = texts.pop()!;
+			const { path, branch, base, from } = r.worktree;
+			return [
+				current,
+				...texts.map((text, i) => `Previous task ${i + 1}: ${text}`),
+				...(r.report === undefined ? [] : [`Previous report: ${r.report}`]),
+				...(r.lastReturn
+					? [`Latest merge result: ${JSON.stringify(r.lastReturn)}`]
+					: []),
+				`${to.label} · ${path} · ${branch} from ${from} at ${base}`,
+			].join("\n\n");
 		}
 		case "settled":
 			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;

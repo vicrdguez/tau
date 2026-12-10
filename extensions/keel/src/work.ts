@@ -6,7 +6,7 @@ import {
 	type EntryId,
 	type TaskId,
 } from "tau/durable";
-import type { Procedure } from "./machine.ts";
+import type { MergeResult, Procedure } from "./machine.ts";
 import type {
 	BranchName,
 	Check,
@@ -57,6 +57,7 @@ export const toolRoles = {
 	route: desks,
 	unpark: designer,
 	assign: coordinator,
+	steer: coordinator,
 	merge: coordinator,
 	finish: coordinator,
 	design: ["coordinator", "worker", "verifier"],
@@ -120,13 +121,24 @@ export type Design = {
 };
 export const bound = (d: Design) => d.bindings.at(-1) ?? null;
 export type WorkerRecord = {
-	conversation: ConversationId | null;
-	worktree: Worker | null;
-	tasks: EntryId[];
-	busy: boolean;
-	report?: string;
+	tasks: [EntryId, ...EntryId[]];
 	merged: Sha | null;
-};
+	lastReturn?: Exclude<MergeResult, { kind: "merged" }>;
+} & (
+	| { busy: true; conversation: null; worktree: Worker | null; report?: string }
+	| {
+			busy: true;
+			conversation: ConversationId;
+			worktree: Worker;
+			report?: string;
+	  }
+	| {
+			busy: false;
+			conversation: ConversationId;
+			worktree: Worker;
+			report: string;
+	  }
+);
 export type Build = {
 	proofs?: EntryId[];
 	report?: EntryId;

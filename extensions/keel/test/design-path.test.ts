@@ -800,6 +800,7 @@ test("open roles retain project extensions while closed seats cannot gain projec
 		),
 	);
 	assert.ok(extension.tools?.some((tool) => tool.name === "design"));
+	assert.ok(extension.tools?.some((tool) => tool.name === "steer"));
 	for (const [role, allowed, model] of [
 		["designer", false],
 		["coordinator", true],
@@ -811,6 +812,13 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	] as const) {
 		const { tools } = settings(role, o, null, extension, model);
 		assert.ok(tools);
+		assert.equal(
+			"remove" in tools
+				? !tools.remove.some((t) => t.name === "steer")
+				: tools.some((t) => t.name === "steer"),
+			role === "coordinator",
+			role,
+		);
 		assert.equal(
 			"remove" in tools
 				? !tools.remove.some((tool) => tool.name === "design")
@@ -829,6 +837,17 @@ test("design rejects a designer who is offered it and an authorized seat without
 	const s = await setup(t);
 	await s.run(call("ground", grounded), idle);
 	await s.commit((tx) => configure(tx, s.root.id, { tools: { remove: [] } }));
+	let steerError: string | undefined;
+	await s.run(
+		call("steer", { worker: "w1", text: "Keep the index." }),
+		({ messages }) => {
+			const result = messages.at(-1);
+			if (result?.role === "toolResult" && result.isError)
+				steerError = JSON.stringify(result.content);
+			return idle;
+		},
+	);
+	assert.match(steerError ?? "", /role cannot call steer/i);
 	for (const [role, expected] of [
 		["designer", /role cannot call design/i],
 		["coordinator", /no bound design/i],

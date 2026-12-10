@@ -102,10 +102,14 @@ export function job(runtime: Runtime, ctx: Context, input: Input, w: Work) {
 					stamp: runtime.taskId,
 					...(review && { review }),
 				});
+				const round =
+					kind === "worker" &&
+					"build" in w.delivery &&
+					w.delivery.build?.workers[label]?.tasks.length;
 				await setConversationName(
 					tx,
 					id,
-					`${label} · ${await workTitle(tx, input.work)}`,
+					`${label}${round && round > 1 ? ` · round ${round}` : ""} · ${await workTitle(tx, input.work)}`,
 				);
 				saved.id = id;
 				return id;

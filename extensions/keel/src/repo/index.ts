@@ -252,6 +252,16 @@ async function comparisonBase(
 	return base;
 }
 
+export async function checkWorkerCheckout(
+	exec: Exec,
+	repo: RepoInfo,
+	worker: Worker,
+) {
+	workerSpec(repo, worker);
+	if (!(await inspect(new Git(exec, repo.commonDir), repo, worker)))
+		throw Error(`Missing worker checkout: ${worker.path}`);
+}
+
 export function readPublishable(
 	exec: Exec,
 	repo: RepoInfo,

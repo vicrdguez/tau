@@ -284,7 +284,7 @@ export const tools = [
 	designTool,
 	keelTool(
 		"assign",
-		"Assign a task to a new worker or send rework to an existing worker.",
+		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree.",
 		obj({ task: words, worker: opt(words) }),
 		"Assignment recorded; Keel will deliver the worker's report.",
 		({ task, worker }) => ({
@@ -292,6 +292,13 @@ export const tools = [
 			text: task,
 			...(worker && { worker }),
 		}),
+	),
+	keelTool(
+		"steer",
+		"Send new information about its task to a running worker. Keel refuses a worker that is not running.",
+		obj({ worker: words, text: words }),
+		"Steer queued. Keel tells you if it does not reach the worker.",
+		({ worker, text }) => ({ kind: "steer", worker, text }),
 	),
 	keelTool(
 		"merge",

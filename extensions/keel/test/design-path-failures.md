@@ -8,6 +8,7 @@
 - Every decision title leads with the work name. Review titles number the rounds, and stuck bases retain the actionable cause and owner notes, not Keel's internal delivery key.
 - A missing entry, an entry from another conversation, a missing Git object or non-blob path, and a decision other than an approved Keel design must not authorize the reference route.
 - Tool visibility does not authorize a role. A delayed first execution must use its originating assistant's stamp, even after another input or a return to the same phase. Replaying a completed call must not publish a second document or decision.
+- Only the coordinator may steer a worker, even if another role is offered the tool. A steer cannot invalidate a worker tool call already in flight.
 - Only the coordinator, worker, and verifier can read `design`, even if another role is offered the tool. A read without a binding must return an error. A read from an older turn must still succeed. Worker instructions must direct the worker to read `design` before starting.
 - Ground rejects the removed ambiguous route. No role gets an `ask` tool. The designer can still request cancellation. Cancel and unpark decisions carry their actual choices. Continue must not cancel, and only the owner may start a parked item as a new work. A designer taking a parked item into its own design must still get owner review.
 - Builder details bind with their document, but the owner sees only a word-count line. A details-only revision reports the change without exposing either version of the details.

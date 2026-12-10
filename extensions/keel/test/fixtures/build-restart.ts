@@ -37,7 +37,18 @@ const storage = new Proxy(sqlite, {
 			}
 			const result = await target.commit(...args);
 			for (const w of args[0].slice(0, result.stored).flat()) {
-				if (phase === "review" && w.type === "conversation") kill();
+				if (
+					(phase === "review" || phase === "child") &&
+					w.type === "conversation"
+				)
+					kill();
+				if (
+					phase === "admitted" &&
+					w.type === "entry" &&
+					w.value.kind === "keel.input" &&
+					JSON.stringify(w.value.model).includes("Check the index.")
+				)
+					kill();
 				if (w.type !== "task" || w.value.kind !== "keel.build") continue;
 				if (
 					(mode === "land" &&
@@ -67,16 +78,23 @@ const pass = fauxAssistantMessage(
 );
 providers.verifier!.setResponses([pass, pass]);
 const idle = fauxAssistantMessage("Waiting.");
+providers.worker!.setResponses([fauxAssistantMessage("Index checked.")]);
+const start = ["plan", "pin", "child"].includes(phase);
 providers.coordinator!.setResponses(
-	phase === "plan" || phase === "pin"
+	start
 		? [
 				fauxAssistantMessage(
 					[
-						mode === "land"
-							? fauxToolCall("finish", {
-									report: "The build is ready as designed.",
+						mode === "rework"
+							? fauxToolCall("assign", {
+									worker: "w1",
+									task: "Check the index.",
 								})
-							: fauxToolCall("merge", { worker: "w1" }),
+							: mode === "land"
+								? fauxToolCall("finish", {
+										report: "The build is ready as designed.",
+									})
+								: fauxToolCall("merge", { worker: "w1" }),
 					],
 					{
 						stopReason: "toolUse",
@@ -87,9 +105,9 @@ providers.coordinator!.setResponses(
 			]
 		: [idle, idle],
 );
-if (phase === "plan" || phase === "pin")
+if (start)
 	await (await h.conversation(d.build.coordinator, ctx))!.submit(
-		{ type: "input", content: "Merge the book." },
+		{ type: "input", content: "Continue." },
 		ctx,
 	);
 h.resume();
@@ -111,6 +129,28 @@ if (mode === "land") {
 	assert.equal(w.delivery.at, "handover", JSON.stringify(w));
 	assert.ok(w.asked.handover);
 	assert.equal(w.agents.length, 5);
+} else if (mode === "rework") {
+	assert.equal(phase, "complete");
+	assert.ok(w.delivery.at === "build");
+	const { workers, coordinator } = w.delivery.build;
+	assert.equal(w.agents.length, 3);
+	const worker = workers.w1!;
+	assert.equal(worker.report, "Index checked.");
+	const inputs = async (id: ConversationId) =>
+		(
+			await (await h.conversation(id, ctx))!.entries({}, 200, undefined, ctx)
+		).items
+			.filter((e) => e.kind === "keel.input")
+			.map((e) => JSON.stringify(e.model));
+	const first = await inputs(worker.conversation!);
+	assert.equal(first.length, 1);
+	assert.match(first[0]!, /Check the index\..*Edit the book/);
+	assert.equal(
+		(await inputs(coordinator)).filter((text) =>
+			text.includes("w1: Index checked."),
+		).length,
+		1,
+	);
 } else {
 	assert.equal(phase, "complete");
 	assert.equal(w.agents.length, 3);
