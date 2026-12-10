@@ -22,18 +22,45 @@ import {
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
 type Tell = Extract<Action, { do: "tell" }>;
-function sections(text: string) {
-	const parts = new Map<string, string[]>();
-	let name = "Introduction",
-		fence = "";
+function* documentLines(text: string) {
+	let fence = "";
 	for (const line of text.split(/\r?\n/)) {
-		const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+		const [, mark, rest] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+		const fenced = Boolean(fence || mark);
 		if (mark) {
 			if (!fence) fence = mark;
-			else if (mark.startsWith(fence)) fence = "";
+			else if (mark.startsWith(fence) && !rest?.trim()) fence = "";
 		}
-		const heading = !fence && /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
-		if (heading) name = heading;
+		const heading = fenced
+			? null
+			: /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
+		yield {
+			line,
+			fenced,
+			level: heading?.[1]?.length ?? 0,
+			title: heading?.[2]?.replace(/(?:^|[ \t]+)#+$/, "") ?? "",
+		};
+	}
+}
+export function designPrinciples(text: string) {
+	const names = new Set<string>();
+	let listed = false;
+	for (const { line, fenced, level, title } of documentLines(text)) {
+		if (level === 1 || level === 2)
+			listed = level === 2 && title === "Principles that shaped this";
+		if (!listed || fenced) continue;
+		const name = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?`([^`]+)`/.exec(
+			line,
+		)?.[1];
+		if (name) names.add(name);
+	}
+	return names;
+}
+function sections(text: string) {
+	const parts = new Map<string, string[]>();
+	let name = "Introduction";
+	for (const { line, title } of documentLines(text)) {
+		if (title) name = title;
 		const lines = parts.get(name) ?? [];
 		lines.push(line);
 		parts.set(name, lines);

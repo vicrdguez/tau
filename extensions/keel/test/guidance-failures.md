@@ -20,4 +20,6 @@
 - A playbook loads with undeclared slots, with a `{{role}}` slot and no parts, or with role parts but no `{{role}}` slot.
 - Project additions precede or replace the rendered playbook, or a project addition to a role part appears outside that part.
 - The verifier cannot read the unchanged `verify` playbook, or Ground rejects a known playbook name or accepts an unknown one.
+- The design guide loses an existing section or omits `Write it` or `Principles that shaped this`.
+- `unslop` or `technical-writing` is missing from the playbook index or cannot be loaded.
 - The designer's guidance asks for slices or size estimates instead of leaving build planning to the coordinator.

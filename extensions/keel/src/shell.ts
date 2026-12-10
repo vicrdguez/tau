@@ -29,6 +29,7 @@ import { type Event, step } from "./machine.ts";
 import {
 	buildDocument,
 	designChanges,
+	designPrinciples,
 	renderBasis,
 	renderMessage,
 	reviewText,
@@ -345,6 +346,16 @@ export async function publish(
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
 	const { text, details } = command;
+	const read = new Set(
+		work.guidance
+			.filter((g) => g.role === "designer" && g.kind === "principle")
+			.map((g) => g.name),
+	);
+	const unread = [...designPrinciples(text)].filter((name) => !read.has(name));
+	if (unread.length)
+		throw new Refused(
+			`Unread principles: ${unread.map((name) => JSON.stringify(name)).join(", ")}. Read them with \`principle\` before proposing again.`,
+		);
 	const proposal = { text, ...(details !== undefined && { details }) };
 	// Read prior decisions and any origin filing before the first transcript write.
 	const basis =

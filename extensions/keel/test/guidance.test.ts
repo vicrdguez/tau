@@ -245,6 +245,41 @@ test("the design guide leaves slices and estimates to the coordinator", () => {
 	assert.doesNotMatch(guide, /Put delivery plans|State estimates as targets/);
 });
 
+test("the design guide keeps its sections and adds writing and principle guidance", () => {
+	const guide = body(null, "playbook", "design-guide") ?? "";
+	assert.deepEqual(
+		[...guide.matchAll(/^## (.+)$/gm)].map(([, heading]) => heading),
+		[
+			"Write it",
+			"What you get",
+			"Seams",
+			"Modules",
+			"How it fits",
+			"Tradeoffs and alternatives",
+			"Choices the owner may want to change",
+			"Principles that shaped this",
+			"Builder details",
+		],
+	);
+});
+
+for (const [name, title] of [
+	["unslop", "Unslop"],
+	["technical-writing", "Technical writing"],
+] as const) {
+	test(`${name} loads and appears in the playbook index`, () => {
+		assert.match(
+			body(null, "playbook", name) ?? "",
+			new RegExp(`^# ${title}\\n`),
+		);
+		assert.ok(
+			index(null, ["playbook"])
+				.split("\n")
+				.some((line) => line.startsWith(`${name}: `)),
+		);
+	});
+}
+
 async function guidanceStore(t: TestContext) {
 	const extension = defineExtension({
 		name: "keel",

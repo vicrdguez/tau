@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import {
+	glob,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -274,6 +282,136 @@ test("review guidance distinguishes the Ground choice from successful designer r
 		(await s.ask("design")).text,
 		/Principles read: model-the-domain\./,
 	);
+});
+
+test("propose names every unread or unknown principle and publishes nothing", async (t) => {
+	const s = await setup(t);
+	await s.run(call("ground", grounded), idle);
+	const worker = await s.commit(async (tx) => {
+		const opts = await options.read(tx);
+		const id = await role(
+			tx,
+			settings(
+				"worker",
+				{ ...opts, worker: opts.designer },
+				process.cwd(),
+				extension,
+			),
+			{ kind: "ownerless" },
+		);
+		Object.assign(await tx.doc(SeatDoc, id), {
+			role: "worker",
+			work: s.root.id,
+		});
+		return id;
+	});
+	const seat = await s.h.conversation(worker, ctx);
+	assert.ok(seat);
+	s.provider.setResponses([
+		call("principle", { name: "prove-it-works" }),
+		idle,
+	]);
+	await (
+		await seat.submit({ type: "input", content: "Read guidance." }, ctx)
+	).wait(ctx);
+	await s.settle();
+	assert.deepEqual((await s.work())?.guidance, [
+		{ role: "worker", kind: "principle", name: "prove-it-works" },
+	]);
+
+	await s.run(
+		call("playbook", { name: "design-guide" }),
+		call("propose", {
+			document: [
+				"## Principles that shaped this",
+				"- `model-the-domain` changed the data shape.",
+				"### Verification",
+				"`prove-it-works` changed the check.",
+				"1. `design-guide` is a playbook, not a principle.",
+				"2. `not-a-principle` is unknown.",
+			].join("\n"),
+		}),
+		idle,
+	);
+
+	const entries = await s.entries();
+	const result = entries
+		.flatMap((e) => e.model ?? [])
+		.find((m) => m.role === "toolResult" && m.toolName === "propose");
+	assert.ok(result?.role === "toolResult" && result.isError);
+	const error = JSON.stringify(result.content);
+	for (const name of [
+		"model-the-domain",
+		"prove-it-works",
+		"design-guide",
+		"not-a-principle",
+	])
+		assert.ok(error.includes(name), error);
+	assert.match(error, /read.*with `principle`.*propos/i);
+	assert.equal(
+		entries.some((e) => e.kind === "keel.document"),
+		false,
+	);
+	assert.deepEqual((await s.work())?.asked, {});
+});
+
+test("propose accepts designer reads of bundled and project principles across review rounds", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "keel-principles-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	await mkdir(join(cwd, ".keel/principles"), { recursive: true });
+	await writeFile(
+		join(cwd, ".keel/principles/export-policy.md"),
+		"---\ndescription: Keep exports compatible.\n---\nKeep the header.\n",
+	);
+	const s = await setup(t, cwd);
+	const first = [
+		"```md",
+		"## Principles that shaped this",
+		"- `example-only` is not a claim.",
+		"```",
+		"## Principles that shaped this",
+		"`model-the-domain` changed the data shape.",
+		"* `export-policy` kept the header.",
+		"```md",
+		"## This example is not a heading",
+		"- `example-only` is still not a claim.",
+		"```",
+		"## Alternatives",
+		"- `outside-the-section` is not a claim.",
+	].join("\n");
+	await s.run(
+		call("ground", grounded),
+		call("principle", { name: "model-the-domain" }),
+		call("principle", { name: "export-policy" }),
+		call("propose", { document: first }),
+	);
+	assert.ok((await s.ask("design")).text.endsWith(first));
+
+	const revised =
+		"## Principles that shaped this\n1) `export-policy` kept the header in TSV.";
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document: revised }),
+	);
+	assert.ok((await s.ask("design")).text.endsWith(revised));
+});
+
+test("propose accepts a document without the section and ignores builder details", async (t) => {
+	const s = await setup(t);
+	const document = "# Format\n`model-the-domain` changed the data shape.";
+	await s.run(
+		call("ground", grounded),
+		call("propose", {
+			document,
+			details:
+				"## Principles that shaped this\n- `not-a-principle` is in the details.",
+		}),
+	);
+	const review = (await s.ask("design")).text;
+	assert.ok(review.includes(document));
+	assert.doesNotMatch(review, /not-a-principle/);
 });
 
 test("the first investigation round starts naming without blocking the designer", {

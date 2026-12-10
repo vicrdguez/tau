@@ -4,11 +4,22 @@ description: Write an owner-facing design for review at the level of seams and m
 
 # Design guide
 
-Write a design the owner can decide from and the coordinator can build from. Use the following shape as a guide, not a required format. Prefer a diagram to prose where it explains faster. Use a Mermaid flowchart for dependencies, a sequence diagram for a flow or a state diagram for a lifecycle. Cite the principles by name where they explain a choice.
+Write a design the owner can decide from and the coordinator can build from. Use the following shape as a guide, not a required format. Prefer a diagram to prose where it explains faster. Use a Mermaid flowchart for dependencies, a sequence diagram for a flow or a state diagram for a lifecycle. Name a principle where it explains a choice, and list it under "Principles that shaped this".
 
 The review stands alone. Name other work by its title and #conversation, never by an internal ID.
 
 A feature on the review route needs an architecture arena before you propose. You can also run one on the reference route. If it finds a better design than the reference, use `file` to record the improvement and build what the reference settles, or Ground again on the review route.
+
+## Write it
+
+These rules apply to the whole document and to the builder details. The owner decides from what you write, so write it to be read once. Read the `unslop` playbook and apply it before you propose. The `technical-writing` playbook holds the full rules.
+
+- Open with the owner's goal and what changes for the people who use or maintain the system.
+- Back every claim about current code with `file:line`. Label every prediction as measured, inferred or a guess.
+- Write short declarative sentences, one thought each. Use no long dashes, and no colon as a connector in the middle of a sentence.
+- Use the real symbol, file and command names. Call each thing by one name throughout.
+- Make each heading state its point.
+- On a tradeoff, give your view and a recommendation, not a list of pros and cons.
 
 ## What you get
 
@@ -33,6 +44,10 @@ Compare the credible alternatives with your recommendation. Say what the chosen 
 ## Choices the owner may want to change
 
 Decide each open choice and build the design on your recommendation. List the options, consequences and recommendation for each choice the owner may want to change. Approval accepts all recommendations. The owner can annotate to pick another option.
+
+## Principles that shaped this
+
+Give each principle that changed a decision its own line. Start the line with the principle's name in backticks, then name the choice it changed. List only principles you read with `principle` during this work. Keel refuses a proposal that lists a principle you did not read.
 
 ## Builder details
 
