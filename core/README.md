@@ -66,6 +66,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Agent` | type | `@earendil-works/pi-durable` |
 | `AgentChange` | type | `@earendil-works/pi-durable` |
 | `AgentDoc` | value | `@earendil-works/pi-durable` |
+| `AgentsMd` | value | `../host/catalogue.js` |
 | `Codemode` | value | `../host/catalogue.js` |
 | `CodingTools` | value | `@earendil-works/pi-durable/tools` |
 | `Conversation` | type | `@earendil-works/pi-durable` |
