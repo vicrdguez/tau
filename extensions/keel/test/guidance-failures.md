@@ -14,3 +14,10 @@
 - The coordinator's rendered instructions must give it ownership of the build plan, identify builder details as changeable guidance, and keep execution questions away from the owner.
 - The coordinator's instructions and the `assign` description must make each task a whole brief: the goal and the part of the design it builds, the paths the worker may and must not change, the commits and reports it depends on pasted in full, the evidence that proves it done, and the actions it must not take. The instructions must forbid naming another worker or relaying between workers, take one task through verification before fanning out, reserve `steer` for a running worker's own task, give new work to a new worker, route design changes with action `design`, and ask for a plain hand-over with evidence for each claim.
 - A bundled playbook has no description or a bundled principle no longer parses. The design guide or verify playbook loses its Keel text when the project extends it.
+- A designer or coordinator receives the other role's part of `feature`, or misses their own.
+- A worker misses a role's part of `feature`, receives the parts without owner headings, or sees them out of order.
+- The designer before Ground receives every part because they have no seat yet.
+- A playbook loads with undeclared slots, with a `{{role}}` slot and no parts, or with role parts but no `{{role}}` slot.
+- Project additions precede or replace the rendered playbook, or a project addition to a role part appears outside that part.
+- The verifier cannot read the unchanged `verify` playbook, or Ground rejects a known playbook name or accepts an unknown one.
+- The designer's guidance asks for slices or size estimates instead of leaving build planning to the coordinator.

@@ -910,6 +910,31 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 	});
 });
 
+test("the designer's instructions leave slice planning and estimates to the coordinator", async (t) => {
+	const s = await setup(t);
+	const o = await s.commit((tx) => options.read(tx));
+	const { instructions } = settings("designer", o, null, extension);
+	assert.match(
+		instructions ?? "",
+		/The coordinator owns the build plan, so do not plan slices or estimate size\./,
+	);
+});
+
+test("Ground accepts feature and refuses an unknown playbook", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", { ...grounded, playbook: "not-a-playbook" }),
+		idle,
+	);
+	assert.match(
+		JSON.stringify(await s.entries()),
+		/Unknown playbook: not-a-playbook/,
+	);
+	assert.ok(!(await s.work())?.root);
+	await s.run(call("ground", { ...grounded, playbook: "feature" }), idle);
+	assert.equal((await s.work())?.design.playbook, "feature");
+});
+
 test("Ground requires a project directory", async (t) => {
 	const s = await setup(t, null);
 	await s.run(call("ground", grounded), idle);

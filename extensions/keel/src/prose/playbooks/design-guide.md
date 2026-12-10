@@ -36,4 +36,4 @@ Decide each open choice and build the design on your recommendation. List the op
 
 ## Builder details
 
-Put delivery plans, slices and their order, size or time estimates, migration steps, edge cases and verification details in the `details` field of `propose`, not in the reviewed document. State estimates as targets. Write a hard limit only when the owner requested one. Keep everything the owner needs to approve in the document.
+Put what a builder needs and the owner does not approve in the `details` field of `propose`. That covers migration steps, edge cases, hazards you found and how to verify the change. Do not split the work into slices, order it or estimate its size or time. The coordinator owns the build plan. If the owner asked for a size or time limit, it is a requirement, so write it in the document. Keep everything the owner needs to approve in the document.

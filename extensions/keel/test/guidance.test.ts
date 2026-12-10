@@ -27,7 +27,7 @@ import {
 	playbookTool,
 	principleTool,
 } from "../src/guidance.ts";
-import { WorkDoc } from "../src/work.ts";
+import { SeatDoc, WorkDoc } from "../src/work.ts";
 
 async function checkout(t: TestContext) {
 	const cwd = await mkdtemp(join(tmpdir(), "keel-guidance-"));
@@ -87,6 +87,36 @@ test("project guidance extends a matching name and appends new names after Keel'
 	);
 	assert.match(standing, /why:[^\n]*\n000-local: Local procedure\./);
 	assert.doesNotMatch(standing, /Hidden (?:policy|procedure) body/);
+});
+
+test("project playbook slots must match the role parts at load", async (t) => {
+	const { cwd, put } = await checkout(t);
+	for (const [name, text, part] of [
+		["extra-slot", "{{role}} {{unknown}}", true],
+		["missing-parts", "{{role}}", false],
+		["missing-slot", "No slot.", true],
+		["valid", "{{role}}", true],
+	] as const) {
+		await put(`.keel/playbooks/${name}.md`, prose("Template.", text));
+		if (part)
+			await put(
+				`.keel/playbooks/${name}/designer.md`,
+				prose("Designer part.", "For the designer."),
+			);
+		await t.test(name, () => {
+			if (name === "valid") {
+				assert.match(body(cwd, "playbook", name) ?? "", /For the designer\./);
+			} else {
+				assert.equal(body(cwd, "playbook", name), undefined);
+				assert.match(
+					index(cwd),
+					new RegExp(
+						`Unavailable project playbook [^\\n]*${name}\\.md: Prose slots differ`,
+					),
+				);
+			}
+		});
+	}
 });
 
 test("CRLF descriptions preserve the text for on-demand loading", async (t) => {
@@ -206,14 +236,18 @@ test("every bundled document parses, and playbook references resolve by name", a
 	);
 });
 
-test("the guidance tools and section serve the offered tools in a real request", async (t) => {
-	const { cwd, put } = await checkout(t);
-	await put(
-		".keel/principles/designer-policy.md",
-		prose("Design policy.", "Designer body."),
+test("the design guide leaves slices and estimates to the coordinator", () => {
+	const guide = body(null, "playbook", "design-guide") ?? "";
+	assert.match(
+		guide,
+		/Do not split the work into slices, order it or estimate its size or time\. The coordinator owns the build plan\./,
 	);
+	assert.doesNotMatch(guide, /Put delivery plans|State estimates as targets/);
+});
+
+async function guidanceStore(t: TestContext) {
 	const extension = defineExtension({
-		name: "test-keel-guidance",
+		name: "keel",
 		tools: [principleTool, playbookTool],
 		sections: [guidanceSection],
 	});
@@ -228,6 +262,16 @@ test("the guidance tools and section serve the offered tools in a real request",
 		ctx,
 	);
 	t.after(() => harness.close(ctx));
+	return { extension, provider, harness };
+}
+
+test("the guidance tools and section serve the offered tools in a real request", async (t) => {
+	const { cwd, put } = await checkout(t);
+	await put(
+		".keel/principles/designer-policy.md",
+		prose("Design policy.", "Designer body."),
+	);
+	const { extension, provider, harness } = await guidanceStore(t);
 	for (const [tools, call] of [
 		[[], null],
 		[[principleTool], ["principle", "model-the-domian"]],
@@ -300,5 +344,91 @@ test("the guidance tools and section serve the offered tools in a real request",
 			assert.equal(result.isError, false);
 			assert.match(JSON.stringify(result.content), /candidate design/i);
 		}
+	}
+});
+
+test("the feature playbook tool renders the caller's part before project additions", async (t) => {
+	const { cwd, put } = await checkout(t);
+	await put(
+		".keel/playbooks/feature.md",
+		prose("Project feature.", "Project feature body."),
+	);
+	await put(
+		".keel/playbooks/feature/designer.md",
+		prose("Project designer.", "Project designer body."),
+	);
+	const { extension, provider, harness } = await guidanceStore(t);
+	for (const role of [
+		null,
+		"designer",
+		"coordinator",
+		"worker",
+		"verifier",
+		"seat",
+		"judge",
+		"challenger",
+	] as const) {
+		await t.test(role ?? "designer before Ground", async () => {
+			const conversation = await harness.createConversation(
+				{
+					ownership: { kind: "ownerless" },
+					agent: {
+						extensions: { add: [extension] },
+						model: { provider: "faux", modelId: "faux-1" },
+						tools: { remove: [] },
+						cwd,
+					},
+				},
+				ctx,
+			);
+			if (role)
+				await harness.commit(async (tx) => {
+					(await tx.doc(SeatDoc, conversation.id)).role = role;
+				}, ctx);
+			provider.setResponses([
+				fauxAssistantMessage([fauxToolCall("playbook", { name: "feature" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("Done."),
+			]);
+			const submission = await conversation.submit(
+				{ type: "input", content: "Read feature." },
+				ctx,
+			);
+			assert.equal((await submission.wait(ctx)).status, "done");
+			const result = (await conversation.entries({}, 30, undefined, ctx)).items
+				.flatMap(({ model }) => model ?? [])
+				.find((message) => message.role === "toolResult");
+			assert.equal(result?.isError, false);
+			const text = result.content
+				.flatMap((part) => (part.type === "text" ? [part.text] : []))
+				.join("\n");
+			assert.match(text, /^### Feature\n\n/);
+			assert.match(text, /## Project additions\n\nProject feature body\.$/);
+			assert.doesNotMatch(text, /\{\{role\}\}/);
+			if (!role || role === "designer") {
+				assert.match(text, /^### Feature\n\n\*\*You own the design\./);
+				assert.match(
+					text,
+					/Do not split the work into slices, order it or estimate its size or time\./,
+				);
+				assert.match(
+					text,
+					/## Project additions\n\nProject designer body\.\n\n## Project additions\n\nProject feature body\.$/,
+				);
+				assert.doesNotMatch(text, /You own the build plan|^#### For the/m);
+			} else if (role === "coordinator") {
+				assert.match(text, /^### Feature\n\n\*\*You own the build plan\./);
+				assert.doesNotMatch(
+					text,
+					/You own the design|Project designer body|`(?:how|architect)` playbook|^#### For the/m,
+				);
+			} else {
+				assert.match(
+					text,
+					/#### For the designer\n\n\*\*You own the design\.[\s\S]*Project designer body\.\n\n#### For the coordinator\n\n\*\*You own the build plan\./,
+				);
+			}
+		});
 	}
 });
