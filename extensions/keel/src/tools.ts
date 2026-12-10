@@ -12,6 +12,7 @@ import {
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
 import { parseChecks, readChecks, requestChecks } from "./checks.ts";
 import { body } from "./guidance.ts";
+import { authority } from "./messages.ts";
 import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
@@ -20,6 +21,7 @@ import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
 	arenaKinds,
 	BasisEntry,
+	bound,
 	InputEntry,
 	ReceiptDoc,
 	type Role,
@@ -244,7 +246,42 @@ async function storeReference(tx: Tx, ref: string) {
 		return;
 	throw new Refused(`Cannot resolve an immutable design reference: ${ref}`);
 }
+const designTool = defineTool({
+	name: "design",
+	description: "Read the approved design and the owner's notes for this work.",
+	parameters: obj({}),
+	callers: ["model"],
+	replay: "safe",
+	executionMode: "sequential",
+	outputLimits: {
+		maxBytes: Number.MAX_SAFE_INTEGER,
+		maxLines: Number.MAX_SAFE_INTEGER,
+	},
+	async execute(_args, api, ctx) {
+		const seat = await api.snapshot(SeatDoc, api.conversationId, ctx);
+		if (
+			!seat?.work ||
+			!seat.role ||
+			!(toolRoles.design as readonly Role[]).includes(seat.role)
+		)
+			return {
+				isError: true,
+				output: [{ type: "text", text: "This role cannot call design." }],
+			};
+		const id = seat.work;
+		const work = await api.snapshot(WorkDoc, id, ctx);
+		if (!work || !bound(work.design))
+			return {
+				isError: true,
+				output: [{ type: "text", text: "No bound design yet." }],
+			};
+		const text = await api.commit((tx) => authority(tx, id, work), ctx);
+		return { output: [{ type: "text", text }] };
+	},
+});
+
 export const tools = [
+	designTool,
 	keelTool(
 		"assign",
 		"Assign a task to a new worker or send rework to an existing worker.",

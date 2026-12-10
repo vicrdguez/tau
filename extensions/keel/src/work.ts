@@ -59,6 +59,7 @@ export const toolRoles = {
 	assign: coordinator,
 	merge: coordinator,
 	finish: coordinator,
+	design: ["coordinator", "worker", "verifier"],
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],

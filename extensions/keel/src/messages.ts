@@ -297,11 +297,12 @@ async function designLine(tx: Tx, binding: Binding) {
 			: "";
 	return `Design: approved in review ${reviewNumber(binding.decision)}${notes}.`;
 }
-export async function authority(tx: Tx, id: WorkId, w: Work, text?: string) {
+export async function authority(tx: Tx, id: WorkId, w: Work) {
+	const document = (await tx.entry(DocumentEntry, bound(w.design)!.document))!;
+	return headed(tx, id, w, document.data.text);
+}
+async function headed(tx: Tx, id: WorkId, w: Work, document: string) {
 	const binding = bound(w.design)!;
-	const document =
-		text ??
-		buildDocument((await tx.entry(DocumentEntry, binding.document))!.data);
 	const work = await workRef(tx, id);
 	const header =
 		binding.route === "reference"
@@ -337,7 +338,7 @@ export async function renderMessage(
 						w.design.bindings.at(-2)?.document,
 						proposal,
 					)),
-				await authority(tx, id, w, proposal ? buildDocument(proposal) : m.text),
+				await headed(tx, id, w, proposal ? buildDocument(proposal) : m.text!),
 				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
 			]
 				.filter(Boolean)

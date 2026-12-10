@@ -16,6 +16,7 @@ import {
 	openNodeSqliteStorage,
 } from "tau/durable";
 import {
+	type FauxResponseStep,
 	fauxAnswer,
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -35,6 +36,17 @@ const longVerdict = "Private verifier evidence. ".repeat(2000).trim();
 const details = "Preserve the index before moving page one.";
 const call = (tool: string, args: JsonObject = {}) =>
 	fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" });
+type ModelMessage = Parameters<
+	Extract<FauxResponseStep, (...args: never[]) => unknown>
+>[0]["messages"][number];
+function designText(result: ModelMessage | undefined) {
+	assert.ok(result?.role === "toolResult");
+	assert.equal(result.toolName, "design");
+	const [block] = result.content;
+	assert.ok(result.content.length === 1 && block?.type === "text");
+	assert.equal(result.isError, false, block.text);
+	return block.text;
+}
 const pass = call("verdict", {
 	outcome: "pass",
 	text: "I reviewed the detached tree.",
@@ -367,19 +379,98 @@ for (const [message, inbox, supersedes] of [
 				await setTimeout(10);
 			}
 		};
-		await s.coord("assign", { task: "Edit page two" });
+		let read: ModelMessage | undefined;
+		const assign = { task: "Edit page two" };
+		await s.send(
+			coordinator,
+			"coordinator",
+			supersedes
+				? fauxAssistantMessage(
+						[fauxToolCall("assign", assign), fauxToolCall("design", {})],
+						{ stopReason: "toolUse" },
+					)
+				: call("assign", assign),
+			({ messages }) => {
+				read = messages.findLast(
+					(m) => m.role === "toolResult" && m.toolName === "design",
+				);
+				return idle;
+			},
+			idle,
+			idle,
+		);
+		await s.settle();
 		assert.match(await s.messages(coordinator), inbox);
 		const replies = await s.toolReplies("assign", coordinator);
 		assert.equal(replies.length, supersedes ? 1 : 2);
 		const errors = replies.filter((reply) => reply.isError);
 		assert.equal(errors.length, supersedes ? 1 : 0, JSON.stringify(replies));
-		if (supersedes) assert.match(errors[0]!.text, /older situation/);
+		if (supersedes) {
+			assert.match(errors[0]!.text, /older situation/);
+			assert.match(designText(read), /Keep both pages\./);
+		}
 		assert.deepEqual(
 			Object.keys((await s.build()).workers),
 			supersedes ? [] : ["w1", "w2"],
 		);
 	});
 }
+
+test("design follows a new binding without replacing the worker conversation", async (t) => {
+	const s = await setup(t);
+	const first = "Keep the first edition.";
+	const revised =
+		"Revise page two. Keep the index.\n".repeat(2100) +
+		"Retain the final footnote.";
+	const notes = "Use the spelling from the first edition.";
+	await s.begin(undefined, { document: first, details });
+	const worker = (await s.assign("Edit the book.")).id;
+	let firstRead: ModelMessage | undefined;
+	await s.send(worker, "worker", call("design"), ({ messages }) => {
+		firstRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	const original = designText(firstRead);
+	assert.match(
+		original,
+		/settled by reference[\s\S]*Keep the first edition\.$/,
+	);
+	assert.doesNotMatch(original, /Builder details|Preserve the index before/);
+
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("ground", {
+			name: "Revise the book",
+			playbook: "refactoring",
+			route: "precedent",
+		}),
+		call("propose", { document: revised, details: "Private second plan." }),
+	);
+	await s.settle();
+	s.providers.coordinator!.setResponses([idle]);
+	await s.choice("design", "approve", notes);
+	let secondRead: ModelMessage | undefined;
+	await s.send(worker, "worker", call("design"), ({ messages }) => {
+		secondRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	const text = designText(secondRead);
+	assert.equal(
+		text.split("\n\n", 2).join("\n\n"),
+		`Approved design for "Revise the book" (#${s.desk.id}), review 1 · playbook refactoring\n\n${notes}`,
+	);
+	assert.ok(
+		text.endsWith(revised),
+		"The worker must receive the entire revised design.",
+	);
+	assert.doesNotMatch(
+		text,
+		/Keep the first edition\.|Builder details|Private second plan/,
+	);
+});
 
 test("background build roles outlive Stop and terminal creators, but cancellation stops them", {
 	timeout: 15000,
@@ -878,6 +969,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	const blockedMergeVerifier = (await s.work()).agents.at(-1)!;
 	let candidate = "";
 	let evidence = "";
+	let verifierRead: ModelMessage | undefined;
 	s.providers.verifier!.setResponses([
 		async (context) => {
 			evidence = JSON.stringify(context.messages.at(-1));
@@ -888,6 +980,10 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
 			assert.equal(tip(), b.head);
+			return call("design");
+		},
+		({ messages }) => {
+			verifierRead = messages.at(-1);
 			return call("playbook", { name: "verify" });
 		},
 		call("verdict", { outcome: "pass", text: longVerdict }),
@@ -924,10 +1020,29 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			?.length,
 		2,
 	);
-	assert.match(
-		evidence,
-		/Builder details.*the design.*conflict.*Preserve the index/is,
+	assert.ok(
+		!evidence.includes("Builder details"),
+		"Verifier input includes the builder details heading.",
 	);
+	assert.ok(
+		!evidence.includes(details),
+		"Verifier input includes the builder details.",
+	);
+	const design = designText(verifierRead);
+	assert.match(
+		design,
+		/^Design for .* settled by reference .* · playbook feature/,
+	);
+	assert.ok(design.endsWith(longDesign));
+	assert.doesNotMatch(design, /Builder details|Preserve the index before/);
+	assert.ok(evidence.includes(JSON.stringify(design).slice(1, -1)));
+	let coordinatorRead: ModelMessage | undefined;
+	await s.send(b.coordinator, "coordinator", call("design"), ({ messages }) => {
+		coordinatorRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	assert.equal(designText(coordinatorRead), design);
 	const beforeFinish = (await s.work()).agents;
 	await s.coord("finish");
 	assert.equal((await s.work()).delivery.at, "build");

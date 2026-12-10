@@ -14,6 +14,7 @@ import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
 	CodingTools,
+	configure,
 	createRegistry,
 	type Extension,
 	type JsonObject,
@@ -779,7 +780,10 @@ test("an owner answer stranded behind a failed designer run is reported with its
 
 test("open roles retain project extensions while closed seats cannot gain project tools", async (t) => {
 	const s = await setup(t);
-	const o = await s.commit((tx) => options.read(tx));
+	const o = {
+		...(await s.commit((tx) => options.read(tx))),
+		challenger: "faux/challenger",
+	};
 	const agent = settings("designer", o, null, extension);
 	assert.deepEqual(agent.extensions, { add: [extension] });
 	assert.ok(agent.tools && "remove" in agent.tools);
@@ -795,6 +799,52 @@ test("open roles retain project extensions while closed seats cannot gain projec
 			settings("seat", o, null, extension, "architecture_seat_1").extensions,
 		),
 	);
+	assert.ok(extension.tools?.some((tool) => tool.name === "design"));
+	for (const [role, allowed, model] of [
+		["designer", false],
+		["coordinator", true],
+		["worker", true],
+		["verifier", true],
+		["seat", false, "architecture_seat_1"],
+		["judge", false, "architecture_judge"],
+		["challenger", false],
+	] as const) {
+		const { tools } = settings(role, o, null, extension, model);
+		assert.ok(tools);
+		assert.equal(
+			"remove" in tools
+				? !tools.remove.some((tool) => tool.name === "design")
+				: tools.some((tool) => tool.name === "design"),
+			allowed,
+			role,
+		);
+	}
+	assert.match(
+		settings("worker", o, null, extension).instructions!,
+		/^You do one task in a larger build\. Before you start, read the approved design with `design`\. Your task is one part of it\./,
+	);
+});
+
+test("design rejects a designer who is offered it and an authorized seat without a binding", async (t) => {
+	const s = await setup(t);
+	await s.run(call("ground", grounded), idle);
+	await s.commit((tx) => configure(tx, s.root.id, { tools: { remove: [] } }));
+	for (const [role, expected] of [
+		["designer", /role cannot call design/i],
+		["coordinator", /no bound design/i],
+	] as const) {
+		await s.commit(async (tx) => {
+			(await tx.doc(SeatDoc, s.root.id)).role = role;
+		});
+		let error: string | undefined;
+		await s.run(call("design", {}), ({ messages }) => {
+			const result = messages.at(-1);
+			if (result?.role === "toolResult" && result.isError)
+				error = JSON.stringify(result.content);
+			return idle;
+		});
+		assert.match(error ?? "", expected);
+	}
 });
 
 test("the coordinator's instructions leave build planning to the coordinator", async (t) => {
