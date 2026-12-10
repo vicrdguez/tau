@@ -85,8 +85,11 @@ Keel reports a rejected submission to the designer. An invalid committed file, o
 | `explorer` | Optional model for exploration, shared by all explore tasks. No judge. |
 | `challenger` | Set it before proposing an architecture result for owner review. |
 | `base`, `trunk` | Default to `main` and `trunk`. They must differ. |
+| `max_workers` | Maximum concurrent unreported assignments. Integer of at least 1. Defaults to 10. |
 
 Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats and for the worker and verifier, but not required.
+
+Changes to `max_workers` apply to the next assignment. Coordinator instructions show the value at role creation.
 
 ## Upgrading from Keel v1
 
@@ -94,7 +97,7 @@ Keel v2 does not read v1's work records, decisions or tasks, and the option keys
 
 1. In each project that uses Keel, finish or cancel every v1 work. A v1 decision answered after the upgrade has no task to continue it.
 2. Install the new extension and restart the server.
-3. Set the options above. The v1 keys `design`, `build`, `verify`, `queue`, `arena_*`, `max_workers` and `sweep_minutes` no longer apply.
+3. Set the options above. The v1 keys `design`, `build`, `verify`, `queue`, `arena_*` and `sweep_minutes` no longer apply.
 4. Commit `.keel/checks.json` on each project's trunk, or on base if trunk does not exist yet.
 
 If a project still has v1 work you don't need, bind the repository as a new project instead of draining it.

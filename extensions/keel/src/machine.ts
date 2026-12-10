@@ -170,6 +170,7 @@ export type Facts = Readonly<{
 	now: number;
 	stamp: number | null;
 	running: ConversationId | null;
+	maxWorkers?: number;
 }>;
 export type Step =
 	| { refused: string }
@@ -628,7 +629,16 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (d.at !== "build")
 				return refuse("Workers can only be assigned during Build.");
 			const b = d.build;
+			const max = facts.maxWorkers;
+			const full =
+				max !== undefined &&
+				Object.values(b.workers).filter((r) => r.busy).length >= max
+					? refuse(
+							`All ${max} worker slots are busy. Steer a running worker or wait for a report.`,
+						)
+					: null;
 			if (e.worker === undefined) {
+				if (full) return full;
 				const label = `w${Object.keys(b.workers).length + 1}`;
 				b.workers[label] = {
 					conversation: null,
@@ -657,6 +667,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				case "running":
 					return refuse("This worker is busy. Use steer for its current task.");
 				case "reported": {
+					if (full) return full;
 					const { r } = state;
 					actions.push({ do: "stop", conversation: r.conversation });
 					b.workers[label] = {

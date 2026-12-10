@@ -1,5 +1,5 @@
 import { options as projectOptions } from "tau";
-import { obj, opt, str } from "tau/schema";
+import { int, obj, opt, str } from "tau/schema";
 import type { ArenaKind, ChoosingKind } from "./work.ts";
 
 const model = str({ format: "model" }),
@@ -26,6 +26,7 @@ export const options = projectOptions(
 		challenger: optional,
 		base: str({ minLength: 1, default: "main" }),
 		trunk: str({ minLength: 1, default: "trunk" }),
+		max_workers: int({ minimum: 1, default: 10 }),
 	}),
 	(o) => {
 		const errors: { path: string; message: string }[] = [];

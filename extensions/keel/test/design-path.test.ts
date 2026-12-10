@@ -896,6 +896,18 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 		assign!.description,
 		/whole brief.*goal.*paths.*pasted in full.*evidence.*must not do/s,
 	);
+	await t.test("shows the default worker cap", () => {
+		assert.match(instructions, /keep at most 10 workers running at once/);
+	});
+	await t.test("shows the configured worker cap", async () => {
+		const config = { ...s.opts, max_workers: 3 };
+		await s.commit((tx) => options.set(tx, config));
+		const configured = await s.commit((tx) => options.read(tx));
+		assert.match(
+			settings("coordinator", configured, null, extension).instructions ?? "",
+			/keep at most 3 workers running at once/,
+		);
+	});
 });
 
 test("Ground requires a project directory", async (t) => {

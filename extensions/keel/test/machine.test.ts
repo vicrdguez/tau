@@ -492,6 +492,34 @@ const steer = {
 	stamp,
 } as const;
 const rework = { ...assign, worker: "w1", task: next };
+for (const [name, event] of [
+	["a new worker", assign],
+	["rework", rework],
+] as const) {
+	test(`assigning ${name} requires a free worker slot`, () => {
+		const w = withBuild({
+			at: "build",
+			build: {
+				...build,
+				workers: {
+					w1: idleWorker,
+					w2: { ...workers.w2, busy: true, conversation: null, worktree: null },
+					w3: { ...workers.w3, busy: true },
+				},
+			},
+		});
+		const available = { ...facts, maxWorkers: 3 };
+		const result = step(w, event, available);
+		assert.ok("actions" in result, JSON.stringify(result));
+		assert.deepEqual(starts(result.actions), ["worker"]);
+		for (const maxWorkers of [2, 1]) {
+			const capped = { ...facts, maxWorkers };
+			assert.deepEqual(step(w, event, capped), {
+				refused: `All ${maxWorkers} worker slots are busy. Steer a running worker or wait for a report.`,
+			});
+		}
+	});
+}
 test("assign to a starting worker says it is still starting", () => {
 	const w = after(withBuild(), assign);
 	assert.deepEqual(step(w, rework, facts), {

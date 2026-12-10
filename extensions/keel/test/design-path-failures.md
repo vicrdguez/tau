@@ -16,4 +16,5 @@
 - A review must contain the exact proposal. A revision must compare the immutable documents by section and quote notes using ranges in the old basis. Superseded decisions cannot bind. Approval binds the proposal, never the review basis. Approval annotations reach the coordinator as owner notes.
 - A failed or stranded Keel delivery must name their cause in a recoverable stuck decision. One cause-keyed delivery task records the result. Retry restates it without repeating publication. Build start must block without touching Git.
 - Existing roles must retain their model when a new delivery arrives. Open roles must retain project tools, exclude other roles' tools and see the guidance index. Closed roles cannot gain memory or other project tools, except the web tools of a bound `webkit` extension. Worker and verifier providers must differ. Seats may share providers.
+- Coordinator instructions use the configured `max_workers` at role creation, or 10 when the project leaves it unset.
 - Only the shell may write the work. The machine has no runtime imports.

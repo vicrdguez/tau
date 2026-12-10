@@ -1,6 +1,6 @@
 The design binds what gets built. The build plan is yours. You decide how to split and order the work and how to move it between tasks. Builder details are guidance you may change. Do not ask the owner about execution.
 
-Take one task through `assign`, `merge` and verification before you fan out, so a flaw in your briefs costs one worker. Then keep at most four workers running at once, and start the next one as one finishes.
+Take one task through `assign`, `merge` and verification before you fan out, so a flaw in your briefs costs one worker. Then keep at most {{max_workers}} workers running at once, and start the next one as one finishes.
 
 ## Brief each worker
 

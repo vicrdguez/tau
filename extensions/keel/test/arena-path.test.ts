@@ -440,6 +440,30 @@ test("options enforce the required architecture roster and choosing judges, not 
 	);
 });
 
+test("max_workers defaults to 10", async (t) => {
+	const s = await setup(t);
+	assert.partialDeepStrictEqual(await s.commit((tx) => options.read(tx)), {
+		max_workers: 10,
+	});
+});
+
+test("max_workers accepts 1 and rejects lower or fractional values", async (t) => {
+	const s = await setup(t);
+	for (const max_workers of [0, 1.5]) {
+		const config = { ...s.opts, max_workers };
+		await s.commit((tx) => options.set(tx, config));
+		await assert.rejects(
+			s.commit((tx) => options.read(tx)),
+			/max_workers/,
+		);
+	}
+	const config = { ...s.opts, max_workers: 1 };
+	await s.commit((tx) => options.set(tx, config));
+	assert.partialDeepStrictEqual(await s.commit((tx) => options.read(tx)), {
+		max_workers: 1,
+	});
+});
+
 test("the arena tool refuses unconfigured kinds and incompatible inputs", async (t) => {
 	const s = await setup(t);
 	const { explorer: _, ...unconfigured } = s.opts;

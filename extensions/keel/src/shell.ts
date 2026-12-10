@@ -387,7 +387,14 @@ export async function transition(
 			b.workers[event.worker]?.conversation;
 		if (to && (await tx.doc(LiveDoc, to)).run) running = to;
 	}
-	const result = step(before, event, { now, stamp, running });
+	const result = step(before, event, {
+		now,
+		stamp,
+		running,
+		...(event.kind === "assign" && {
+			maxWorkers: (await options.read(tx)).max_workers,
+		}),
+	});
 	if ("refused" in result) throw new Refused(result.refused);
 	if (result.work === before) return;
 	const { work, actions } = result;
