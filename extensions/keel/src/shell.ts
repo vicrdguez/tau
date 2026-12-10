@@ -7,8 +7,8 @@ import {
 	setConversationName,
 	withdraw,
 } from "tau";
-import type { ConversationId, EntryId, Tx } from "tau/durable";
-import { answer, message, stop } from "./agent.ts";
+import type { ConversationId, EntryId, TaskId, Tx } from "tau/durable";
+import { answer, done, message, stop } from "./agent.ts";
 import {
 	browse,
 	describeItem,
@@ -17,6 +17,7 @@ import {
 	itemAt,
 	settleItems,
 } from "./backlog.ts";
+import { checksReady } from "./checks.ts";
 import { entry as designerSettings } from "./extension.ts";
 import { type Event, step } from "./machine.ts";
 import {
@@ -413,6 +414,13 @@ export async function transition(
 			return a;
 		}),
 	);
+	const delivery = doc.delivery;
+	if (
+		delivery.at === "starting" &&
+		delivery.step === "checks" &&
+		(event.kind === "checks" || work.delivery.at === "closed")
+	)
+		await tx.signal(delivery.task, checksReady, "resume", true);
 	Object.assign(doc, work);
 	for (const a of effects)
 		switch (a.do) {
@@ -464,8 +472,7 @@ export async function transition(
 					text: a.text,
 					about: a.about,
 					...(supplemental && { supplemental: true as const }),
-					...((a.message.kind === "checks_needed" ||
-						a.message.kind === "checks_finished") && {
+					...(a.message.kind === "checks_needed" && {
 						advisory: true as const,
 					}),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
@@ -475,7 +482,7 @@ export async function transition(
 			}
 			case "start":
 				if (
-					["start", "checks", "worker", "merge", "verify", "land"].includes(
+					["start", "worker", "merge", "verify", "land"].includes(
 						a.procedure.kind,
 					)
 				) {
@@ -559,6 +566,45 @@ export async function transition(
 			case "items":
 				break;
 		}
+}
+export async function claimStart(
+	tx: Tx,
+	id: WorkId,
+	{
+		run,
+		task,
+		missing,
+		now,
+	}: { run: number; task: TaskId; missing: string | null; now: number },
+) {
+	const { delivery, checksFile } = await tx.doc(WorkDoc, id);
+	if (
+		delivery.at !== "starting" ||
+		delivery.run !== run ||
+		delivery.step === "blocked"
+	)
+		return done;
+	if (missing && checksFile === undefined) {
+		await transition(
+			tx,
+			id,
+			{ kind: "checks_needed", run, task, text: missing },
+			now,
+		);
+		return {
+			status: "sleeping",
+			checkpoint: { phase: "run" },
+			signals: [checksReady.key("resume")],
+		} as const;
+	}
+	// Freeze the latest recorded file before any Git write, including on replay.
+	await transition(
+		tx,
+		id,
+		{ kind: "authorize", by: { kind: "start", run } },
+		now,
+	);
+	return { file: checksFile ?? null };
 }
 export async function workIsOpen(tx: Tx, id: WorkId) {
 	return (await tx.doc(WorkDoc, id)).delivery.at !== "closed";

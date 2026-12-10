@@ -19,7 +19,7 @@ stateDiagram-v2
 
 | Role | Does | Keel tools |
 | --- | --- | --- |
-| Designer | Grounds the request, designs it and stays the owner's desk for the work until hand-over. Routes every finding. | `ground`, `propose`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
+| Designer | Grounds the request, designs it and stays the owner's desk for the work until hand-over. Routes every finding. | `ground`, `checks`, `propose`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
 | Coordinator | Owns the build plan, splits the approved design into worker tasks, merges ready branches and finishes the build with a report for the owner. | `assign`, `merge`, `finish`, `arena`, `file`, `backlog` |
 | Worker | Does one task on its own branch and worktree from the build. | `file`, `backlog` |
 | Verifier | Checks one exact commit independently and passes or blocks it with evidence. | `verdict`, `file`, `backlog` |
@@ -63,7 +63,7 @@ The designer can `take`, `park` or `drop` its own or escalated findings. Before 
 
 ## Project setup
 
-Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it and Keel proves it in a detached checkout before committing it on trunk. The build waits for the checks. You can also commit the file yourself on the branch Keel will pin. Keel runs the pinned commands for every merge and landing.
+Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it, runs the checks in a temporary detached checkout at the pin, and submits the file. The build waits for a valid submission and commits it on trunk before creating the build branch. You can also commit the file yourself on the branch Keel will pin. Keel runs the pinned commands for every merge and landing.
 
 ```json
 [
@@ -72,7 +72,7 @@ Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if tr
 ]
 ```
 
-Keel reports a rejected submission or failed proof to the designer. An invalid committed file, or a missing file on a newer trunk at landing, still opens a stuck decision. Once the build starts, changes to checks go through the backlog. Projects can add guidance under `.keel/principles/` and `.keel/playbooks/`. A file with a bundled name extends that guidance, and a new name adds one. Each file starts with front matter holding one `description:` line.
+Keel reports a rejected submission to the designer. An invalid committed file, or a missing file on a newer trunk at landing, still opens a stuck decision. Keel does not accept new checks after the build starts; if they turn out wrong, the owner fixes the file by hand and retries. Projects can add guidance under `.keel/principles/` and `.keel/playbooks/`. A file with a bundled name extends that guidance, and a new name adds one. Each file starts with front matter holding one `description:` line.
 
 ## Options
 

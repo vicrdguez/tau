@@ -41,8 +41,8 @@ providers.designer!.setResponses(
 						fauxToolCall("checks", {
 							file: JSON.stringify([
 								{
-									id: "proof",
-									argv: ["sh", "-ec", 'echo proof >> "$1"', "proof", counter],
+									id: "test",
+									argv: ["touch", counter],
 									timeoutMs: 5000,
 								},
 							]),

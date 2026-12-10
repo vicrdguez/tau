@@ -1,6 +1,6 @@
 import type { DecisionId } from "tau";
-import type { ConversationId, EntryId } from "tau/durable";
-import type { CheckReport, RepoInfo, Sha, Worker } from "./repo/index.ts";
+import type { ConversationId, EntryId, TaskId } from "tau/durable";
+import type { CheckReport, Sha, Worker } from "./repo/index.ts";
 import type {
 	ArenaBrief,
 	ArenaResult,
@@ -47,9 +47,7 @@ export type LandResult =
 			took: Took | null;
 	  }
 	| { kind: "obstructed"; reason: string; took: Took | null };
-type ChecksPlan = { repo: RepoInfo; file: string };
 export type Procedure =
-	| { kind: "checks"; n: number; plan: ChecksPlan }
 	| { kind: "start" | "verify" | "land"; run: number }
 	| { kind: "worker"; label: string; task: EntryId; base: Sha }
 	| { kind: "merge"; id: number; worker: string }
@@ -67,7 +65,7 @@ type Command =
 			route: "reference" | "precedent";
 			reference?: string;
 	  }
-	| { kind: "checks"; plan: ChecksPlan | null }
+	| { kind: "checks"; file: string }
 	| { kind: "propose"; document: EntryId; text?: string }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
 	| { kind: "request_cancel" }
@@ -86,14 +84,13 @@ export type Event =
 	| (Command & { stamp: number })
 	| { kind: "filed"; to: Desk; text: string }
 	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
-	| { kind: "started"; run: number; build: Build }
-	| { kind: "checks_needed"; run: number; text: string }
 	| {
-			kind: "checks_finished";
-			n: number;
-			text: string;
-			added?: NonNullable<Work["checksAdded"]>;
+			kind: "started";
+			run: number;
+			build: Build;
+			checksAdded?: NonNullable<Work["checksAdded"]>;
 	  }
+	| { kind: "checks_needed"; run: number; task: TaskId; text: string }
 	| { kind: "authorize"; by: Procedure; document?: EntryId; worktree?: Worker }
 	| { kind: "created"; by: Procedure; conversations: readonly ConversationId[] }
 	| {
@@ -130,7 +127,6 @@ type Message =
 			| "arena_done"
 			| "challenged"
 			| "checks_needed"
-			| "checks_finished"
 	  >
 	| Extract<Command, { kind: "assign" | "routed" }>
 	| { kind: "binding"; text?: string }
@@ -173,11 +169,7 @@ function current(w: Work, p: Procedure) {
 	if ("run" in p && (!("run" in d) || p.run !== d.run)) return false;
 	switch (p.kind) {
 		case "start":
-			return (
-				d.at === "starting" && (d.step === "starting" || d.step === "creating")
-			);
-		case "checks":
-			return w.checksRun?.n === p.n;
+			return d.at === "starting" && d.step !== "blocked";
 		case "worker": {
 			const r = "build" in d && d.build?.workers[p.label];
 			return r && r.busy && r.tasks.at(-1) === p.task;
@@ -243,8 +235,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		const run = ++w.seq;
 		w.delivery = build
 			? { at: "land", build, step: "landing", run, verifier: null }
-			: { at: "starting", step: w.checksRun ? "checks" : "starting", run };
-		if (build || !w.checksRun) start({ kind: build ? "land" : "start", run });
+			: { at: "starting", step: "starting", run };
+		start({ kind: build ? "land" : "start", run });
 	}
 	const nextMerge = (b: Build) => {
 		if (b.merging) return;
@@ -263,7 +255,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		w.stuck = {};
 		design.pending = null;
 		w.activeArenas = {};
-		if (w.checksRun) w.checksRun = null;
 		w.delivery = {
 			at: "closed",
 			outcome,
@@ -388,38 +379,16 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			break;
 		}
 		case "checks":
-			if (d.at !== "unbuilt" && (d.at !== "starting" || d.step === "creating"))
+			if (d.at !== "unbuilt" && (d.at !== "starting" || d.step !== "checks"))
 				return refuse(
-					"The build has already started. File changes to checks in the backlog.",
+					"The build has already started. Fix checks by hand and retry.",
 				);
-			if (w.checksRun?.publishing)
-				return refuse(
-					"Keel is publishing the proven checks. Wait for its message.",
-				);
-			if (e.plan) {
-				w.checksRun = { n: ++w.seq };
-				if (d.at === "starting" && d.step === "starting") d.step = "checks";
-				start({ kind: "checks", n: w.seq, plan: e.plan });
-			} else {
-				if (d.at !== "starting" || d.step !== "checks")
-					return refuse("The pinned commit already has project checks.");
-				w.checksRun = null;
-				begin(null);
-			}
+			w.checksFile = e.file;
 			break;
 		case "checks_needed":
 			if (d.at !== "starting" || d.step !== "starting" || d.run !== e.run)
 				return ignored;
-			d.step = "checks";
-			desk("designer", e);
-			break;
-		case "checks_finished":
-			if (w.checksRun?.n !== e.n) return ignored;
-			w.checksRun = null;
-			if (e.added) {
-				w.checksAdded = e.added;
-				if (d.at === "starting" && d.step === "checks") begin(null);
-			}
+			w.delivery = { at: "starting", step: "checks", run: e.run, task: e.task };
 			desk("designer", e);
 			break;
 		case "propose": {
@@ -600,6 +569,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					"No checks at the pinned trunk.",
 				);
 			} else {
+				if (e.checksAdded) w.checksAdded = e.checksAdded;
 				w.delivery = { at: "build", build: e.build };
 				desk("coordinator", { kind: "binding" });
 			}
@@ -611,12 +581,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					design.bindings.at(-1)?.document !== e.document)
 			)
 				return refuse("This procedure no longer owns this design.");
-			if (e.by.kind === "checks") {
-				w.checksRun!.publishing = true;
-				break;
-			}
 			if (e.by.kind === "start" && d.at === "starting") {
-				d.step = "creating";
+				w.delivery = { at: "starting", step: "creating", run: d.run };
 				break;
 			}
 			if (b && e.worktree && e.by.kind === "worker") {
@@ -805,7 +771,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				(e.procedure.kind === "start" || e.procedure.kind === "land") &&
 				(d.at === "starting" || d.at === "land")
 			)
-				d.step = "blocked";
+				w.delivery =
+					d.at === "starting"
+						? { at: "starting", step: "blocked", run: d.run }
+						: { ...d, step: "blocked" };
 			stuck({ procedure: e.procedure }, e.reason);
 			break;
 		case "cleaned":

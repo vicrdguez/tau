@@ -159,12 +159,12 @@ export async function integrate(
 		: { kind: "merged", sha: candidate, checks: proof.checks };
 }
 
-export async function prove(
+async function prove(
 	g: Git,
 	repo: RepoInfo,
 	target: Checkout,
 	checks: readonly Check[],
-	published = false,
+	published: boolean,
 ) {
 	const candidate = target.sha;
 	// Never recreate missing proof evidence on the strength of a branch update.

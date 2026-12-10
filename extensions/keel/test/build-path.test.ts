@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -97,11 +97,14 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	});
 	h.resume();
 	const work = async () => (await h.snapshot(WorkDoc, desk.id, ctx))!;
-	async function settle() {
+	async function settle({ waiting = false } = {}) {
 		for (;;) {
 			const { tasks } = await h.inspect(ctx);
-			if (!tasks.length) return;
-			for (const { record } of tasks) {
+			const active = tasks.filter(
+				({ record }) => !waiting || record.state.status !== "sleeping",
+			);
+			if (!active.length) return;
+			for (const { record } of active) {
 				const {
 					state: { outcome },
 				} = await h.waitForTask(record.id, ctx);
@@ -142,7 +145,16 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 			call("propose", proposal),
 			idle,
 		);
-		await settle();
+		if (!manifest) {
+			for (let i = 0; i < 250; i++) {
+				const delivery = (await work())?.delivery;
+				if (delivery?.at === "starting" && delivery.step === "checks") break;
+				await setTimeout(20);
+			}
+			const { delivery } = await work();
+			assert.ok(delivery.at === "starting" && delivery.step === "checks");
+		}
+		await settle({ waiting: !manifest });
 	}
 	async function coord(tool: string, args: JsonObject = {}, wait = true) {
 		await send(
@@ -378,12 +390,31 @@ test("answering a legacy question leaves the work and coordinator inbox unchange
 });
 
 const manifest = ".keel/checks.json";
-const checks = [{ id: "lint", argv: ["true"], timeoutMs: 5000 }];
-const submitChecks = (file: string) => call("checks", { file });
-const upload = async (s: Scenario, file = JSON.stringify(checks)) => {
-	await s.send(s.desk.id, "designer", submitChecks(file), idle, idle);
+const checks = [
+	{ id: "lint", argv: ["true"], timeoutMs: 5000 },
+	{ id: "test", argv: ["true"], timeoutMs: 5000 },
+];
+const checksFile = JSON.stringify(checks, null, 2) + "\n";
+const upload = async (s: Scenario, file = checksFile) => {
+	await s.send(s.desk.id, "designer", call("checks", { file }), idle);
 	await s.settle();
 };
+
+test("invalid JSON and invalid manifest format are refused without recording checks", async (t) => {
+	const s = await setup(t, false);
+	const before = await s.work();
+	for (const [file, error] of [
+		["invalid JSON", /checks.json:.*SyntaxError/],
+		[JSON.stringify([checks[0], checks[0]]), /checks.json: duplicate id lint/],
+	] as const) {
+		await upload(s, file);
+		const reply = (await s.toolReplies("checks"))[0];
+		assert.ok(reply?.isError);
+		assert.match(reply.text, error);
+		assert.equal((await s.work())?.checksFile, before?.checksFile);
+	}
+	assert.equal(git(s.root, "branch", "--list", "trunk"), "");
+});
 
 test("Ground and a waiting build ask the designer for the manifest at the selected commit", async (t) => {
 	const s = await setup(t, false);
@@ -408,7 +439,9 @@ test("Ground and a waiting build ask the designer for the manifest at the select
 	assert.deepEqual((await s.work()).asked, {});
 });
 
-test("the proof runs in a private checkout with the new file and the waiting build pins it", async (t) => {
+test("a submission resumes the waiting start, updating and pinning clean checked-out trunk without running checks", {
+	timeout: 15000,
+}, async (t) => {
 	const s = await setup(t, false);
 	git(s.root, "switch", "-c", "trunk");
 	await writeFiles(s.root, { ".keel/notes.md": "Keep existing guidance.\n" });
@@ -416,47 +449,35 @@ test("the proof runs in a private checkout with the new file and the waiting bui
 	git(s.root, "commit", "-m", "Set guidance");
 	const old = git(s.root, "rev-parse", "trunk");
 	await s.begin();
-	const spec = [
-		...checks,
-		{
-			id: "test",
-			timeoutMs: 5000,
-			argv: [
-				"sh",
-				"-ec",
-				'test -f .keel/checks.json; test "$(cat book)" = old; test "$PWD" != "$1"; test "$(git rev-parse --abbrev-ref HEAD)" = HEAD; git rev-parse HEAD > "$2"',
-				"proof",
-				s.root,
-				s.counter,
-			],
-		},
-	];
-	const file = JSON.stringify(spec, null, 2) + "\n";
+	const spec = [{ id: "test", timeoutMs: 5000, argv: ["false"] }];
+	const file = JSON.stringify(spec) + "\n";
+	const procedures = (await s.work()).procedures;
 	await upload(s, file);
 	const trunk = git(s.root, "rev-parse", "trunk");
-	assert.notEqual(trunk, old);
-	assert.equal((await s.build()).trunk, trunk);
-	assert.deepEqual((await s.build()).checks, spec);
+	const b = await s.build();
+	assert.equal(b.repo.trunkHead, trunk);
+	assert.equal(b.trunk, trunk);
+	assert.equal(b.head, trunk);
+	assert.equal(git(s.root, "rev-parse", b.branch), trunk);
+	assert.deepEqual(b.checks, spec);
+	assert.deepEqual((await s.work()).procedures, procedures);
 	assert.equal(
 		git(s.root, "show", "-s", "--format=%P%n%s", trunk),
 		`${old}\nchore(keel): add project checks`,
 	);
 	assert.equal(git(s.root, "diff", "--name-only", old, trunk), manifest);
 	assert.equal(await readFile(join(s.root, manifest), "utf8"), file);
-	assert.equal(await readFile(s.counter, "utf8"), `${trunk}\n`);
-	assert.match(
-		await s.messages(s.desk.id),
-		/Keel added \.keel\/checks.json: lint, test/,
-	);
-	await upload(s, file);
-	assert.match(
-		(await s.toolReplies("checks")).findLast((r) => r.isError)?.text ?? "",
-		/build.*started/i,
-	);
+	assert.equal(git(s.root, "status", "--porcelain"), "");
+
+	await upload(s, checksFile);
+	const reply = (await s.toolReplies("checks"))[0];
+	assert.ok(reply?.isError);
+	assert.match(reply.text, /build.*started/i);
+	assert.equal((await s.work()).checksFile, file);
 	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
 });
 
-test("checks can be added before the review and are reported in the review and hand-over", async (t) => {
+test("checks are replaceable without Git changes until approval; review and hand-over report the file", async (t) => {
 	const s = await setup(t, false);
 	const base = git(s.root, "rev-parse", "main");
 	await s.send(
@@ -470,21 +491,35 @@ test("checks can be added before the review and are reported in the review and h
 		idle,
 	);
 	await s.settle();
-	await upload(s);
-	const trunk = git(s.root, "rev-parse", "trunk");
-	assert.equal(git(s.root, "show", "-s", "--format=%P", trunk), base);
-	assert.equal(git(s.root, "rev-parse", "main"), base);
-	const added = `Keel added ${manifest}: lint (proven on ${base.slice(0, 7)}).`;
+	const first = JSON.stringify(checks.slice(0, 1));
+	for (const file of [first, checksFile]) {
+		await upload(s, file);
+		assert.equal((await s.toolReplies("checks"))[0]?.isError, false);
+		assert.equal((await s.work()).checksFile, file);
+		assert.deepEqual((await s.work()).procedures, []);
+		assert.equal(git(s.root, "branch", "--list", "trunk"), "");
+		assert.equal(git(s.root, "rev-parse", "main"), base);
+		assert.equal(git(s.root, "status", "--porcelain"), "");
+	}
 	await s.send(
 		s.desk.id,
 		"designer",
 		call("propose", { document: "Revise the book." }),
 	);
 	await s.settle();
-	assert.ok((await s.opened("design")).text.split("\n").includes(added));
+	assert.ok(
+		(await s.opened("design")).text
+			.split("\n")
+			.includes(
+				`Keel will add ${manifest}: lint, test if missing at build start.`,
+			),
+	);
 	await s.choice("design", "approve");
-	const b = await s.build();
-	assert.equal(b.trunk, trunk);
+	const trunk = git(s.root, "rev-parse", "trunk");
+	assert.equal(git(s.root, "show", "-s", "--format=%P", trunk), base);
+	assert.equal(git(s.root, "rev-parse", "main"), base);
+	assert.equal(git(s.root, "show", `trunk:${manifest}`), checksFile.trimEnd());
+	assert.equal((await s.build()).trunk, trunk);
 	const w = await s.assign("Revise the book");
 	const agent = await s.h.snapshot(AgentDoc, w.id, ctx);
 	assert.ok(
@@ -498,108 +533,28 @@ test("checks can be added before the review and are reported in the review and h
 	await s.coord("merge", { worker: "w1" });
 	s.providers.verifier!.setResponses([pass]);
 	await s.coord("finish", { report });
-	assert.ok((await s.opened("handover")).text.split("\n").includes(added));
+	assert.ok(
+		(await s.opened("handover")).text
+			.split("\n")
+			.includes(`Keel added ${manifest}: lint, test.`),
+	);
 });
 
-test("manifest errors and failed commands go to the designer without an owner decision", async (t) => {
+test("cancelling while the build waits for checks does not leave a live start", {
+	timeout: 15000,
+}, async (t) => {
 	const s = await setup(t, false);
 	await s.begin();
-	for (const [file, error] of [
-		["invalid JSON", /checks.json:.*SyntaxError/],
-		[JSON.stringify([...checks, ...checks]), /checks.json: duplicate id lint/],
-	] as const) {
-		await upload(s, file);
-		assert.match(
-			(await s.toolReplies("checks")).find((r) => r.isError)?.text ?? "",
-			error,
-		);
-	}
-	const base = git(s.root, "rev-parse", "main");
-	await upload(
-		s,
-		JSON.stringify([
-			{
-				id: "test",
-				argv: ["sh", "-c", "echo the-book-is-red >&2; false"],
-				timeoutMs: 5000,
-			},
-		]),
-	);
-	assert.match(await s.messages(s.desk.id), /test.*the-book-is-red/s);
+	await s.send(s.desk.id, "designer", call("request_cancel"));
+	await s.desk.waitForIdle(ctx);
+	await s.choice("cancel", "cancel");
+	assert.equal((await s.work()).delivery.at, "closed");
 	assert.equal(git(s.root, "branch", "--list", "trunk"), "");
-	assert.equal(git(s.root, "rev-parse", "main"), base);
-	assert.deepEqual((await s.work()).asked, {});
-	await upload(s);
-	assert.equal((await s.build()).trunk, git(s.root, "rev-parse", "trunk"));
 });
 
-async function until(ready: () => Promise<boolean>) {
-	for (let i = 0; i < 250; i++) {
-		if (await ready()) return;
-		await setTimeout(20);
-	}
-	assert.fail("timed out waiting for proof boundary");
-}
-for (const stale of ["closed", "superseded", "trunk moved"] as const) {
-	test(`a proof that finishes after its work is ${stale} cannot publish`, {
-		timeout: 15000,
-	}, async (t) => {
-		const s = await setup(t, false);
-		git(s.root, "branch", "trunk");
-		let expected = git(s.root, "rev-parse", "trunk");
-		await s.begin();
-		const marker = join(s.root, ".git", "proof-running");
-		const release = join(s.root, ".git", "proof-release");
-		const file = JSON.stringify([
-			{
-				id: "older",
-				timeoutMs: 10000,
-				argv: [
-					"sh",
-					"-ec",
-					'touch "$1"; until test -f "$2"; do sleep .02; done',
-					"proof",
-					marker,
-					release,
-				],
-			},
-		]);
-		await s.send(s.desk.id, "designer", submitChecks(file), idle, idle);
-		try {
-			await until(() =>
-				stat(marker).then(
-					() => true,
-					() => false,
-				),
-			);
-			if (stale === "closed") {
-				await s.send(s.desk.id, "designer", call("request_cancel"));
-				await s.desk.waitForIdle(ctx);
-				await s.choice("cancel", "cancel", undefined, false);
-				await until(async () => (await s.work()).delivery.at === "closed");
-			} else if (stale === "superseded") {
-				await s.send(
-					s.desk.id,
-					"designer",
-					submitChecks(JSON.stringify([{ ...checks[0], argv: ["false"] }])),
-					idle,
-					idle,
-				);
-				await until(async () => (await s.toolReplies("checks")).length === 2);
-			} else {
-				git(s.root, "commit", "--allow-empty", "-m", "Move the pinned tip");
-				git(s.root, "branch", "-f", "trunk", "main");
-				expected = git(s.root, "rev-parse", "trunk");
-			}
-		} finally {
-			await writeFile(release, "");
-		}
-		await s.settle();
-		assert.equal(git(s.root, "rev-parse", "trunk"), expected);
-		assert.doesNotMatch(await s.messages(s.desk.id), /Keel added/);
-	});
-}
-test("a restart after publishing the manifest completes the waiting start without replaying checks", async (t) => {
+test("a crash after publishing the checks commit resumes without committing twice", {
+	timeout: 30000,
+}, async (t) => {
 	const s = await setup(t, false, true);
 	await s.begin();
 	await s.h.close(ctx);
@@ -619,7 +574,8 @@ test("a restart after publishing the manifest completes the waiting start withou
 	const trunk = git(s.root, "rev-parse", "trunk");
 	await run("resume");
 	assert.equal(git(s.root, "rev-parse", "trunk"), trunk);
-	assert.equal(await readFile(s.counter, "utf8"), "proof\n");
+	assert.equal(git(s.root, "reflog", "show", "--format=%H", "trunk"), trunk);
+	await assert.rejects(readFile(s.counter, "utf8"), { code: "ENOENT" });
 });
 
 test("missing checks on the trunk Keel takes name its branch and commit", async (t) => {

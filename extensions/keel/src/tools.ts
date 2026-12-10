@@ -14,7 +14,7 @@ import { parseChecks, readChecks, requestChecks } from "./checks.ts";
 import { body } from "./guidance.ts";
 import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
-import { type RepoInfo, readRepo } from "./repo/index.ts";
+import { readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
@@ -209,7 +209,6 @@ function keelTool<P extends object, O>(
 }
 const words = str({ pattern: "\\S" });
 const checksArgs = obj({ file: str() });
-type ChecksObservation = { repo?: RepoInfo; invalid?: string };
 async function gitReference(ref: string, cwd: string) {
 	const match = /^git:([a-f0-9]{40}|[a-f0-9]{64}):(.+)$/.exec(ref);
 	if (match) {
@@ -311,30 +310,15 @@ export const tools = [
 			}
 		},
 	),
-	keelTool<typeof checksArgs, ChecksObservation>(
+	keelTool(
 		"checks",
-		"Submit .keel/checks.json as JSON text before the build starts. Keel proves it at the pinned commit and reports the result here.",
+		"Submit .keel/checks.json as JSON text before the build starts. Run the checks yourself first; see the checks playbook.",
 		checksArgs,
-		"Keel will report the project checks result here.",
-		({ file }, _c, _tx, observed) => {
+		"Project checks recorded for build start.",
+		({ file }) => {
 			const parsed = parseChecks(file);
 			if ("invalid" in parsed) throw new Refused(parsed.invalid);
-			if (!observed) throw Error("No project checks observation.");
-			if (observed.invalid) throw new Refused(observed.invalid);
-			return {
-				kind: "checks",
-				plan: observed.repo ? { repo: observed.repo, file } : null,
-			};
-		},
-		async (_a, cwd, branches): Promise<ChecksObservation> => {
-			try {
-				const repo = await readRepo(nodeExec, cwd, branches);
-				const checks = await readChecks(nodeExec, repo);
-				if ("missing" in checks) return { repo };
-				return "invalid" in checks ? { invalid: checks.invalid } : {};
-			} catch (error) {
-				return { invalid: String(error) };
-			}
+			return { kind: "checks", file };
 		},
 	),
 	keelTool(

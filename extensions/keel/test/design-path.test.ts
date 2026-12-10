@@ -34,7 +34,7 @@ import { entry, extension, options } from "../src/extension.ts";
 import { settings } from "../src/roles.ts";
 import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
 import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
-import { git, tempRepo } from "./fixtures/repo.ts";
+import { checkedRepo, git } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
 
 const call = (name: string, args: JsonObject) =>
@@ -194,7 +194,7 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 });
 
 test("reviews describe builder details without exposing them, including details-only revisions", async (t) => {
-	const { root } = await tempRepo(t);
+	const root = await checkedRepo(t);
 	const s = await setup(t, root);
 	const document = "# Format\nUse TSV.";
 	const first = "Retain all existing headers.";
@@ -591,7 +591,7 @@ test("Ground refuses ambiguous and the designer reaches review without asking th
 });
 
 test("Ground resolves exact immutable references before adopting", async (t) => {
-	const { root } = await tempRepo(t);
+	const root = await checkedRepo(t);
 	await symlink("book", join(root, "link"));
 	git(root, "add", "link");
 	git(root, "commit", "-m", "link");

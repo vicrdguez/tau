@@ -1,4 +1,5 @@
-import { arr, compile, int, obj, str } from "tau/schema";
+import { defineSignal } from "tau/durable";
+import { arr, compile, int, lit, obj, str } from "tau/schema";
 import { checksPath, type Exec, Git, oid } from "./repo/git.ts";
 import type { Check, RepoInfo } from "./repo/types.ts";
 
@@ -18,14 +19,13 @@ const missingAt = ({ branch, at }: ReturnType<typeof checksPin>) =>
 	`${checksPath} is missing from ${branch} at ${at.slice(0, 7)}.`;
 export const requestChecks = (repo: RepoInfo) =>
 	`${missingAt(checksPin(repo))} Read the checks playbook and submit the project's gate with checks({ file }).`;
-export const addedChecks = ({
-	ids,
-	at,
-}: {
-	ids: readonly string[];
-	at: string;
-}) =>
-	`Keel added ${checksPath}: ${ids.join(", ")} (proven on ${at.slice(0, 7)}).`;
+export const checksReady = defineSignal({
+	name: "keel.checks_ready",
+	version: 1,
+	schema: lit(true),
+});
+export const addedChecks = ({ ids }: { ids: readonly string[] }) =>
+	`Keel added ${checksPath}: ${ids.join(", ")}.`;
 
 export async function readChecks(
 	exec: Exec,

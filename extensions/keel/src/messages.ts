@@ -1,7 +1,7 @@
 import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
-import { addedChecks } from "./checks.ts";
+import { addedChecks, parseChecks } from "./checks.ts";
 import type { Action } from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
@@ -163,9 +163,17 @@ export async function reviewText(
 		id = prior?.decision ?? binding?.decision;
 	const changes = await designChanges(tx, previous, proposal);
 	const notes = id && (await feedback(tx, id));
+	const checks =
+		w.delivery.at === "unbuilt" && w.checksFile !== undefined
+			? parseChecks(w.checksFile)
+			: undefined;
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
-		w.checksAdded && addedChecks(w.checksAdded),
+		w.checksAdded
+			? addedChecks(w.checksAdded)
+			: checks &&
+				!("invalid" in checks) &&
+				`Keel will add .keel/checks.json: ${checks.map(({ id }) => id).join(", ")} if missing at build start.`,
 		await originText(tx, w.origin),
 		reviewGuidance(w),
 		await arenaSummary(tx, w),
@@ -339,7 +347,6 @@ export async function renderMessage(
 			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : "Routed to this build"}.\n${m.note}`;
 		case "filed":
 		case "checks_needed":
-		case "checks_finished":
 			return m.text;
 		case "assign": {
 			const worker =

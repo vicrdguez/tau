@@ -7,7 +7,7 @@ export async function manifestCommit(
 	key: string,
 	file: string,
 ) {
-	// Create a candidate from Git objects, not an index that checks can edit.
+	// Create the commit from Git objects without touching a checkout.
 	// Preserve every entry except the new manifest, including other .keel files.
 	const keel = await g.output("ls-tree", "-z", at, "--", ".keel");
 	const subtree = /^040000 tree ([0-9a-f]+)\t\.keel\0$/.exec(keel);

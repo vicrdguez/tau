@@ -148,9 +148,10 @@ export type Delivery =
 	| { at: "unbuilt" }
 	| {
 			at: "starting";
-			step: "starting" | "checks" | "creating" | "blocked";
+			step: "starting" | "creating" | "blocked";
 			run: number;
 	  }
+	| { at: "starting"; step: "checks"; run: number; task: TaskId }
 	| { at: "build"; build: Build }
 	| { at: "verify"; build: Build; run: number; verifier: ConversationId | null }
 	| {
@@ -180,8 +181,8 @@ export type Work = {
 	name: string;
 	origin?: Origin;
 	lastReview?: DecisionId;
-	checksRun?: { n: number; publishing?: true } | null;
-	checksAdded?: { ids: string[]; at: Sha };
+	checksFile?: string;
+	checksAdded?: { ids: string[] };
 	guidance: { role: Role; kind: GuidanceKind; name: string }[];
 	seq: number;
 	started: number;

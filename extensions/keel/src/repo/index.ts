@@ -12,7 +12,7 @@ import {
 	report,
 	success,
 } from "./git.ts";
-import { integrate, landingCommit, prove } from "./integrate.ts";
+import { integrate, landingCommit } from "./integrate.ts";
 import { manifestCommit } from "./project-checks.ts";
 import type {
 	PublishResult,
@@ -150,40 +150,21 @@ export function converge(
 			case "merge_item":
 			case "take_trunk":
 				return integrate(g, repo, op);
-			case "prove_checks": {
-				const at = await g.head(repo.trunk);
-				if (at !== repo.trunkHead) moved(at);
-				if (at === null) {
-					const base = await g.head(repo.base);
-					if (base !== repo.baseHead) moved(base);
-				}
-				const sha = await manifestCommit(
+			case "publish_checks": {
+				const target = await manifestCommit(
 					g,
-					at ?? repo.baseHead,
+					repo.trunkHead ?? repo.baseHead,
 					op.key,
 					op.file,
 				);
-				return prove(
-					g,
-					repo,
-					{
-						kind: "checkout",
-						key: op.key,
-						path: layout.integration(repo, op.work, op.key),
-						sha,
-					},
-					op.checks,
-				);
-			}
-			case "publish_checks": {
 				const at = await g.head(repo.trunk);
-				const published = at === op.target;
+				const published = at === target;
 				if (!published && at !== repo.trunkHead) moved(at);
 				const reason = await advanceTrunk(
 					g,
 					repo.trunk,
 					repo.trunkHead,
-					op.target,
+					target,
 					op.key,
 					published,
 					repo.trunkHead === null
@@ -192,7 +173,7 @@ export function converge(
 				);
 				return reason
 					? { kind: "landing_blocked", reason }
-					: { kind: "landed", sha: op.target };
+					: { kind: "landed", sha: target };
 			}
 			case "prepare_landing": {
 				const sha = await landingCommit(g, op.landing);
