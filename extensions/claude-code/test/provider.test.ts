@@ -11,7 +11,7 @@ const context = {
 		{ role: "user" as const, content: "go", timestamp: 1 },
 	],
 };
-test("catalog rereads Anthropic aliases; subscription cost is zero", () => {
+test("catalog rereads Anthropic aliases with their own context windows; subscription cost is zero", () => {
 	const base = fauxProvider().models[0];
 	let id = "old";
 	const p = claudeCode({
@@ -36,7 +36,7 @@ test("catalog rereads Anthropic aliases; subscription cost is zero", () => {
 				models[0]!.id,
 				models[0]!.contextWindow,
 			],
-			["claude-code", "claude-code", id, 200000],
+			["claude-code", "claude-code", id, 1000000],
 		);
 		assert.deepEqual(Object.values(models[0]!.cost), [0, 0, 0, 0]);
 	}

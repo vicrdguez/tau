@@ -29,7 +29,7 @@ To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as t
 {"allowedHosts": ["tau.example.com"]}
 ```
 
-Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings. Tau refuses to start if it cannot read the file or the config is invalid.
+Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings, and `contextWindows` is an optional object. Tau refuses to start if it cannot read the file or the config is invalid.
 
 ### Hide models from the list
 
@@ -40,6 +40,16 @@ To hide all Anthropic API models from the `models` list, add `excludeModels` to 
 ```
 
 Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. You can still select hidden models with `create` and `setModel`. Restart Tau to apply changes.
+
+### Override a model's context window
+
+Compaction thresholds follow each model's context window. To replace a catalog value, add `contextWindows` to `~/.tau/config.json`:
+
+```json
+{"contextWindows": {"openai/gpt-6.2-sol": 500000}}
+```
+
+Each key is an exact `provider/modelId` and each value is a positive integer of tokens. The value applies to the bundled catalog and to `pi.dev` updates. It does not apply to Radius or to extension providers. Restart Tau to apply changes.
 
 ### Launch the server from code
 
