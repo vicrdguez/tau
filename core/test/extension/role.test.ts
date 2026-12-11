@@ -19,6 +19,7 @@ import {
 	MemoryStorage,
 	ReadAfterWrite,
 } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj } from "@earendil-works/pi-schema";
 import { type RoleSettings, role } from "tau";
 import { builtInExtensions } from "../../src/host/catalogue.js";
@@ -219,14 +220,16 @@ test("role model and tool selection reach requests; only open roles gain later d
 			),
 		context,
 	);
+	const codingRead = CodingTools.tools?.find((tool) => tool.name === "read");
+	assert.ok(codingRead);
 	const closed = await h.commit(
 		(tx) =>
 			role(
 				tx,
 				{
 					model: { provider: "kit", modelId: "chosen" },
-					extensions: [workflow, coding],
-					tools: [read],
+					extensions: [workflow, CodingTools],
+					tools: [codingRead],
 					cwd,
 					instructions: "Review the change.",
 				},

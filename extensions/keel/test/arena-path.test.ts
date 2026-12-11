@@ -354,13 +354,26 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 			/<\/rules>[\s\S]*<agents-md>[\s\S]*Respect the library catalog\./,
 		);
 		if (judge) {
-			assert.match(
-				prompt,
-				/<tools>\n- read: Read file contents\n- codemode: Run JavaScript that calls other tools\nAdditional tools may be available\.\n<\/tools>/,
+			assert.equal(
+				prompt.match(/<tools>[\s\S]*?<\/tools>/)?.[0],
+				`<tools>
+- read: Read file contents
+- judge: Score lettered candidates and recommend a base
+- principle: Read a principle by name
+- playbook: Read a playbook by name
+- codemode: Run JavaScript that calls other tools
+Additional tools may be available.
+</tools>`,
 			);
-			assert.match(
-				prompt,
-				/<rules>\n- Use read to examine files instead of cat or sed\.\n- Use codemode to batch independent tool calls \(Promise\.allSettled\), chain them, or filter large output, instead of many separate calls\.\n- Be concise in your responses\n- Show file paths clearly when working with files\n<\/rules>/,
+			assert.equal(
+				prompt.match(/<rules>[\s\S]*?<\/rules>/)?.[0],
+				`<rules>
+- Use read to examine files instead of cat or sed.
+- Use playbook and principle to read guidance from the keel-guidance index before you apply it.
+- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
+- Be concise in your responses
+- Show file paths clearly when working with files
+</rules>`,
 			);
 		}
 	}

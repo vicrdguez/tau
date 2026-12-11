@@ -12,9 +12,10 @@ import {
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, wrapTool } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj } from "@earendil-works/pi-schema";
+import { defineTool } from "tau/durable";
 import { Codemode } from "../../src/host/catalogue.js";
 import { gate, modules, Search } from "./extensions.js";
 import { newHome, type Running, start, until } from "./helpers.js";
@@ -360,6 +361,87 @@ test("relative workflow selection keeps the prompt built-ins and describes only 
 			);
 		});
 	}
+});
+
+test("the prompt describes only offered tools, in offered order", async (t) => {
+	const sharedRule = "Use check_notes and write to keep notes current.";
+	const checkNotes = defineTool({
+		name: "check_notes",
+		description: "Check notes.",
+		parameters: obj({}),
+		promptSnippet: "Review the project notes",
+		promptGuidelines: [sharedRule],
+		execute: async () => ({ output: [] }),
+	});
+	const write = defineTool({
+		name: "write",
+		description: "Write a project note.",
+		parameters: obj({}),
+		promptGuidelines: [sharedRule, "Use write to record a project note."],
+		execute: async () => ({ output: [] }),
+	});
+	const hidden = defineTool({
+		name: "archive_notes",
+		description: "Archive notes.",
+		parameters: obj({}),
+		promptSnippet: "Archive completed notes",
+		promptGuidelines: ["Use archive_notes for completed notes."],
+		execute: async () => ({ output: [] }),
+	});
+	const read = CodingTools.tools?.find((tool) => tool.name === "read");
+	assert.ok(read);
+	const notes = defineExtension({
+		name: "notes",
+		tools: [checkNotes, write, hidden],
+		wraps: [wrapTool(checkNotes, (tool) => ({ ...tool }))],
+	});
+	const s = await start({
+		source: () => ({
+			modules: {
+				notes: {
+					extension: notes,
+					entry: {
+						model: { provider: "faux", modelId: "a" },
+						extensions: { add: [notes] },
+						modelTools: [read, checkNotes, write],
+					},
+				},
+			},
+			failures: [],
+		}),
+	});
+	t.after(() => s.close());
+	await project(s, ["notes"]);
+	const conversation = await create(s, { workflow: "notes" });
+	s.faux.setResponses([record(fauxAssistantMessage("ok"))]);
+	const count = seen.length;
+	assert.equal((await send(s, conversation, "check notes")).status, 200);
+	await idle(s, conversation);
+	assert.equal(seen.length, count + 1);
+	assert.deepEqual(seen.at(-1)?.tools, [
+		"check_notes",
+		"codemode",
+		"read",
+		"write",
+	]);
+	const prompt = currentPrompt();
+	await t.test("snippets", () => {
+		assert.deepEqual(block(prompt, "tools"), [
+			"- read: Read file contents",
+			"- check_notes: Review the project notes",
+			"- codemode: Run JavaScript that calls other tools",
+			"Additional tools may be available.",
+		]);
+	});
+	await t.test("guidelines", () => {
+		assert.deepEqual(block(prompt, "rules"), [
+			"- Use read to examine files instead of cat or sed.",
+			`- ${sharedRule}`,
+			"- Use write to record a project note.",
+			"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+			...generalRules,
+		]);
+	});
 });
 
 test("the prompt shows the agent working directory and reads only its current AGENTS.md", async (t) => {
