@@ -14,6 +14,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { compile, type Schema } from "@earendil-works/pi-schema";
+import { withRequiredBuiltIns } from "../host/catalogue.js";
 import type { OptionCheck } from "../host/index.js";
 import { parseModelChoice } from "../host/model-choice.js";
 import { fitName } from "../store/names.js";
@@ -29,7 +30,7 @@ export async function role(
 	ownership: ConversationOwnership,
 ): Promise<ConversationId> {
 	const { id } = await tx.createConversation({ ownership });
-	await configure(tx, id, settings);
+	await configure(tx, id, withRequiredBuiltIns(settings));
 	return id;
 }
 

@@ -66,7 +66,7 @@ The stock launcher restores the built-in model catalogs without network access b
 1. It loads extensions and prepares the Tau home.
 2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
 3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
-4. It finds the event log, installs the built-in `coding-tools`, `codemode`, and `agents-md` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
+4. It finds the event log, installs the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
 5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
 
 A repeated `bind` can finish opening a store that has no project record. A project extension absent at startup is not installed, so its tasks cannot run until its code is available.
@@ -157,7 +157,7 @@ If a provider refresh fails, that provider keeps its last known catalog. The ref
 
 A paired device can `rename` a conversation, even during a run. The [name rules](primitives.md#conversation-names) allow extensions to supply a missing name but never replace one. Both `conversations` and `open` omit `name` when the conversation is unnamed. Clients may then show their own fallback.
 
-A conversation can use the [default or an explicit extension selection](extensions.md#agent-selection).
+Every new conversation starts its system prompt with Tau's coding assistant introduction and guidance for the tools offered to the model. The prompt also includes the working directory's `AGENTS.md` if present. The [extension selection](extensions.md#agent-selection) cannot remove these built-ins or codemode.
 
 `conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
 

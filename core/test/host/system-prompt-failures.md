@@ -1,0 +1,11 @@
+# System prompt failure modes
+
+- The model receives no Tau preamble, or the base prompt follows codemode, `AGENTS.md`, an extension section, or agent instructions.
+- A tool snippet or rule appears for a tool not offered to the model, or is missing for a documented tool that is offered. An empty tools list omits `(none)`.
+- The bash file-operations rule appears when the agent has a `grep`, `find`, or `ls` tool, or is missing when bash is offered without any of those tools.
+- A general rule is missing, or the tool rules are not deduplicated and ordered by the offered tools.
+- An explicit selection passed to `role()` or a relative removal passed to host creation leaves the agent without the base prompt or its working directory's `AGENTS.md`.
+- A project removes the base prompt extension, or an external extension takes its reserved name.
+- A closed selection omitting codemode, or a relative selection removing it, leaves the model without the codemode tool, section, or rule. An explicit tool filter keeps the codemode tool but drops the nested tool that backs `models.classify`.
+- Guaranteeing codemode also adds unrelated coding tools to a closed role.
+- Keel's closed seats, judge, or challenger lose the base prompt or `AGENTS.md` when Keel stops selecting `agents-md` itself. The judge lacks codemode or its rule, or receives `bash`, `edit`, or `write` tools or guidance.
