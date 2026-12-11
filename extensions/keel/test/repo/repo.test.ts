@@ -449,26 +449,121 @@ test("landing cannot advance trunk underneath a worktree rebasing it", async (t)
 		message: "squash",
 	};
 	const target = await f.prepare(p);
-	is(await f.run({ ...p, kind: "land", target }), "occupied");
+	const refusal = await f.run({ ...p, kind: "land", target });
+	is(refusal, "landing_blocked");
+	assert.ok(refusal.reason.includes(other), refusal.reason);
+	assert.match(refusal.reason, /rebase.*retry/);
 	assert.equal(git(f.root, "rev-parse", "trunk"), trunk);
 });
-test("a foreign checkout of the build or trunk prevents CAS even at the expected commit", async (t) => {
+test("a foreign checkout of the build prevents CAS even at the expected commit", async (t) => {
 	const f = await fixture(t);
 	const merge = await f.item();
 	const other = join(f.root, "other");
 	git(f.root, "worktree", "add", other, f.branch);
 	is(await f.run(merge), "occupied");
-	git(other, "switch", "trunk");
+	assert.equal(git(other, "rev-parse", "HEAD"), f.base);
+});
+
+test("landing resumes after CAS and updates the linked checkout just once", async (t) => {
+	const f = await fixture(t);
+	const merge = await f.item();
+	const other = join(f.root, "owner checkout");
+	git(f.root, "worktree", "add", other, "trunk");
+	await writeFile(join(other, "scratch"), "keep");
 	const plan = {
 		key: "land",
 		expectedTrunk: f.base,
 		combined: merge.item,
 		message: "land",
 	};
-	const sha = await f.prepare(plan);
-	is(await f.run({ kind: "land", ...plan, target: sha }), "occupied");
-	assert.equal(git(other, "rev-parse", "HEAD"), f.base);
+	const target = await f.prepare(plan);
+	const land = { ...plan, target, kind: "land" } as const;
+	const stopped = Error("simulated runner loss after ref advance");
+	await assert.rejects(
+		f.run(land, async (argv, cwd, options) => {
+			const result = await nodeExec(argv, cwd, options);
+			if (
+				argv.includes("update-ref") &&
+				argv.includes("refs/heads/trunk") &&
+				result.code === 0
+			)
+				throw stopped;
+			return result;
+		}),
+		(error) => error === stopped,
+	);
+	assert.equal(git(other, "rev-parse", "HEAD"), target);
+	assert.equal(git(other, "show", ":book"), "old");
+	assert.equal(await readFile(join(other, "book"), "utf8"), "old\n");
+
+	const landed = { kind: "landed", sha: target };
+	assert.deepEqual(await f.run(land), landed);
+	assert.deepEqual(await f.run(land), landed);
+	assert.equal(git(other, "status", "--porcelain"), "?? scratch");
+	assert.equal(await readFile(join(other, "book"), "utf8"), "new\n");
+	assert.equal(await readFile(join(other, "scratch"), "utf8"), "keep");
+	assert.equal(git(other, "rev-parse", "trunk@{1}"), f.base);
+	assert.equal(git(other, "rev-parse", "main"), f.base);
 });
+
+for (const state of ["merge", "bisect"] as const) {
+	test(`landing refuses a trunk checkout with ${state} in progress`, async (t) => {
+		const f = await fixture(t);
+		const merge = await f.item();
+		git(f.root, "switch", "trunk");
+		const plan = {
+			key: "land",
+			expectedTrunk: f.base,
+			combined: merge.item,
+			message: "land",
+		};
+		const target = await f.prepare(plan);
+		if (state === "merge")
+			git(f.root, "merge", "--no-ff", "--no-commit", merge.item);
+		else git(f.root, "bisect", "start", "--no-checkout", merge.item, f.base);
+		const refusal = await f.run({ ...plan, kind: "land", target });
+		is(refusal, "landing_blocked");
+		assert.ok(refusal.reason.includes(f.root), refusal.reason);
+		assert.match(refusal.reason, new RegExp(state + ".*retry"));
+		assert.equal(git(f.root, "rev-parse", "trunk"), f.base);
+	});
+}
+
+for (const ignored of [false, true]) {
+	test(`landing keeps ${ignored ? "an ignored" : "an untracked"} file in the incoming tree's way`, async (t) => {
+		const f = await fixture(t);
+		const merge = await f.item();
+		const file = "draft notes";
+		await writeFile(join(f.worker.path, file), "incoming");
+		git(f.worker.path, "add", "--", file);
+		git(f.worker.path, "commit", "-m", "add notes");
+		const candidate = {
+			...merge,
+			item: git(f.worker.path, "rev-parse", "HEAD") as Sha,
+		};
+		const verified = await f.run(candidate);
+		is(verified, "merged");
+		const plan = {
+			key: "land",
+			expectedTrunk: f.base,
+			combined: verified.sha,
+			message: "land",
+		};
+		const target = await f.prepare(plan);
+		git(f.root, "switch", "trunk");
+		if (ignored)
+			await writeFile(join(f.repo.commonDir, "info/exclude"), file + "\n");
+		await writeFile(join(f.root, file), "private notes");
+		const refusal = await f.run({ ...plan, kind: "land", target });
+		is(refusal, "landing_blocked");
+		assert.equal(
+			refusal.reason,
+			`Move or delete "${file}" in ${f.root}, then retry.`,
+		);
+		assert.equal(git(f.root, "rev-parse", "trunk"), f.base);
+		assert.equal(await readFile(join(f.root, file), "utf8"), "private notes");
+	});
+}
 test("symbolic trunk cannot redirect a landing to main", async (t) => {
 	const f = await fixture(t);
 	const merge = await f.item();
@@ -522,109 +617,7 @@ test("publish refuses a different attached branch at the same worker commit", as
 	assert.equal((await f.publish()).kind, "occupied");
 });
 
-test("publish lists only committed changes in the project principles and playbooks directories", async (t) => {
-	const f = await fixture(t);
-	const principles = ".keel/principles";
-	const playbooks = ".keel/playbooks/nested";
-	await writeFiles(f.root, {
-		[`${principles}/removed.md`]: "original\n",
-		[`${principles}/unchanged.md`]: "original\n",
-		[`${playbooks}/updated.md`]: "original\n",
-	});
-	git(f.root, "add", ".keel");
-	git(f.root, "commit", "-m", "owner policy");
-	const publish = await f.startWorker(await readRepo(nodeExec, f.root));
-	const { path } = f.worker;
-	await writeFiles(path, {
-		[`${playbooks}/updated.md`]: "revised\n",
-		[`${principles}/added.md`]: "new principle\n",
-		".keel/principles.md": "not in the directory\n",
-		".keel/verify.sh": "unrelated verification asset\n",
-		book: "new edition\n",
-	});
-	git(path, "rm", `${principles}/removed.md`);
-	git(path, "add", "-A");
-	git(path, "commit", "-m", "change policy and the book");
-	const result = await publish();
-	assert.equal(result.kind, "ok");
-	assert.deepEqual(result.changedPolicyFiles, [
-		`${playbooks}/updated.md`,
-		`${principles}/added.md`,
-		`${principles}/removed.md`,
-	]);
-});
-test("publish reports added and changed policy directory symlinks without following their targets", async (t) => {
-	const f = await fixture(t);
-	await mkdir(join(f.root, ".keel"));
-	await mkdir(join(f.root, "docs"));
-	await writeFile(join(f.root, "docs/guide.md"), "owner policy\n");
-	await symlink("../docs", join(f.root, ".keel/playbooks"));
-	git(f.root, "add", ".keel", "docs");
-	git(f.root, "commit", "-m", "owner files");
-	const publish = await f.startWorker(await readRepo(nodeExec, f.root));
-	const { path } = f.worker;
-	await symlink("../docs", join(path, ".keel/principles"));
-	await rm(join(path, ".keel/playbooks"));
-	await symlink("../docs/.", join(path, ".keel/playbooks"));
-	await writeFile(join(path, "docs/guide.md"), "new policy\n");
-	git(path, "add", "-A");
-	git(path, "commit", "-m", "add and change links and edit their target");
-	const result = await publish();
-	assert.equal(result.kind, "ok");
-	assert.deepEqual(result.changedPolicyFiles, [
-		".keel/playbooks",
-		".keel/principles",
-	]);
-});
-test("publish reports policy paths regardless of case, without matching neighboring paths", async (t) => {
-	const f = await fixture(t);
-	const publish = await f.startWorker();
-	const files = [".KEEL/PlayBooks/guide.md", ".KEEL/PRINCIPLES/nested/rule.md"];
-	const { path } = f.worker;
-	await writeFiles(
-		path,
-		Object.fromEntries(
-			[...files, ".KEEL/Principles-old/rule.md"].map((name) => [
-				name,
-				"guide\n",
-			]),
-		),
-	);
-	git(path, "add", "-A");
-	git(path, "commit", "-m", "add policy and a neighboring file");
-	const result = await publish();
-	assert.equal(result.kind, "ok");
-	assert.deepEqual(result.changedPolicyFiles, [...files].sort());
-});
-test("publish lists both in-scope rename paths and only the in-scope side of crossing renames", async (t) => {
-	const f = await fixture(t);
-	const principles = ".keel/principles";
-	const playbooks = ".keel/playbooks";
-	const renamed = `${principles}/old title\nwith a newline.md`;
-	await writeFiles(f.root, {
-		[renamed]: "Rename between policy directories\n",
-		[`${principles}/moved out.md`]: "Leave policy\n",
-		"outside.md": "Enter policy\n",
-	});
-	git(f.root, "add", ".");
-	git(f.root, "commit", "-m", "pre-existing files");
-	const publish = await f.startWorker(await readRepo(nodeExec, f.root));
-	const { path } = f.worker;
-	await mkdir(join(path, playbooks));
-	git(path, "mv", renamed, `${playbooks}/new title.md`);
-	git(path, "mv", `${principles}/moved out.md`, "retired.md");
-	git(path, "mv", "outside.md", `${principles}/moved in.md`);
-	git(path, "commit", "-m", "move policy files");
-	const result = await publish();
-	assert.equal(result.kind, "ok");
-	assert.deepEqual(result.changedPolicyFiles, [
-		`${playbooks}/new title.md`,
-		`${principles}/moved in.md`,
-		`${principles}/moved out.md`,
-		renamed,
-	]);
-});
-test("publish compares against the build the worker took, excluding sibling changes but including its own deletion", async (t) => {
+test("publish compares against the build the worker took, excluding sibling changes", async (t) => {
 	const f = await fixture(t);
 	const item = await f.item();
 	const encode = {
@@ -651,13 +644,6 @@ test("publish compares against the build the worker took, excluding sibling chan
 		git(f.root, "diff", "--name-only", unchanged.base, unchanged.sha),
 		"book",
 	);
-	assert.deepEqual(unchanged.changedPolicyFiles, []);
-	git(f.worker.path, "rm", policy);
-	git(f.worker.path, "commit", "-m", "remove the playbook");
-	const deleted = await f.publish();
-	assert.equal(deleted.kind, "ok");
-	assert.equal(deleted.base, merged.sha);
-	assert.deepEqual(deleted.changedPolicyFiles, [policy]);
 });
 test("a correction compares with the build and pinned trunk it took, reporting its own edits", async (t) => {
 	const f = await fixture(t);
@@ -684,14 +670,10 @@ test("a correction compares with the build and pinned trunk it took, reporting i
 	git(f.root, "commit", "--allow-empty", "-m", "trunk advances again");
 	const result = await readPublishable(nodeExec, f.repo, f.worker, trunk);
 	assert.equal(result.kind, "ok");
-	assert.deepEqual(result.changedPolicyFiles, [own]);
 	assert.equal(
 		git(f.root, "diff", "--name-only", result.base, result.sha),
 		`${own}\nbook`,
 	);
-	const unpinned = await f.publish();
-	assert.equal(unpinned.kind, "ok");
-	assert.deepEqual(unpinned.changedPolicyFiles, [own, inherited]);
 });
 test("git ignores inherited redirection/config, replacement refs and a graft at publish", async (t) => {
 	const f = await fixture(t);
@@ -772,19 +754,6 @@ test("merge and take-trunk survive integration creation and build CAS on both si
 	assert.match(merged.checks[0]!.tail, /proved/);
 	assert.equal(git(f.root, "rev-parse", f.branch), merged.sha);
 	assert.equal(git(f.root, "rev-parse", merged.sha + "^2"), merge.item);
-	const take = {
-		kind: "take_trunk",
-		key: "take:1",
-		integration: layout.integration(f.repo, "42", "take:1"),
-		build: f.branch,
-		expected: merged.sha,
-		trunk: f.base,
-		checks: [],
-	} as const;
-	const same = await f.run(take);
-	is(same, "combined");
-	assert.equal(same.sha, merged.sha);
-	assert.deepEqual(await f.run(take), same);
 	git(f.root, "switch", "trunk");
 	await writeFile(join(f.root, "tick"), "new\n");
 	git(f.root, "add", "tick");
@@ -793,12 +762,14 @@ test("merge and take-trunk survive integration creation and build CAS on both si
 	const trunk = (await readRepo(nodeExec, f.root)).trunkHead!;
 	const other = await prove("take.log", "tick");
 	const combine = {
-		...take,
+		kind: "take_trunk",
 		key: "take:2",
 		integration: layout.integration(f.repo, "42", "take:2"),
+		build: f.branch,
+		expected: merged.sha,
 		trunk,
 		checks: other.checks,
-	};
+	} as const;
 	const combined = await interrupted(
 		(e) => f.run(combine, e),
 		[
@@ -932,33 +903,6 @@ test("untracked proof output does not change the candidate or prevent replay and
 	assert.deepEqual(await f.run(plan), result);
 	assert.equal(git(f.root, "rev-parse", f.branch), result.sha);
 	await f.cleanIntegration(op, result.sha);
-});
-test("project principle and verifier playbook bytes come from the planned commit, not an external symlink", async (t) => {
-	const f = await fixture(t);
-	const paths = [".keel/principles/risk.md", ".keel/playbooks/verify.md"];
-	for (const p of paths) {
-		await mkdir(join(f.root, dirname(p)), { recursive: true });
-		await writeFile(join(f.root, p), "# " + p + "\n");
-	}
-	await symlink("/etc/passwd", join(f.root, ".keel/principles/outside.md"));
-	git(f.root, "add", ".keel");
-	git(f.root, "commit", "-m", "owner prose");
-	const repo = await readRepo(nodeExec, f.root);
-	is(await converge(nodeExec, repo, f.start), "started");
-	const w = await converge(nodeExec, repo, {
-		...f.worker,
-		base: repo.baseHead,
-	});
-	is(w, "worktree");
-	assert.deepEqual(w.principles, [
-		{ name: "risk", body: "# .keel/principles/risk.md\n" },
-	]);
-	const c = await converge(nodeExec, repo, {
-		...f.checkout,
-		sha: repo.baseHead,
-	});
-	is(c, "checkout");
-	assert.equal(c.playbook, "# .keel/playbooks/verify.md\n");
 });
 test("landing prepares the exact reviewable commit then survives a lost CAS result, with no witness ref", async (t) => {
 	const f = await fixture(t);

@@ -27,6 +27,10 @@ function prose<const S extends readonly string[]>(
 	file: string,
 	slots: S,
 ): (facts: { [K in S[number]]: string }) => string;
+function conversationName(reader: Pick<Harness, "snapshot">, id: ConversationId, context: Context): Promise<string | undefined>;
+function conversationName(tx: Tx, id: ConversationId): Promise<string | undefined>;
+function setConversationName(tx: Tx, id: ConversationId, text: string): Promise<void>;
+function proposeConversationName(runtime: Pick<TaskRuntime, "entries" | "agent" | "models" | "now" | "signal">, context: Context, options?: { model?: ModelRef }): Promise<string | undefined>;
 function role(
 	tx: Tx,
 	settings: RoleSettings,
@@ -39,6 +43,8 @@ function role(
 Call `prose` at module scope to read and check a template before rendering a section. The declared slots must match the `{{name}}` placeholders in the file. The returned function substitutes each placeholder once without escaping or interpreting the inserted text.
 
 `role` creates and configures a conversation in the caller's transaction. Its settings require a model and an extension selection. Supplied settings do not clear inherited settings in task-owned conversations.
+
+For a rule that compares fields, pass `options(name, schema, check)`. The check receives the whole JSON object with schema defaults filled in. It must handle missing or invalid fields and return errors as `{ path, message }` with JSON Pointer paths (for example, `/trunk`). Do not throw for a validation failure or include secret values in errors. Both `read` and the host enforce the check. The host reports its errors on option reads and rejects violating patches before calling `set`.
 
 Mark a secret string with `format: "secret"`. The host returns `true` for a set top-level secret instead of its value. The extension's `set` owns storage. The `options` helper stores secrets in the project store, not a separate vault, so the store and its backups contain secrets in plain text. Read secrets when needed and keep them out of tool results, entries, events, sections, errors, and logs.
 
@@ -59,23 +65,36 @@ export const providers = (catalog: ModelCatalog): readonly Provider[] => [
 
 In this example, `createProxyProvider` is part of your extension. Its `getModels` calls the supplied function and sets each returned model's `provider` field to the proxy's ID. Read the catalog inside `getModels` so the provider sees changes after a refresh.
 
+Keel can show a provider's explanation in a decision when a run fails. On the failed assistant message, add a `user_facing_error` diagnostic with a string in `details.explanation`. Use only text intended for the operator. Keep private reasoning, tokens, and raw provider payloads out of this field. The durable runner uses `errorMessage`, not this diagnostic, to decide whether to retry or compact.
+
 Clients can select a model as `providerId/modelId` without adding the extension to the project. To remove a provider on reload, omit it from the returned array. See the [host reference](host.md#options) for provider ID rules.
 
 ## Agent selection
 
-The project default contains the built-in `coding-tools` and `codemode` extensions and available project extensions without `entry`. A workflow is not part of the default.
+The project default contains the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and available project extensions without `entry`. A workflow is not part of the default.
 
 | Agent selection | Extensions received |
 | --- | --- |
 | No selection | Project default |
-| Open role with `{ add, remove }` | Project default adjusted by the role |
-| Closed role with an exact list | Exactly the listed extensions |
+| Open role with `{ add, remove }` | Project default adjusted by the role, keeping `system-prompt`, `codemode`, and `agents-md` |
+| Closed role with an exact list | The listed extensions plus `system-prompt`, `codemode`, and `agents-md` |
 
 An open role follows changes to the default on its next model request. An in-flight request keeps its selection. A closed role does not acquire extensions added to the project.
 
 If a role must exclude particular tools, select both its extensions and tools exactly. An open role must remove the other roles' tools from its own extension by name. A prompt section must check its intended audience because a tool filter does not hide sections.
 
-A closed role gets codemode only if it lists `Codemode` from `tau/durable` in its extensions and all of `Codemode.tools` in its tools. Listing only the `codemode` tool leaves `models.classify` unavailable inside scripts.
+Tau gives every new agent a base system prompt with an introduction, guidance for tools offered to the model, and general response rules. The prompt ends with a `<cwd>` block if the agent has a working directory. The base prompt comes before other sections and role instructions. Tau also includes `AGENTS.md` from the agent's working directory if present. It does not search parent directories.
+
+Tau keeps the `codemode` tool and its nested model tools in every agent's tool selection, including closed roles. Closed roles still choose which coding tools (`read`, `bash`, `edit`, and `write`) to offer.
+
+### Describe tools in the system prompt
+
+When you call `defineTool` from `tau/durable`, you can set either or both fields:
+
+- `promptSnippet` is a one-line description for the `<tools>` list. Tau adds the tool name.
+- `promptGuidelines` is an array of strings. Tau adds each string as a bullet in `<rules>`, even if the tool has no snippet.
+
+Only tools offered to the model contribute snippets or guidelines. Tau follows offered tool order and lists identical guidelines once. Guidelines are flat, with no heading for each tool. Name the tool in each guideline. Write "Use my_tool when ...", not "Use this tool ...".
 
 ### Decision models in codemode
 
@@ -100,6 +119,12 @@ return result.answers.duplicate.probability;
 ```
 
 ## Author rules
+
+### Name conversations without delaying input
+
+Read a name through a harness, hook API, or runtime snapshot. Inside a commit, use the transaction overload instead. It reads a document draft and can initialize an empty slot. Use `setConversationName` to fill that slot. Only the host can replace a name.
+
+For a model proposal after a run, return a hook task that enqueues a conversation-owned background task. Do not await inference in the hook or its foreground task. The background task calls `proposeConversationName` outside its commit and writes a defined result in its own commit. The helper uses the task runtime's `entries`, `agent`, `models`, `signal`, and `now`. It reads the first 20 transcript entries, including inputs with custom entry kinds. It sends only the first user message's leading text (up to 2,000 scalars) to the specified model or the conversation's model. Missing text or unsuccessful inference returns `undefined`; a storage failure propagates.
 
 ### Keep module loading free of side effects
 
@@ -131,6 +156,8 @@ Read options at use and persist the values that external effects depend on becau
 
 ### Create and submit to conversations in order
 
+When updating an extension from pi-durable 1.5.2, rename `submit(tx, draft)` to `admit(tx, draft)` and import `hookTask` instead of `runEndTask` from `tau/durable`. Outside a transaction, keep using `submit(draft, context)`.
+
 Build submissions from stored causes and use the cause ID as `requestId`. A rerun must not submit different or duplicate input. Name a newly dispatched conversation in its event so clients have its ID to join the agent.
 
 Create and configure a conversation in one commit, then submit its first input in a later commit. Submission cannot follow the conversation table write in the same commit. To submit to an existing role, obtain its handle before the commit, then configure it before submitting:
@@ -139,7 +166,7 @@ Create and configure a conversation in one commit, then submit its first input i
 const handle = await runtime.conversation(conversationId, context);
 await runtime.commit(async tx => {
 	await configure(tx, conversationId, modelChoice(model));
-	await handle?.submit(tx, { type: "input", content, requestId: causeId });
+	await handle?.admit(tx, { type: "input", content, requestId: causeId });
 }, context);
 ```
 
@@ -502,7 +529,7 @@ flowchart TB
 
 To install an extension from another repository:
 
-1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is neither `coding-tools` nor `codemode`.
+1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not `system-prompt`, `coding-tools`, `codemode`, or `agents-md`.
 2. Place or symlink the extension folder at `~/.tau/extensions/<name>/`, with `index.ts` and its dependencies at the folder root.
 
 To install a sample from this repository:

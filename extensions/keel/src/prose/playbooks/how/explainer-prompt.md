@@ -1,6 +1,10 @@
+---
+description: Turn code exploration findings into an architectural explanation.
+---
+
 # Explainer Prompt Template
 
-Build the explainer subagent's prompt from this template. Fill in the placeholders.
+In Keel, the calling lead writes the explanation itself from the arena's answers, following this template with the placeholders filled in.
 
 ---
 

@@ -180,6 +180,37 @@ test("an open decision reaches the inbox, and answer maps every row of the store
 	}
 });
 
+test("decision and answer do not treat a malformed ID as a valid ID", async () => {
+	const s = await start({ source: () => ({ modules, failures: [] }) });
+	try {
+		const conversation = await designer(s);
+		await run(s, conversation, "ask", { key: "launch 🚀 \ufffd" });
+		const show = (decision: string) =>
+			s.call("decision", { project: "p", decision });
+		const id = "flow:launch 🚀 \ufffd#1";
+		const opened = await show(id);
+		assert.equal(opened.status, 200);
+		assert.equal(opened.body.result.decision.id, id);
+		const { basis } = opened.body.result.decision;
+
+		for (const malformed of [
+			"flow:launch 🚀 \ud800#1",
+			"flow:launch 🚀 \0#1",
+		]) {
+			for (const reply of [
+				await show(malformed),
+				await answer(s, malformed, { basis }),
+			]) {
+				assert.equal(reply.status, 404);
+				assert.equal(reply.body.refused?.code, "unknown_decision");
+			}
+		}
+		assert.equal((await show(id)).body.result.decision.status, "open");
+	} finally {
+		await s.close();
+	}
+});
+
 test("faults lists each faulted task of an installed kind, with the decision whose then task it is", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
 	try {

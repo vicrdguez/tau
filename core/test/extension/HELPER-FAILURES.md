@@ -7,6 +7,7 @@ Write the tests before the helpers.
 | Options leak between stores or extension names, or use a different document name. | options.test.ts |
 | Defaults are stored, explicit keys are merged rather than replaced, or returned values mutate storage. | options.test.ts |
 | Missing, invalid, unknown, or newly required options pass read. | options.test.ts |
+| The whole-value check is dropped by the helper or a helper read accepts a stored value that violates the check. | options.test.ts |
 | A failed caller commit leaves options behind. | options.test.ts |
 | A recognized suffix loses its level, or a plain model choice sets a level instead of clearing it. | model-choice.test.ts |
 | A colon in an Ollama or Bedrock model ID is mistaken for a level. | model-choice.test.ts |

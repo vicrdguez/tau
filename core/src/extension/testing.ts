@@ -6,6 +6,8 @@ export {
 	fauxText,
 	fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+export { builtInExtensions } from "../host/catalogue.js";
+export { renameConversation } from "../store/names.js";
 export {
 	type AnswerInput,
 	type AnswerResult,

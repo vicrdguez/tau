@@ -1,7 +1,7 @@
 // Create and operate a real temporary Git repository. No Keel Git plans or
 // expected results are inferred here; callers own the history they need.
 import { execFileSync } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -30,4 +30,16 @@ export async function tempRepo(t: TestContext) {
 	git(root, "add", ".");
 	git(root, "commit", "-m", "original");
 	return { root, base: git(root, "rev-parse", "HEAD") };
+}
+
+export async function checkedRepo(t: TestContext) {
+	const { root } = await tempRepo(t);
+	await mkdir(join(root, ".keel"));
+	await writeFile(
+		join(root, ".keel/checks.json"),
+		'[{"id":"test","argv":["true"],"timeoutMs":5000}]',
+	);
+	git(root, "add", ".keel");
+	git(root, "commit", "-m", "Set project checks");
+	return root;
 }

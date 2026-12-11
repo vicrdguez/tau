@@ -17,8 +17,22 @@ type BlockFrame = Extract<
 	{ type: "content_block_start" | "content_block_delta" | "content_block_stop" }
 >;
 type Buffered = { frame: BlockFrame; previous: Buffered | null };
+type RefusalDetails = Pick<
+	NonNullable<
+		Extract<Frame, { type: "message_delta" }>["delta"]["stop_details"]
+	>,
+	"category" | "explanation"
+>;
+const refusalCategories = new Set<RefusalDetails["category"]>([
+	"bio",
+	"cyber",
+	"frontier_llm",
+	"general_harms",
+	"reasoning_extraction",
+]);
 type State = {
 	message: AssistantMessage;
+	refusal?: RefusalDetails;
 	tools: ReadonlyMap<string, string>;
 	phase: "initial" | "streaming" | "stopped";
 	open: number | null;
@@ -272,7 +286,8 @@ export function step(s: State, m: SDKMessage): Step {
 			: fail(s, "Claude Code stream ended before message_stop");
 	}
 	if (m.type !== "stream_event" || m.parent_tool_use_id) return next(s);
-	const e = m.event;
+	const e = m.event as Frame | { type: "ping" };
+	if (e.type === "ping") return next(s);
 	if (e.type === "message_start") {
 		if (s.phase !== "initial")
 			return fail(s, "Unexpected second Claude Code message");
@@ -288,15 +303,25 @@ export function step(s: State, m: SDKMessage): Step {
 	}
 	if (s.phase !== "streaming")
 		return fail(s, "Unexpected Claude Code event outside message");
-	if (e.type === "message_delta")
+	if (e.type === "message_delta") {
+		const { stop_reason: reason, stop_details: details } = e.delta;
 		return next({
 			...s,
+			...(reason === "refusal" && details
+				? {
+						refusal: {
+							category: details.category,
+							explanation: details.explanation,
+						},
+					}
+				: {}),
 			message: {
 				...s.message,
-				...(e.delta.stop_reason ? { rawStopReason: e.delta.stop_reason } : {}),
+				...(reason ? { rawStopReason: reason } : {}),
 				usage: usage(s.message.usage, e.usage),
 			},
 		});
+	}
 	if (e.type !== "message_stop") {
 		if (
 			s.buffered ||
@@ -307,6 +332,32 @@ export function step(s: State, m: SDKMessage): Step {
 	}
 	if (s.open !== null) return fail(s, "Incomplete Claude Code content block");
 	const reason = s.message.rawStopReason;
+	if (reason === "refusal") {
+		const category = s.refusal?.category;
+		const explanation = s.refusal?.explanation?.trim();
+		const message = explanation
+			? {
+					...s.message,
+					// The durable runner classifies retry and overflow from errorMessage.
+					diagnostics: [
+						...(s.message.diagnostics ?? []),
+						{
+							type: "user_facing_error",
+							timestamp: s.message.timestamp,
+							details: { explanation },
+						},
+					],
+				}
+			: s.message;
+		const suffix =
+			category && refusalCategories.has(category)
+				? ` Category: ${category}.`
+				: "";
+		return fail(
+			{ ...s, buffered: null, message },
+			`Claude Code reported a refusal.${suffix}`,
+		);
+	}
 	if (s.buffered) {
 		if (reason !== "tool_use")
 			return fail(s, "Incomplete Claude Code tool batch");

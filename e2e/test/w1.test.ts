@@ -238,6 +238,16 @@ test("W1: approve an annotated design from the phone, build, review the SHA and 
 		);
 		const I = (await stage(j, "building")).conversation;
 		const R = (await stage(j, "reviewing")).conversation;
+		const rows = (await j.ok("conversations", { project: "p" })).items;
+		for (const [id, prefix] of [
+			[I, "Implement"],
+			[R, "Review"],
+		])
+			assert.equal(
+				rows.find((row: { conversation: number }) => row.conversation === id)
+					?.name,
+				prefix + ": Change the export format",
+			);
 		const builds = (
 			await j.ok(
 				"history",

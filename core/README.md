@@ -20,19 +20,24 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Provider` | type | `../host/index.js` |
 | `RequestDraft` | type | `../store/decisions.js` |
 | `RoleSettings` | type | `./helpers.js` |
+| `conversationName` | value | `../store/names.js` |
 | `decision` | value | `../store/decisions.js` |
 | `emit` | value | `../store/events.js` |
 | `eventLog` | value | `../store/events.js` |
 | `modelChoice` | value | `./helpers.js` |
 | `options` | value | `./helpers.js` |
+| `proposeConversationName` | value | `./helpers.js` |
 | `prose` | value | `./helpers.js` |
 | `readProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `request` | value | `../store/decisions.js` |
 | `role` | value | `./helpers.js` |
 | `saveProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `saveWorkspaceSnapshot` | value | `../store/project-snapshots.js` |
+| `setConversationName` | value | `../store/names.js` |
 | `withAnnotationImages` | value | `../store/project-snapshots.js` |
 | `withdraw` | value | `../store/decisions.js` |
+
+`options(name, schema, check?)` accepts an optional whole-value check returning field errors (`{ path, message }`). See [the extension guide](../docs/extensions.md#imports-and-helpers).
 
 ## `tau/ai`
 
@@ -98,11 +103,12 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `defineDoc` | value | `@earendil-works/pi-durable` |
 | `defineEntry` | value | `@earendil-works/pi-durable` |
 | `defineExtension` | value | `@earendil-works/pi-durable` |
+| `defineSignal` | value | `@earendil-works/pi-durable` |
 | `defineTask` | value | `@earendil-works/pi-durable` |
-| `defineTool` | value | `@earendil-works/pi-durable` |
+| `defineTool` | value | `./define-tool.js` |
 | `hook` | value | `@earendil-works/pi-durable` |
+| `hookTask` | value | `@earendil-works/pi-durable` |
 | `openNodeSqliteStorage` | value | `@earendil-works/pi-durable/storage/sqlite/node` |
-| `runEndTask` | value | `@earendil-works/pi-durable` |
 
 ## `tau/schema`
 
@@ -145,6 +151,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `AnswerResult` | type | `../store/testing.js` |
 | `FauxResponseStep` | type | `@earendil-works/pi-ai/providers/faux` |
 | `Store` | type | `../store/testing.js` |
+| `builtInExtensions` | value | `../host/catalogue.js` |
 | `createModels` | value | `@earendil-works/pi-ai/models` |
 | `fauxAnswer` | value | `../store/testing.js` |
 | `fauxAssistantMessage` | value | `@earendil-works/pi-ai/providers/faux` |
@@ -152,6 +159,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `fauxText` | value | `@earendil-works/pi-ai/providers/faux` |
 | `fauxToolCall` | value | `@earendil-works/pi-ai/providers/faux` |
 | `openStore` | value | `../store/testing.js` |
+| `renameConversation` | value | `../store/names.js` |
 
 ## `tau/server`
 

@@ -5,6 +5,7 @@ import {
 	type Exec,
 	Git,
 	key,
+	layout,
 	moved,
 	occupied,
 	oid,
@@ -12,6 +13,7 @@ import {
 	success,
 } from "./git.ts";
 import { integrate, landingCommit } from "./integrate.ts";
+import { manifestCommit } from "./project-checks.ts";
 import type {
 	PublishResult,
 	RepoInfo,
@@ -22,11 +24,11 @@ import type {
 } from "./types.ts";
 import {
 	advance,
+	advanceTrunk,
 	creation,
 	dirt,
 	inspect,
 	landedSince,
-	markdown,
 	materialize,
 	ownedBranch,
 	remove,
@@ -34,12 +36,8 @@ import {
 	zlist,
 } from "./worktrees.ts";
 
-export { type Exec, layout, nodeExec } from "./git.ts";
+export { checksPath, type Exec, layout, nodeExec } from "./git.ts";
 export type * from "./types.ts";
-
-export function readCheckoutHead(exec: Exec, cwd: string): Promise<Sha | null> {
-	return new Git(exec, cwd).checkoutHead();
-}
 
 function optionBranch(option: "base" | "trunk", value: string) {
 	const invalid = `Invalid \`${option}\` option ${JSON.stringify(value)}`;
@@ -143,22 +141,40 @@ export function converge(
 				return {
 					kind: "worktree",
 					base: op.base,
-					principles: await markdown(g, op.base, ".keel/principles"),
 				};
 			case "checkout":
 				await materialize(g, repo, op);
-				return {
-					kind: "checkout",
-					playbook:
-						(await markdown(g, op.sha, ".keel/playbooks")).find(
-							(f) => f.name === "verify",
-						)?.body ?? null,
-				};
+				return { kind: "checkout" };
 			case "remove":
 				return remove(g, repo, op);
 			case "merge_item":
 			case "take_trunk":
 				return integrate(g, repo, op);
+			case "publish_checks": {
+				const target = await manifestCommit(
+					g,
+					repo.trunkHead ?? repo.baseHead,
+					op.key,
+					op.file,
+				);
+				const at = await g.head(repo.trunk);
+				const published = at === target;
+				if (!published && at !== repo.trunkHead) moved(at);
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					repo.trunkHead,
+					target,
+					op.key,
+					published,
+					repo.trunkHead === null
+						? { branch: repo.base, at: repo.baseHead }
+						: undefined,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: target };
+			}
 			case "prepare_landing": {
 				const sha = await landingCommit(g, op.landing);
 				if (sha !== op.landing.expectedTrunk) return { kind: "prepared", sha };
@@ -168,16 +184,26 @@ export function converge(
 			}
 			case "land": {
 				const at = await g.head(repo.trunk);
-				if (at === op.target && at !== op.expectedTrunk)
-					return { kind: "landed", sha: at };
-				if (at !== op.expectedTrunk) moved(at);
-				const target = await landingCommit(g, op);
-				if (target !== op.target)
-					throw new TypeError("stored target does not match landing plan");
-				if (target === op.expectedTrunk)
-					return { kind: "unchanged", sha: target };
-				await advance(g, repo.trunk, op.expectedTrunk, target, op.key);
-				return { kind: "landed", sha: target };
+				const { expectedTrunk, target } = op;
+				const published = at === target && at !== expectedTrunk;
+				if (!published) {
+					if (at !== expectedTrunk) moved(at);
+					if ((await landingCommit(g, op)) !== target)
+						throw new TypeError("stored target does not match landing plan");
+					if (target === expectedTrunk)
+						return { kind: "unchanged", sha: target };
+				}
+				const reason = await advanceTrunk(
+					g,
+					repo.trunk,
+					expectedTrunk,
+					target,
+					op.key,
+					published,
+				);
+				return reason
+					? { kind: "landing_blocked", reason }
+					: { kind: "landed", sha: target };
 			}
 		}
 	});
@@ -226,6 +252,16 @@ async function comparisonBase(
 	return base;
 }
 
+export async function checkWorkerCheckout(
+	exec: Exec,
+	repo: RepoInfo,
+	worker: Worker,
+) {
+	workerSpec(repo, worker);
+	if (!(await inspect(new Git(exec, repo.commonDir), repo, worker)))
+		throw Error(`Missing worker checkout: ${worker.path}`);
+}
+
 export function readPublishable(
 	exec: Exec,
 	repo: RepoInfo,
@@ -247,25 +283,8 @@ export function readPublishable(
 		await ownedBranch(g, worker.from);
 		const sha = owned.head;
 		const base = await comparisonBase(g, build, sha, inheritedTrunk);
-		// Treat renames as deletes and adds so both in-scope names are listed.
-		const changedPolicyFiles = zlist(
-			await g.output(
-				"diff",
-				"--no-ext-diff",
-				"--no-textconv",
-				"--no-renames",
-				"--ignore-submodules=none",
-				"--name-only",
-				"-z",
-				base,
-				sha,
-				"--",
-				":(top,icase,literal).keel/principles",
-				":(top,icase,literal).keel/playbooks",
-			),
-		).sort();
 		const at = await g.head(worker.branch);
 		if (at !== sha) moved(at);
-		return { kind: "ok", sha, base, changedPolicyFiles };
+		return { kind: "ok", sha, base };
 	});
 }

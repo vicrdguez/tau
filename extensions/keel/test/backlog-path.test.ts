@@ -1,0 +1,657 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import { conversationName, decision, role } from "tau";
+import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import {
+	type ConversationId,
+	type JsonObject,
+	MemoryStorage,
+} from "tau/durable";
+import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
+import { itemAt } from "../src/backlog.ts";
+import { entry, options } from "../src/extension.ts";
+import { BasisEntry, ItemEntry, WorkDoc, type WorkId } from "../src/work.ts";
+import { buildStore } from "./fixtures/build-store.ts";
+import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
+import { fixture, git, writeFiles } from "./repo/fixture.ts";
+import { latch } from "./toy.ts";
+
+const idle = fauxAssistantMessage("Waiting.");
+const call = (name: string, args: JsonObject = {}) =>
+	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+const ground = call("ground", {
+	name: "Edit the book",
+	playbook: "refactoring",
+	route: "precedent",
+});
+const file = (text: string) => call("file", { text });
+const route = (item: number, action: string, note = "A routing reason") =>
+	call("route", { item, action, note });
+const pass = call("verdict", { outcome: "pass", text: "Checked the book." });
+
+async function setup(t: TestContext) {
+	const { root } = await fixture(t);
+	await writeFiles(root, {
+		".keel/checks.json": JSON.stringify([
+			{ id: "book", argv: ["sh", "-c", "test -f book"], timeoutMs: 5000 },
+		]),
+	});
+	git(root, "add", ".keel");
+	git(root, "commit", "-m", "pin checks");
+	const { store, providers } = await buildStore(new MemoryStorage());
+	const h = store.harness;
+	t.after(() => h.close(ctx));
+	await h.commit(
+		(tx) =>
+			options.set(tx, {
+				...Object.fromEntries(
+					Object.entries(providers).map(([role, p]) => [
+						role,
+						role + "/" + p.getModel().id,
+					]),
+				),
+				architecture_seat_1: "seat/one",
+				architecture_seat_2: "seat/two",
+				architecture_judge: "judge/model",
+			}),
+		ctx,
+	);
+	const agent = { ...(await h.commit(entry, ctx)), cwd: root };
+	const newDesk = () =>
+		h.commit((tx) => role(tx, agent, { kind: "ownerless" }), ctx);
+	const desk = (await h.root(ctx, { agent })).id;
+	const readConversations = () =>
+		h.commit(async (tx) => (await tx.scanConversations({}, 100)).items, ctx);
+	const nonWork = (await readConversations())
+		.filter((c) => c.id !== desk)
+		.map((c) => c.id);
+	h.resume();
+	type Response = Parameters<
+		(typeof providers)[string]["setResponses"]
+	>[0][number];
+	function designerName(
+		name: NamingResponse | undefined,
+		...steps: Response[]
+	) {
+		namingScript(providers.designer!, name, ...steps, idle, idle, idle, idle);
+	}
+	function responses(role: string, ...steps: Response[]) {
+		if (role === "designer") designerName(undefined, ...steps);
+		else providers[role]!.setResponses([...steps, idle, idle, idle, idle]);
+	}
+	async function settle() {
+		for (;;) {
+			const { tasks } = await h.inspect(ctx);
+			if (!tasks.length) return;
+			for (const { record } of tasks) {
+				const {
+					state: { outcome },
+				} = await h.waitForTask(record.id, ctx);
+				assert.notEqual(outcome.status, "faulted", JSON.stringify(outcome));
+			}
+		}
+	}
+	async function submit(
+		id: ConversationId,
+		role: string,
+		...steps: Response[]
+	) {
+		responses(role, ...steps);
+		await (
+			await (await h.conversation(id, ctx))!.submit(
+				{ type: "input", content: "Continue." },
+				ctx,
+			)
+		).wait(ctx);
+	}
+	async function send(id: ConversationId, role: string, ...steps: Response[]) {
+		await submit(id, role, ...steps);
+		await settle();
+	}
+	const work = async (id = desk) => (await h.snapshot(WorkDoc, id, ctx))!;
+	async function build() {
+		const { delivery } = await work();
+		assert.ok("build" in delivery && delivery.build);
+		return delivery.build;
+	}
+	async function opened(prefix: string, id = desk) {
+		const asked = (await work(id)).asked;
+		const key = Object.keys(asked).find((k) => k.startsWith(prefix));
+		assert.ok(key, `Missing ${prefix} decision`);
+		const d = await h.commit((tx) => decision(tx, asked[key]!), ctx);
+		assert.ok(d?.status === "open");
+		return d;
+	}
+	async function answer(
+		d: Awaited<ReturnType<typeof opened>>,
+		choice: string,
+		note?: string,
+	) {
+		assert.equal(
+			(
+				await fauxAnswer(store, d.id, {
+					basis: d.basis,
+					choice,
+					annotations: note ? [{ text: note }] : [],
+				})
+			).kind,
+			"answered",
+		);
+		await settle();
+	}
+	async function begin() {
+		responses("coordinator");
+		await send(
+			desk,
+			"designer",
+			ground,
+			call("propose", { document: "# Pages\nKeep the first page." }),
+		);
+		await answer(await opened("design"), "approve");
+		return build();
+	}
+	async function basis(d: Awaited<ReturnType<typeof opened>>) {
+		return (await h.commit((tx) => tx.entry(BasisEntry, d.basis), ctx))!.data
+			.text;
+	}
+	const entries = async (id: ConversationId) =>
+		(await (await h.conversation(id, ctx))!.entries({}, 500, undefined, ctx))
+			.items;
+	const inbox = async (id: ConversationId) =>
+		JSON.stringify(
+			(await entries(id))
+				.filter((e) => e.kind === "keel.input")
+				.map((e) => e.model),
+		);
+	async function reply(id: ConversationId, name: string) {
+		const m = (await entries(id))
+			.flatMap((e) => e.model ?? [])
+			.find((m) => m.role === "toolResult" && m.toolName === name);
+		assert.ok(m?.role === "toolResult", `Missing ${name} reply`);
+		return {
+			error: m.isError,
+			text: m.content
+				.flatMap((c) => (c.type === "text" ? [c.text] : []))
+				.join(""),
+		};
+	}
+	const conversations = async () =>
+		(await readConversations()).filter((c) => !nonWork.includes(c.id));
+	return {
+		h,
+		root,
+		desk,
+		newDesk,
+		work,
+		build,
+		begin,
+		send,
+		submit,
+		settle,
+		responses,
+		designerName,
+		opened,
+		answer,
+		basis,
+		entries,
+		inbox,
+		reply,
+		conversations,
+	};
+}
+
+test("a burst of worker findings reaches only the coordinator and stays with its filer", async (t) => {
+	const s = await setup(t);
+	const { coordinator } = await s.begin();
+	const before = await s.inbox(s.desk);
+	const findings = Array.from(
+		{ length: 8 },
+		(_, i) => `Finding on page ${i + 1}.`,
+	);
+	s.responses("worker", ...findings.map(file));
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Read the book" }),
+	);
+	const worker = (await s.build()).workers.w1!.conversation!;
+	const filings = (await s.entries(worker)).filter(
+		(e) => e.kind === "keel.item",
+	);
+	assert.equal(filings.length, findings.length);
+	const inbox = await s.inbox(coordinator);
+	for (const finding of findings) assert.ok(inbox.includes(finding), finding);
+	assert.ok(inbox.includes(`entry ${filings[0]!.id} in #${worker}`));
+	assert.equal(await s.inbox(s.desk), before);
+});
+
+test("the leads route their own findings and only the coordinator can escalate a build finding", async (t) => {
+	const s = await setup(t);
+	const { coordinator } = await s.begin();
+	const before = await Promise.all([s.inbox(s.desk), s.inbox(coordinator)]);
+	await s.send(
+		coordinator,
+		"coordinator",
+		file("First"),
+		file("Second"),
+		file("Third"),
+		file("Fourth"),
+	);
+	await s.send(s.desk, "designer", file("Designer finding"));
+	assert.deepEqual(
+		await Promise.all([s.inbox(s.desk), s.inbox(coordinator)]),
+		before,
+	);
+
+	const refuse = async (
+		id: ConversationId,
+		lead: "coordinator" | "designer",
+		item: number,
+		action: string,
+		reason?: RegExp,
+	) => {
+		await s.send(id, lead, route(item, action));
+		const result = await s.reply(id, "route");
+		assert.ok(result.error, result.text);
+		if (reason) assert.match(result.text, reason);
+	};
+	await refuse(coordinator, "coordinator", 1, "take", /coordinator.*take/i);
+	await refuse(s.desk, "designer", 1, "build", /designer.*build/i);
+	await refuse(s.desk, "designer", 1, "design", /designer.*design/i);
+	await refuse(s.desk, "designer", 1, "take", /coordinator/i);
+	await refuse(s.desk, "designer", 5, "split");
+	await refuse(coordinator, "coordinator", 5, "drop", /designer/i);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(1, "build", "Covered by Pages"),
+	);
+	assert.match(await s.inbox(coordinator), /First.*Covered by Pages/);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(2, "park"),
+		route(3, "drop"),
+		route(4, "design", "The page order must change"),
+	);
+	assert.match(await s.inbox(s.desk), /Fourth.*The page order must change/);
+	await refuse(coordinator, "coordinator", 4, "park", /designer/i);
+	await s.send(s.desk, "designer", route(4, "park"), route(5, "drop"));
+	await refuse(s.desk, "designer", 4, "take", /parked/i);
+	await s.send(
+		coordinator,
+		"coordinator",
+		file("Outdated claim"),
+		route(6, "design"),
+	);
+	await s.send(s.desk, "designer", route(6, "drop"));
+	await s.send(s.desk, "designer", call("backlog"));
+	const backlog = (await s.reply(s.desk, "backlog")).text;
+	assert.match(backlog, /parked · Item 2,/);
+	assert.match(backlog, /parked · Item 4,/);
+	assert.doesNotMatch(backlog, /Third|Designer finding|Outdated claim/);
+});
+
+test("only the owner can start a parked item, even from a different desk", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("Park this finding"),
+		route(1, "park"),
+	);
+	const other = await s.newDesk();
+	await s.send(other, "designer", ground);
+	await s.send(other, "designer", call("unpark", { item: 99 }));
+	assert.ok((await s.reply(other, "unpark")).error);
+	await s.send(other, "designer", call("unpark", { item: 1 }));
+	const unpark = await s.opened("unpark", other);
+	assert.equal(unpark.title, "Edit the book · start parked item 1?");
+	const unparkText = await s.basis(unpark);
+	assert.ok(
+		unparkText.includes(
+			`Item 1, filed by the designer of "Edit the book" (#${s.desk})`,
+		),
+	);
+	assert.doesNotMatch(unparkText, /entry:|\bDesign \d+|keel:\d+:/);
+	await s.answer(unpark, "leave_parked");
+	assert.equal((await s.conversations()).length, 2);
+	await s.send(other, "designer", call("unpark", { item: 1 }));
+	await s.send(s.desk, "designer", call("unpark", { item: 1 }));
+	const race = await s.opened("unpark");
+	let namingInput: unknown;
+	s.designerName(
+		(request) => {
+			namingInput = request.messages.find((m) => m.role === "user")?.content;
+			return fauxAssistantMessage("Resolve the parked finding");
+		},
+		call("backlog"),
+		idle,
+	);
+	await s.answer(await s.opened("unpark", other), "start");
+	await s.answer(race, "start");
+	const spawned = (await s.conversations()).filter(
+		(c) => c.id !== other && c.id !== s.desk,
+	);
+	assert.equal(spawned.length, 1);
+	assert.equal(spawned[0]!.owner, undefined);
+	assert.equal(spawned[0]!.parent, undefined);
+	assert.match(await s.inbox(spawned[0]!.id), /Park this finding/);
+	assert.match(
+		String(namingInput),
+		/Ground a new work for this backlog item.*Park this finding/s,
+	);
+	assert.equal(
+		await conversationName(s.h, spawned[0]!.id, ctx),
+		"Resolve the parked finding",
+	);
+	await s.send(
+		spawned[0]!.id,
+		"designer",
+		ground,
+		call("propose", { document: "Keep the parked finding." }),
+	);
+	const design = await s.opened("design", spawned[0]!.id);
+	assert.equal(design.title, "Resolve the parked finding · review 1");
+	const review = await s.basis(design);
+	assert.equal(
+		review.split("\n").filter(Boolean)[1],
+		`Started from parked item 1 at the owner's request, filed by the designer of "Edit the book" (#${s.desk}).`,
+	);
+	await s.send(spawned[0]!.id, "designer", call("request_cancel"));
+	await s.answer(await s.opened("cancel", spawned[0]!.id), "cancel");
+	await s.send(other, "designer", call("backlog"));
+	assert.match((await s.reply(other, "backlog")).text, /parked/i);
+});
+
+test("declining the initial design parks its taken item", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("Index"),
+		route(1, "take"),
+		call("propose", { document: "Make an index." }),
+	);
+	await s.answer(await s.opened("design"), "decline");
+	await s.send(s.desk, "designer", call("backlog"));
+	assert.match((await s.reply(s.desk, "backlog")).text, /parked.*Index/s);
+});
+
+test("close parks open items and closed-desk filings without starting work", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("Left open"),
+		call("request_cancel"),
+	);
+	await s.answer(await s.opened("cancel"), "cancel");
+	await s.send(s.desk, "designer", file("After closure"));
+	assert.equal((await s.conversations()).length, 1);
+	assert.equal((await s.work()).delivery.at, "closed");
+	await s.send(s.desk, "designer", call("backlog"));
+	const backlog = (await s.reply(s.desk, "backlog")).text;
+	assert.match(backlog, /parked · Item 1,[^\n]*\nLeft open/);
+	assert.match(backlog, /parked · Item 2,[^\n]*\nAfter closure/);
+});
+
+test("a new designer can take a parked item at Ground but cannot bind it by reference", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("Make an index"),
+		route(1, "park"),
+		file("Still the first desk's finding"),
+	);
+	const other = await s.newDesk();
+	await s.send(other, "designer", call("backlog"), route(1, "take"));
+	assert.equal((await s.reply(other, "route")).error, false);
+	const sha = git(s.root, "rev-parse", "HEAD");
+	await s.send(
+		other,
+		"designer",
+		call("ground", {
+			name: "Index",
+			playbook: "refactoring",
+			route: "reference",
+			reference: `git:${sha}:book`,
+		}),
+		route(2, "take"),
+		call("propose", { document: "Make an index." }),
+	);
+	assert.match((await s.reply(other, "route")).text, /designer/i);
+	assert.deepEqual((await s.work(other)).design.bindings, []);
+	const review = await s.opened("design", other);
+	assert.match(await s.basis(review), /Make an index\./);
+	assert.equal((await s.conversations()).length, 2);
+	await s.send(s.desk, "designer", call("backlog"));
+	assert.match(
+		(await s.reply(s.desk, "backlog")).text,
+		/taken by "Index" .* · Item 1,/,
+	);
+});
+
+test("backlog pages newest first, excludes dropped items, and bounds text", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file("A hidden needle"),
+		route(1, "drop"),
+		file("Z".repeat(6000) + " oldest NEEDLE"),
+		...Array.from({ length: 20 }, (_, i) => file(`Needle item ${i + 1}`)),
+	);
+	await s.send(s.desk, "designer", call("backlog", { query: "nEeDlE" }));
+	const page = (await s.reply(s.desk, "backlog")).text;
+	assert.ok(page.indexOf("Needle item 20") < page.indexOf("Needle item 19"));
+	assert.doesNotMatch(page, /oldest|hidden/);
+	await s.send(
+		s.desk,
+		"designer",
+		call("backlog", { query: "needle", before: 3 }),
+	);
+	const last = (await s.reply(s.desk, "backlog")).text;
+	assert.match(last, /ZZZZ/);
+	assert.ok(last.length < 1200);
+	assert.doesNotMatch(last, /hidden|Needle item/);
+});
+
+test("a design change gates landing and hand-over accounts for the backlog before rejection", async (t) => {
+	const s = await setup(t);
+	const b = await s.begin();
+	const coordinator = b.coordinator;
+	const finish = call("finish", {
+		report: "The first page is revised as agreed.",
+	});
+	const details = "Number the new pages before rebuilding the index.";
+	const designerInbox = await s.inbox(s.desk);
+	s.responses(
+		"worker",
+		file("An unrelated worker finding. Do not repeat this background."),
+	);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Edit page one" }),
+	);
+	assert.equal(await s.inbox(s.desk), designerInbox);
+	await s.send(
+		coordinator,
+		"coordinator",
+		route(1, "design", "Two pages are needed"),
+	);
+	assert.match(
+		await s.inbox(s.desk),
+		/worker.*An unrelated worker finding.*Two pages are needed/,
+	);
+	const tree = (await s.build()).workers.w1!.worktree!;
+	await writeFiles(tree.path, { book: "revised first page\n" });
+	git(tree.path, "commit", "-am", "edit the book");
+	const propose = (document: string) => call("propose", { document });
+	const first = (await s.work()).design.bindings.at(-1);
+	await s.send(
+		s.desk,
+		"designer",
+		route(1, "take"),
+		call("propose", {
+			document: "# Pages\nKeep the first two pages.",
+			details,
+		}),
+	);
+	assert.deepEqual((await s.work()).design.bindings.at(-1), first);
+	s.responses(
+		"verifier",
+		call("backlog"),
+		file("An unrelated verifier finding"),
+		pass,
+	);
+	const beforeMerge = await s.inbox(s.desk);
+	await s.send(coordinator, "coordinator", call("merge", { worker: "w1" }));
+	assert.match(
+		await s.inbox(coordinator),
+		/verifier.*An unrelated verifier finding/,
+	);
+	assert.equal(await s.inbox(s.desk), beforeMerge);
+	assert.notEqual(git(s.root, "rev-parse", b.branch), b.head);
+	await s.send(coordinator, "coordinator", finish);
+	assert.ok((await s.reply(coordinator, "finish")).error);
+	assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	s.responses("coordinator");
+	await s.answer(
+		await s.opened("design"),
+		"approve",
+		"Prefer the two-page alternative.",
+	);
+	assert.match(await s.inbox(coordinator), /Prefer the two-page alternative/);
+	assert.match(await s.inbox(coordinator), /Changed: Pages/);
+	assert.match(
+		await s.inbox(coordinator),
+		/Keep the first two pages.*Builder details.*Number the new pages/is,
+	);
+	const approved = (await s.work()).design.bindings.at(-1);
+	assert.notDeepEqual(approved, first);
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		propose("# Pages\nRemove page one."),
+	);
+	await s.answer(await s.opened("design"), "decline");
+	assert.deepEqual((await s.work()).design.bindings.at(-1), approved);
+	assert.doesNotMatch(await s.inbox(coordinator), /Remove page one/);
+
+	const other = (await s.newDesk()) as WorkId;
+	await s.send(
+		other,
+		"designer",
+		ground,
+		file("Another book"),
+		route(3, "take"),
+	);
+	await s.send(
+		s.desk,
+		"designer",
+		file("New cover"),
+		route(4, "park", "Wait for artwork"),
+		file("Loose binding"),
+	);
+	const verifying = latch<void>();
+	const release = latch<void>();
+	s.responses("verifier", async () => {
+		verifying.resolve();
+		await release.promise;
+		return pass;
+	});
+	await s.submit(coordinator, "coordinator", finish);
+	await verifying.promise;
+	try {
+		assert.equal((await s.work()).delivery.at, "verify");
+		await s.submit(
+			coordinator,
+			"coordinator",
+			route(2, "build", "Still within Pages"),
+		);
+		assert.equal((await s.work()).delivery.at, "build");
+		assert.equal(git(s.root, "rev-parse", "trunk"), b.trunk);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	assert.match(await s.inbox(coordinator), /Still within Pages/);
+	s.responses("verifier", pass);
+	await s.send(coordinator, "coordinator", finish);
+	const d = await s.opened("handover");
+	const basis = await s.basis(d);
+	assert.equal(d.title, "Edit the book · hand-over");
+	assert.match(
+		basis,
+		/Design: approved in review 1\.\nDesign: approved in review 2, with your notes\./,
+	);
+	assert.match(basis, /Filed during this work/);
+	assert.ok(
+		basis.includes(
+			`Item 1, filed by the worker of "Edit the book" (#${s.desk}): An unrelated worker finding. · taken by "Edit the book" (#${s.desk})`,
+		),
+	);
+	assert.match(
+		basis,
+		/Item 2, filed by the verifier .*: An unrelated verifier finding · taken by/,
+	);
+	assert.match(basis, /Item 4, filed by the designer .*: New cover · parked/);
+	assert.match(
+		basis,
+		/Item 5, filed by the designer .*: Loose binding · parked/,
+	);
+	assert.doesNotMatch(
+		basis,
+		/entry:|\bDesign \d+|keel:\d+:|Do not repeat|Still within Pages|Wait for artwork|Another book|Number the new pages/,
+	);
+
+	const before = (await s.conversations()).map((c) => c.id);
+	const landed = git(s.root, "rev-parse", "trunk");
+	s.responses("designer");
+	await s.answer(d, "reject", "Fix the index.");
+	assert.equal(git(s.root, "rev-parse", "trunk"), landed);
+	const created = (await s.conversations()).filter(
+		(c) => !before.includes(c.id),
+	);
+	assert.equal(created.length, 1);
+	const next = created[0]!.id;
+	assert.match(await s.inbox(next), /Fix the index/);
+	const rows = await s.h.commit(
+		async (tx) =>
+			Promise.all(
+				[1, 2, 3, 4, 5, 6, 7].map(async (n) => ({
+					...(await itemAt(tx, n))?.routing,
+				})),
+			),
+		ctx,
+	);
+	assert.deepEqual(rows, [
+		{ status: "done", work: s.desk },
+		{ status: "done", work: s.desk },
+		{ status: "taken", work: other },
+		{ status: "parked" },
+		{ status: "parked" },
+		{ status: "taken", work: next },
+		{},
+	]);
+	const entry = (await s.h.commit(
+		async (tx) => tx.entry(ItemEntry, (await itemAt(tx, 6))!.entry),
+		ctx,
+	))!;
+	assert.equal(entry.data.item, 6);
+	assert.equal(entry.data.from, s.desk);
+	assert.equal(entry.data.role, "owner");
+	assert.equal(entry.data.evidence, d.basis);
+	for (const fact of [landed, `"Edit the book" (#${s.desk})`, "Fix the index."])
+		assert.ok(entry.data.text.includes(fact), fact);
+	assert.doesNotMatch(entry.data.text, /keel:\d+:/);
+});

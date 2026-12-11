@@ -74,10 +74,11 @@ function compileContracts(tx: Tx) {
 }
 void compileContracts;
 
-test("emitted package exports exactly the four helpers with locked signatures", () => {
+test("emitted package exports the documented helpers and preserves their signatures", () => {
 	assert.deepEqual(Object.keys(kit).sort(), [
 		"modelChoice",
 		"options",
+		"proposeConversationName",
 		"prose",
 		"role",
 	]);

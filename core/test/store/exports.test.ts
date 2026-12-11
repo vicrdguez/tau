@@ -22,26 +22,30 @@ test("the core exposes exactly the eight tau entries", () => {
 test("the root exports the extension functions and helpers", async () => {
 	const root = await import("tau");
 	assert.deepEqual(Object.keys(root).sort(), [
+		"conversationName",
 		"decision",
 		"emit",
 		"eventLog",
 		"modelChoice",
 		"options",
+		"proposeConversationName",
 		"prose",
 		"readProjectSnapshot",
 		"request",
 		"role",
 		"saveProjectSnapshot",
 		"saveWorkspaceSnapshot",
+		"setConversationName",
 		"withAnnotationImages",
 		"withdraw",
 	]);
 	assert.equal("answer" in root, false);
 });
 
-test("the testing entry exports fauxAnswer, openStore, and the pi-ai test names", async () => {
+test("the testing entry exports built-ins, store fixtures, and the pi-ai test names", async () => {
 	const testing = await import("tau/testing");
 	assert.deepEqual(Object.keys(testing).sort(), [
+		"builtInExtensions",
 		"createModels",
 		"fauxAnswer",
 		"fauxAssistantMessage",
@@ -49,6 +53,7 @@ test("the testing entry exports fauxAnswer, openStore, and the pi-ai test names"
 		"fauxText",
 		"fauxToolCall",
 		"openStore",
+		"renameConversation",
 	]);
 	assert.equal("answer" in testing, false);
 });

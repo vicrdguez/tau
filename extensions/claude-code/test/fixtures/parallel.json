@@ -69,6 +69,12 @@
 	{
 		"type": "stream_event",
 		"event": {
+			"type": "ping"
+		}
+	},
+	{
+		"type": "stream_event",
+		"event": {
 			"type": "content_block_delta",
 			"index": 1,
 			"delta": {

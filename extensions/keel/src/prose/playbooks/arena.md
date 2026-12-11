@@ -1,3 +1,7 @@
+---
+description: Compare independent candidates for a decision using a shared task and rubric.
+---
+
 # Arena
 
 ## Phase A: Frame
@@ -6,21 +10,21 @@ Every candidate gets the same prompt, so the prompt is the contract.
 
 1. State the artifact each candidate is producing.
 2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Give each candidate its own output location, per the **separate-before-serializing-shared-state** principle.
+3. Ask each candidate for the artifact in its own answer, not on disk, per the **separate-before-serializing-shared-state** principle.
 
 ## Phase B: Fan out
 
-Spawn all N subagents, each with the task, the path to the shared grounding, its own output path, and instructions to produce the artifact and a short rationale naming the alternatives it considered and what it rejected.
+Call `arena` with kind `architecture` (designer) or `implementation` (coordinator, when a task admits several valid implementation shapes), the rubric, and one task every seat gets: the task, the path to the shared grounding, and instructions to produce the artifact and a short rationale naming the alternatives it considered and what it rejected. Keel's options configure the models per kind. Different providers per kind are ideal but not enforced.
 
 If a candidate produces no output, proceed with N-1 and note the dropout.
 
-## Phase C: Cross-judge
+## Phase C: Blind judge
 
-The judge sees the rubric and the candidates by path label, scores each criterion, and recommends a base with rationale.
+Keel's blind judge runs inside the arena. It sees the task, the rubric and the candidates by letter, scores each candidate against the rubric, and recommends a base with rationale.
 
 ## Phase D: Pick a base
 
-Read every candidate end to end before picking. Score each against the rubric criterion by criterion, not on holistic feel, and compare with the cross-judge when Phase C ran one. Agreement on the base confirms the pick. Disagreement means one of you is biased or the rubric was ambiguous. Read both rationales before deciding.
+Read every candidate end to end before picking. Score each against the rubric criterion by criterion, not on holistic feel, and compare with the blind judge when Phase C returned one. Agreement on the base confirms the pick. Disagreement means one of you is biased or the rubric was ambiguous. Read both rationales before deciding.
 
 Pick the base a future maintainer can extend most easily without breaking invariants. When two feel tied, prefer the cleaner boundary or smaller API, per the Laziness Protocol.
 
@@ -36,4 +40,4 @@ Verify the synthesized artifact like any other output, per the **prove-it-works*
 
 ## Outputs
 
-One synthesized artifact, with a short synthesis note alongside naming the base and why, the cross-judge's verdict or that Phase C skipped the judge, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result.
+One synthesized artifact, with a short synthesis note alongside naming the base and why, the blind judge's verdict or that Phase C returned none, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result.

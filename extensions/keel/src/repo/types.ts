@@ -24,7 +24,6 @@ export type ProofChanges = Readonly<{
 	paths: readonly string[];
 	headChanged: boolean;
 }>;
-export type ProjectPrincipleFile = Readonly<{ name: string; body: string }>;
 
 export type Worker = Readonly<{
 	kind: "worktree";
@@ -49,6 +48,7 @@ export type Landing = Readonly<{
 export type Integrate =
 	| Readonly<{
 			kind: "merge_item";
+			hold?: true;
 			key: string;
 			integration: string;
 			into: BranchName;
@@ -80,7 +80,8 @@ export type RepoOp =
 	| Remove
 	| Integrate
 	| Readonly<{ kind: "prepare_landing"; key: string; landing: Landing }>
-	| (Landing & Readonly<{ kind: "land"; target: Sha }>);
+	| (Landing & Readonly<{ kind: "land"; target: Sha }>)
+	| Readonly<{ kind: "publish_checks"; key: string; file: string }>;
 
 export type Obstruction =
 	| { kind: "occupied"; path: string }
@@ -88,10 +89,11 @@ export type Obstruction =
 export type RepoResult =
 	| Obstruction
 	| { kind: "started"; base: Sha }
-	| { kind: "worktree"; base: Sha; principles: readonly ProjectPrincipleFile[] }
-	| { kind: "checkout"; playbook: string | null }
+	| { kind: "worktree"; base: Sha }
+	| { kind: "checkout" }
 	| { kind: "removed" }
 	| { kind: "kept"; reason: string; files: readonly string[] }
+	| { kind: "checked"; sha: Sha; checks: readonly CheckReport[] }
 	| {
 			kind: "merged";
 			sha: Sha;
@@ -112,7 +114,8 @@ export type RepoResult =
 	  }
 	| { kind: "prepared"; sha: Sha }
 	| { kind: "unchanged"; sha: Sha }
-	| { kind: "landed"; sha: Sha };
+	| { kind: "landed"; sha: Sha }
+	| { kind: "landing_blocked"; reason: string };
 
 export type PublishResult =
 	| Obstruction
@@ -120,7 +123,6 @@ export type PublishResult =
 			kind: "ok";
 			sha: Sha;
 			base: Sha;
-			changedPolicyFiles: readonly string[];
 	  }
 	| { kind: "dirty"; files: readonly string[] }
 	| { kind: "not_descendant" };

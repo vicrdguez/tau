@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	createModels,
@@ -6,16 +8,29 @@ import {
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall,
+	getCurrentSystemPrompt,
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, wrapTool } from "@earendil-works/pi-durable";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj } from "@earendil-works/pi-schema";
-import { gate, modules } from "./extensions.js";
-import { type Running, start, until } from "./helpers.js";
+import { defineTool } from "tau/durable";
+import { Codemode } from "../../src/host/catalogue.js";
+import { gate, modules, Search } from "./extensions.js";
+import { newHome, type Running, start, until } from "./helpers.js";
 
-type Seen = { model: string; tools: string[]; text: string };
+type Seen = { model: string; tools: string[]; text: string; prompt: string };
 const seen: Seen[] = [];
+const currentPrompt = () => seen.at(-1)?.prompt ?? "";
+const preamble =
+	"You are a coding assistant running inside Tau, an agent host. Help users inspect files, run commands, and modify code.";
+const generalRules = [
+	"- Be concise in your responses",
+	"- Show file paths clearly when working with files",
+];
+const block = (prompt: string, name: string) =>
+	prompt.split(`<${name}>\n`)[1]?.split(`\n</${name}>`)[0]?.split("\n");
 type System = {
 	role: string;
 	toolsAdded?: { name: string }[];
@@ -38,6 +53,7 @@ const record =
 			model: model.id,
 			tools: offered(context.messages),
 			text: JSON.stringify(context),
+			prompt: getCurrentSystemPrompt(context.messages),
 		});
 		return reply;
 	};
@@ -50,8 +66,12 @@ const stopped = (_context: unknown, options?: { signal?: AbortSignal }) =>
 		),
 	);
 
-async function project(s: Running, extensions: string[] = ["flow", "search"]) {
-	await s.call("bind", { project: "p", workdir: "/srv/p", extensions });
+async function project(
+	s: Running,
+	extensions: string[] = ["flow", "search"],
+	workdir = "/srv/p",
+) {
+	await s.call("bind", { project: "p", workdir, extensions });
 	if (extensions.includes("flow"))
 		await s.call("setOptions", {
 			project: "p",
@@ -162,7 +182,20 @@ test("conversations use project extensions as they are added, removed, and added
 		}),
 	});
 	try {
-		await project(s, ["flow", "search", "closed", "coding-tools", "codemode"]);
+		await writeFile(join(s.home, "AGENTS.md"), "Keep reports short.\n");
+		await project(
+			s,
+			[
+				"flow",
+				"search",
+				"closed",
+				"coding-tools",
+				"codemode",
+				"agents-md",
+				"system-prompt",
+			],
+			s.home,
+		);
 		const bare = await create(s, { model: "faux/a" });
 		const designer = await create(s, { workflow: "flow" });
 		const reviewer = await create(s, { workflow: "closed" });
@@ -179,25 +212,65 @@ test("conversations use project extensions as they are added, removed, and added
 		};
 		const coding = ["bash", "codemode", "edit", "read", "write"];
 		assert.deepEqual(await ask(bare), [...coding, "web_search"].sort());
+		const prompt = currentPrompt();
+		assert.ok(prompt.startsWith(preamble), prompt);
+		assert.deepEqual(block(prompt, "tools"), [
+			"- read: Read file contents",
+			"- write: Create or overwrite files",
+			"- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+			"- bash: Execute bash commands (ls, grep, find, etc.)",
+			"- codemode: Run JavaScript that calls other tools",
+			"Additional tools may be available.",
+		]);
+		assert.deepEqual(block(prompt, "rules"), [
+			"- Use bash for file operations like ls, rg, find",
+			"- Use read to examine files instead of cat or sed.",
+			"- Use write only for new files or complete rewrites.",
+			"- Use edit for targeted changes. Batch changes to one file in a single call.",
+			"- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+			"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+			...generalRules,
+		]);
+		assert.match(
+			prompt,
+			/<tools>[\s\S]*<rules>[\s\S]*<codemode>[\s\S]*<agents-md>[\s\S]*Keep reports short\./,
+		);
 		const flowTools = ["ask", "explode", "flood", "hold", "schedule"];
 		assert.deepEqual(
 			await ask(designer),
 			[...coding, ...flowTools, "web_search"].sort(),
 		);
-		assert.deepEqual(await ask(reviewer), ["show_diff"]);
+		assert.match(currentPrompt(), /Keep reports short\./);
+		assert.deepEqual(await ask(reviewer), ["codemode", "show_diff"]);
+		assert.match(currentPrompt(), /Keep reports short\./);
+		assert.deepEqual(block(currentPrompt(), "tools"), [
+			"- codemode: Run JavaScript that calls other tools",
+			"Additional tools may be available.",
+		]);
 		await s.call("addExtensions", { project: "p", extensions: ["notes"] });
 		const withNotes = [...coding, "note", "web_search"].sort();
 		assert.deepEqual(await ask(bare), withNotes);
-		assert.deepEqual(await ask(reviewer), ["show_diff"]);
+		assert.deepEqual(await ask(reviewer), ["codemode", "show_diff"]);
 
 		const removed = await s.call("removeExtensions", {
 			project: "p",
-			extensions: ["notes", "closed", "coding-tools", "codemode"],
+			extensions: [
+				"notes",
+				"closed",
+				"coding-tools",
+				"codemode",
+				"agents-md",
+				"system-prompt",
+			],
 		});
 		assert.equal(removed.status, 200);
 		const afterRemoval = await create(s, { model: "faux/a" });
 		assert.deepEqual(await ask(afterRemoval), [...coding, "web_search"].sort());
-		assert.deepEqual(await ask(reviewer), []);
+		assert.ok(currentPrompt().startsWith(preamble), currentPrompt());
+		assert.match(currentPrompt(), /Keep reports short\./);
+		assert.deepEqual(await ask(reviewer), ["codemode"]);
+		assert.ok(currentPrompt().startsWith(preamble), currentPrompt());
+		assert.match(currentPrompt(), /Keep reports short\./);
 
 		const addedBack = await s.call("addExtensions", {
 			project: "p",
@@ -205,14 +278,225 @@ test("conversations use project extensions as they are added, removed, and added
 		});
 		assert.equal(addedBack.status, 200);
 		assert.deepEqual(await ask(afterRemoval), withNotes);
-		assert.deepEqual(await ask(reviewer), ["show_diff"]);
+		assert.deepEqual(await ask(reviewer), ["codemode", "show_diff"]);
 	} finally {
 		gate.release();
 		await s.close();
 	}
 });
 
-test("a default conversation classifies a nested tool result with Jev from a codemode script", async (t) => {
+test("relative workflow selection keeps the prompt built-ins and describes only offered tools", async (t) => {
+	const codemodeTools = Codemode.tools ?? [];
+	const codingTools = CodingTools.tools ?? [];
+	const bash = codingTools.find((tool) => tool.name === "bash");
+	assert.ok(bash);
+	const entries = Object.fromEntries(
+		["grep", "find", "ls"].map((name) => {
+			const lookup = defineTool({
+				name,
+				description: "Look up files.",
+				parameters: obj({}),
+				execute: async () => ({ output: [] }),
+			});
+			const extension = defineExtension({
+				name,
+				tools: [lookup],
+				sections: [{ key: "lookup", render: () => "Lookup section." }],
+			});
+			return [
+				name,
+				{
+					extension,
+					entry: {
+						model: { provider: "faux", modelId: "a" },
+						extensions: {
+							add: [extension],
+							remove: ["system-prompt", "agents-md", "codemode"].map((name) =>
+								defineExtension({ name }),
+							),
+						},
+						tools: { remove: codemodeTools },
+						modelTools:
+							name === "ls"
+								? {
+										remove: [
+											...codingTools.filter((tool) => tool !== bash),
+											...codemodeTools,
+										],
+									}
+								: [lookup, bash],
+						instructions: "Workflow instructions.",
+					},
+				},
+			];
+		}),
+	);
+	const s = await start({ source: () => ({ modules: entries, failures: [] }) });
+	t.after(() => s.close());
+	await writeFile(join(s.home, "AGENTS.md"), "Check the project notes.\n");
+	await project(s, Object.keys(entries), s.home);
+	for (const name of Object.keys(entries)) {
+		await t.test(name, async () => {
+			const conversation = await create(s, { workflow: name });
+			s.faux.setResponses([record(fauxAssistantMessage("ok"))]);
+			const count = seen.length;
+			assert.equal((await send(s, conversation, name)).status, 200);
+			await idle(s, conversation);
+			assert.equal(seen.length, count + 1);
+			assert.deepEqual(seen.at(-1)?.tools, ["bash", "codemode", name].sort());
+			const prompt = currentPrompt();
+			assert.ok(prompt.startsWith(preamble), prompt);
+			assert.deepEqual(block(prompt, "tools"), [
+				"- bash: Execute bash commands (ls, grep, find, etc.)",
+				"- codemode: Run JavaScript that calls other tools",
+				"Additional tools may be available.",
+			]);
+			assert.deepEqual(block(prompt, "rules"), [
+				"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+				...generalRules,
+			]);
+			assert.match(
+				prompt,
+				/<\/rules>[\s\S]*<codemode>[\s\S]*<agents-md>[\s\S]*Check the project notes\.[\s\S]*<lookup>[\s\S]*Lookup section\.[\s\S]*<instructions>[\s\S]*Workflow instructions\./,
+			);
+		});
+	}
+});
+
+test("the prompt describes only offered tools, in offered order", async (t) => {
+	const sharedRule = "Use check_notes and write to keep notes current.";
+	const checkNotes = defineTool({
+		name: "check_notes",
+		description: "Check notes.",
+		parameters: obj({}),
+		promptSnippet: "Review the project notes",
+		promptGuidelines: [sharedRule],
+		execute: async () => ({ output: [] }),
+	});
+	const write = defineTool({
+		name: "write",
+		description: "Write a project note.",
+		parameters: obj({}),
+		promptGuidelines: [sharedRule, "Use write to record a project note."],
+		execute: async () => ({ output: [] }),
+	});
+	const hidden = defineTool({
+		name: "archive_notes",
+		description: "Archive notes.",
+		parameters: obj({}),
+		promptSnippet: "Archive completed notes",
+		promptGuidelines: ["Use archive_notes for completed notes."],
+		execute: async () => ({ output: [] }),
+	});
+	const read = CodingTools.tools?.find((tool) => tool.name === "read");
+	assert.ok(read);
+	const notes = defineExtension({
+		name: "notes",
+		tools: [checkNotes, write, hidden],
+		wraps: [wrapTool(checkNotes, (tool) => ({ ...tool }))],
+	});
+	const s = await start({
+		source: () => ({
+			modules: {
+				notes: {
+					extension: notes,
+					entry: {
+						model: { provider: "faux", modelId: "a" },
+						extensions: { add: [notes] },
+						modelTools: [read, checkNotes, write],
+					},
+				},
+			},
+			failures: [],
+		}),
+	});
+	t.after(() => s.close());
+	await project(s, ["notes"]);
+	const conversation = await create(s, { workflow: "notes" });
+	s.faux.setResponses([record(fauxAssistantMessage("ok"))]);
+	const count = seen.length;
+	assert.equal((await send(s, conversation, "check notes")).status, 200);
+	await idle(s, conversation);
+	assert.equal(seen.length, count + 1);
+	assert.deepEqual(seen.at(-1)?.tools, [
+		"check_notes",
+		"codemode",
+		"read",
+		"write",
+	]);
+	const prompt = currentPrompt();
+	await t.test("snippets", () => {
+		assert.deepEqual(block(prompt, "tools"), [
+			"- read: Read file contents",
+			"- check_notes: Review the project notes",
+			"- codemode: Run JavaScript that calls other tools",
+			"Additional tools may be available.",
+		]);
+	});
+	await t.test("guidelines", () => {
+		assert.deepEqual(block(prompt, "rules"), [
+			"- Use read to examine files instead of cat or sed.",
+			`- ${sharedRule}`,
+			"- Use write to record a project note.",
+			"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+			...generalRules,
+		]);
+	});
+});
+
+test("the prompt shows the agent working directory and reads only its current AGENTS.md", async (t) => {
+	const home = await newHome();
+	const cwd = join(home, "worktree");
+	const model = { provider: "faux", modelId: "a" };
+	const s = await start({
+		home,
+		source: () => ({
+			modules: {
+				worktree: {
+					extension: defineExtension({ name: "worktree" }),
+					entry: { cwd, model },
+				},
+				"no-cwd": {
+					extension: defineExtension({ name: "no-cwd" }),
+					entry: { cwd: null, model },
+				},
+			},
+			failures: [],
+		}),
+	});
+	t.after(() => s.close());
+	const file = join(cwd, "AGENTS.md");
+	await mkdir(cwd);
+	await writeFile(join(home, "AGENTS.md"), "Use the parent checkout.\n");
+	await project(s, ["worktree", "no-cwd"], home);
+	const worktree = await create(s, { workflow: "worktree" });
+	const noCwd = await create(s, { workflow: "no-cwd" });
+	const prompt = async (conversation: number, input: string) => {
+		s.faux.setResponses([record(fauxAssistantMessage("ok"))]);
+		const count = seen.length;
+		assert.equal((await send(s, conversation, input)).status, 200);
+		await idle(s, conversation);
+		assert.equal(seen.length, count + 1);
+		return currentPrompt();
+	};
+	assert.doesNotMatch(await prompt(noCwd, "no cwd"), /<cwd>|AGENTS\.md/);
+	const withoutFile = await prompt(worktree, "missing file");
+	assert.doesNotMatch(withoutFile, /AGENTS\.md/);
+	assert.ok(
+		withoutFile.includes(`</rules>\n\n<cwd>\n${cwd}\n</cwd>\n\n<codemode>`),
+		withoutFile,
+	);
+
+	await writeFile(file, "Use the worktree checkout.\n");
+	const local = await prompt(worktree, "file written");
+	assert.match(local, /Use the worktree checkout\./);
+	assert.doesNotMatch(local, /Use the parent checkout\./);
+
+	await unlink(file);
+	assert.doesNotMatch(await prompt(worktree, "file removed"), /AGENTS\.md/);
+});
+
+test("a closed workflow with an exact tool list can classify a nested tool result through codemode", async (t) => {
 	const transport = t.mock.method(globalThis, "fetch", async () =>
 		Response.json({ answers: { relevant: { type: "noul", noul: 0.875 } } }),
 	);
@@ -228,11 +512,23 @@ test("a default conversation classifies a nested tool result with Jev from a cod
 	models.setProvider(typesafeProvider());
 	const s = await start({
 		models: { models, faux },
-		source: () => ({ modules, failures: [] }),
+		source: () => ({
+			modules: {
+				search: {
+					extension: Search,
+					entry: {
+						model: { provider: "faux", modelId: "a" },
+						extensions: [Search],
+						tools: Search.tools,
+					},
+				},
+			},
+			failures: [],
+		}),
 	});
 	try {
 		await project(s, ["search"]);
-		const conversation = await create(s, { model: "faux/a" });
+		const conversation = await create(s, { workflow: "search" });
 		let result: ToolResultMessage | undefined;
 		s.faux.setResponses([
 			call("codemode", {
@@ -364,10 +660,10 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 			fauxAssistantMessage("one"),
 			fauxAssistantMessage("two"),
 		]);
-		const first = await send(s, bare, "r1");
-		const again = await send(s, bare, "r1");
-		const other = await send(s, bare, "r1", {}, phone);
-		assert.equal(first.body.result.submission.requestId, "client:laptop:r1");
+		const first = await send(s, bare, "r🚀");
+		const again = await send(s, bare, "r🚀");
+		const other = await send(s, bare, "r🚀", {}, phone);
+		assert.equal(first.body.result.submission.requestId, "client:laptop:r🚀");
 		assert.equal(first.body.result.submission.type, "input");
 		assert.equal(
 			again.body.result.submission.id,
@@ -377,7 +673,7 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 			other.body.result.submission.id,
 			first.body.result.submission.id,
 		);
-		assert.equal(other.body.result.submission.requestId, "client:phone:r1");
+		assert.equal(other.body.result.submission.requestId, "client:phone:r🚀");
 		await idle(s, bare);
 
 		const count = async () =>
@@ -429,6 +725,35 @@ test("input is keyed by device, refuses only-if-running when idle, and steers a 
 	}
 });
 
+test("input and continue refuse malformed request IDs as bad requests", async (t) => {
+	const s = await start();
+	t.after(() => s.close());
+	await project(s, []);
+	const conversation = await create(s, { model: "faux/a" });
+	for (const [call, fields] of [
+		["input", { text: "hi" }],
+		["continue", {}],
+	] as const) {
+		await t.test(call, async () => {
+			for (const requestId of ["a\0b", "a\ud800b", "a\udc00b"]) {
+				const reply = await s.call(call, {
+					project: "p",
+					conversation,
+					requestId,
+					...fields,
+				});
+				assert.equal(reply.status, 400, JSON.stringify(requestId));
+				assert.equal(reply.body.refused?.code, "bad_request");
+				assert.ok(
+					reply.body.refused?.errors.some(
+						(e: { path: string }) => e.path === "/requestId",
+					),
+				);
+			}
+		});
+	}
+});
+
 test("continue answers a failed run and refuses a busy one, and each stop ends the run working then", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
 	try {
@@ -450,10 +775,10 @@ test("continue answers a failed run and refuses a busy one, and each stop ends t
 		const resumed = await s.call("continue", {
 			project: "p",
 			conversation: bare,
-			requestId: "c1",
+			requestId: "c🚀",
 		});
 		assert.equal(resumed.body.result.submission.type, "continue");
-		assert.equal(resumed.body.result.submission.requestId, "client:laptop:c1");
+		assert.equal(resumed.body.result.submission.requestId, "client:laptop:c🚀");
 		await idle(s, bare);
 		assert.equal((await view(s, bare)).docs["pi.live"].runFailure, undefined);
 
@@ -552,11 +877,13 @@ test("the event log is read with history and timeline, and refuses every write c
 		await project(s);
 		const timeline = s.watch("timeline", { project: "p" });
 		await timeline.until((w) => w.value !== undefined, "the timeline");
+		assert.equal("name" in timeline.value, false);
 		const log: number = timeline.value.conversation.id;
 		for (const [name, body] of [
 			["input", { text: "x", requestId: "r" }],
 			["continue", { requestId: "r" }],
 			["stop", {}],
+			["rename", { name: "Log" }],
 			["setModel", { model: "faux/a" }],
 		] as const) {
 			const reply = await s.call(name, {

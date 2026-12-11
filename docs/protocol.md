@@ -43,7 +43,7 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `image_unsupported` | 409 | The conversation's current model does not accept image input or is not in the server's catalog. |
 | `busy` | 409 | The conversation is busy or the server is stopping. |
 | `idle` | 409 | Input requiring a running conversation found none. |
-| `event_log` | 409 | A call tried to run work in the event log. |
+| `event_log` | 409 | A call tried to change the event log. |
 | `telemetry_unavailable` | 409 | The project opened without telemetry. |
 | `too_large` | 413 | The request body or the decoded attachment bytes exceed the call's limit. |
 | `model_refresh_failed` | 503 | `models` with `refresh: true` could not complete. Clients can retry. The refusal omits provider error details. |
@@ -73,7 +73,7 @@ Repeating that request returns the same project with `repeated` set to `true`. A
 
 ## Request IDs and cursors
 
-`input` and `continue` require a nonempty `requestId`. The host prefixes it with `client:<device>:` before submission. A resend in the same conversation from the same device with the same ID returns the first submission. A retry uses the same body. Each device has its own ID namespace.
+`input` and `continue` require a nonempty `requestId` with no NUL or unpaired UTF-16 surrogate. The host prefixes it with `client:<device>:` before submission. A resend in the same conversation from the same device with the same ID returns the first submission. A retry uses the same body. Each device has its own ID namespace.
 
 A page's `next` is an opaque cursor. The client supplies it as `cursor` to the same call and project. A history cursor also carries its conversation and query bounds. A traces cursor carries its filters. Any supplied filters or bounds must match the saved ones. A cursor records its position rather than naming server memory, so it remains usable after a restart. History defaults to descending order. `minEntryId` and `maxEntryId` are inclusive.
 
@@ -138,7 +138,7 @@ An end frame has the form `data: {"end":{"reason":"stopping"}}`, followed by a b
 
 ### Conversation windows
 
-`open` returns a pi-durable `ConversationView` containing the conversation, entries, `before`, and documents. The entries are a window rather than the complete transcript. The window starts with the newest 50 entries and drops old entries when it would exceed 100. If an `after` ID has at most 100 entries after it, the window starts after that ID. Otherwise, it starts with the newest 50 entries. The documents still show current state.
+`open` returns a pi-durable `ConversationView` with an optional top-level `name` alongside the conversation, entries, `before`, and documents. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries are a window rather than the complete transcript. The window starts with the newest 50 entries and drops old entries when it would exceed 100. If an `after` ID has at most 100 entries after it, the window starts after that ID. Otherwise, it starts with the newest 50 entries. The documents still show current state.
 
 Clients keep entries by ID. If `before` is newer than the newest entry the client holds, `history` can fetch the gap with inclusive bounds `minEntryId: lastHeld + 1` and `maxEntryId: before`. On reconnect, the newest held entry ID in `after` requests entries after that ID.
 
@@ -178,7 +178,7 @@ sequenceDiagram
 
 The path and reply header identify protocol version 1. Clients ignore fields they do not know and display unknown refusal codes as refusals. The server rejects unknown request fields with `bad_request`.
 
-Tau uses pi-durable 1.5.2. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
+Tau uses pi-durable 1.8.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
 
 The following shapes are the JSON records sent by the host. JSON values can be objects, arrays, strings, numbers, booleans, or null.
 
@@ -223,7 +223,7 @@ type OpenDecisions = Record<string, {
 }>;
 ```
 
-`history` returns `EntryRecord` items. `open` and `timeline` stream `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name. Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
+`history` returns `EntryRecord` items. `open` streams `ConversationView & { name?: string }`. `timeline` streams the plain `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name. Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
 
 The `input` and `continue` results contain a submission. `requestId`, when present, is the prefixed ID stored by the host. The `trace` field is optional telemetry context.
 
@@ -232,6 +232,7 @@ type SubmissionBase = {
 	id: number;
 	conversationId: number;
 	requestId?: string;
+	notify?: { taskId: number; key: string };
 	trace?: Record<string, string>
 };
 type SubmissionRecord = SubmissionBase & (
@@ -278,17 +279,28 @@ type TaskOutcome =
 	| { status: "aborted"; reason?: string; result?: JsonValue }
 	| { status: "orphaned"; reason: string }
 	| { status: "faulted"; error: { message: string; detail?: JsonValue } };
+type WakeReason =
+	| { reason: "time" | "expired" }
+	| { reason: "signal"; signal: string; key: string }
+	| { reason: "tasks"; ended: number[] };
 type TaskState =
-	| { status: "pending" | "running"; checkpoint: JsonValue }
+	| { status: "pending" | "running"; checkpoint: JsonValue; wake?: WakeReason }
 	| {
 		status: "waiting";
 		checkpoint: JsonValue;
 		on: number[];
-		policy: "failFast" | "allSettled"
+		policy: "failFast" | "allSettled" | "any"
 	}
-	| { status: "sleeping"; checkpoint: JsonValue; until: number }
+	| {
+		status: "sleeping";
+		checkpoint: JsonValue;
+		until?: number;
+		signals?: { signal: string; key: string }[]
+	}
 	| { status: "completing" | "terminal"; outcome: TaskOutcome };
 ```
+
+A sleeping task waits for a deadline, a signal, or whichever arrives first if it has both. A signal-only sleep has no `until`.
 
 ### Telemetry
 
@@ -357,6 +369,7 @@ type Usage = {
 	cacheWrite: number;
 	cacheWrite1h?: number;
 	reasoning?: number;
+	imageOutput?: number;
 	totalTokens: number;
 	cost: {
 		input: number;
@@ -463,6 +476,8 @@ type Message =
 
 Only present documents appear in `docs`. `pi.agent` holds stored settings. `pi.inbox` holds queued submissions. `pi.live` holds the current run and presentation. `pi.usage` holds usage totals keyed by `provider/modelId` or tool name. `pi.provider` holds a provider-facing session identity as `{ sessionId: string }`.
 
+A parked tool slot has status `sleeping` or `waiting` and no `output`. Tool result `durationMs` measures elapsed time from the tool task's first run, including parked time and downtime across restarts. Older records retain their original durations.
+
 ```ts
 type AgentState = {
 	model?: { provider: string; modelId: string };
@@ -505,7 +520,8 @@ type InboxState = {
 			id: number;
 			mode: "steer" | "followUp";
 			content: string | (TextContent | ImageContent)[];
-			entry?: { kind: string; data?: JsonValue }
+			entry?: { kind: string; data?: JsonValue };
+			onAbort?: "keep"
 		}
 		| { id: number; mode: "write"; entry: JsonObject }
 	)[]
@@ -515,7 +531,7 @@ type ToolDiagnostic = { severity: "info" | "warn" | "error"; message: string; co
 type ToolSlot = {
 	callId: string;
 	name: string;
-	status: "pending" | "running" | "done";
+	status: "pending" | "running" | "sleeping" | "waiting" | "done";
 	output?: string;
 	droppedBytes?: number;
 	droppedLines?: number;
@@ -543,7 +559,8 @@ type LiveState = {
 		inputs: number[];
 		turns: number;
 		first?: number;
-		afterRun?: { tasks?: number[] }
+		afterRun?: { tasks?: number[] };
+		yield?: { answer: number; tasks: number[] }
 	};
 	generation?: {
 		attempt: number;

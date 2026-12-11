@@ -19,19 +19,15 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const [command, ...outputs] = process.argv.slice(2);
+const names = ["claude-code", "keel", "memory", "w1", "w2", "webkit"];
 assert.ok(command, "Pass the installed tau executable.");
 assert.equal(
 	outputs.length,
-	5,
-	"Pass the claude-code, keel, w1, w2 and webkit source outputs.",
+	names.length,
+	"Pass the extension source outputs in name order.",
 );
-const [, keelSource, w1Source, w2Source, webkitSource] = outputs as [
-	string,
-	string,
-	string,
-	string,
-	string,
-];
+const [, keelSource, memorySource, w1Source, w2Source, webkitSource] =
+	outputs as [string, string, string, string, string, string];
 const root = await mkdtemp(join(tmpdir(), "tau-installed-"));
 const home = join(root, ".tau");
 const env = {
@@ -98,7 +94,11 @@ async function check(
 			(await post(url, "extensions", {}, token)).items.map(
 				(item: { name: string }) => item.name,
 			),
-			initial === "writable" ? ["w2"] : [],
+			initial === "writable"
+				? ["w2"]
+				: initial === "codemode"
+					? ["memory"]
+					: [],
 			stderr,
 		);
 		if (initial === "codemode") {
@@ -106,7 +106,7 @@ async function check(
 			await post(
 				url,
 				"bind",
-				{ project, workdir: root, extensions: [] },
+				{ project, workdir: root, extensions: ["memory"] },
 				token,
 			);
 			const { conversation } = await post(
@@ -134,7 +134,24 @@ async function check(
 					{ project, conversation },
 					token,
 				);
-				if (JSON.stringify(items).includes("codemode-smoke=42")) break;
+				type Message = {
+					role: string;
+					toolName?: string;
+					content?: { text?: string }[];
+				};
+				const memory = (items as { model?: Message[] }[])
+					.flatMap((item) => item.model ?? [])
+					.find(
+						(message) =>
+							message.role === "toolResult" &&
+							message.toolName === "memory_list",
+					);
+				if (memory && JSON.stringify(items).includes("codemode-smoke=42")) {
+					const result = memory.content?.[0]?.text;
+					assert.ok(result);
+					assert.equal(JSON.parse(result).current, conversation);
+					break;
+				}
 				assert.ok(
 					Date.now() < deadline,
 					`installed Tau did not return the script output: ${JSON.stringify(items)}`,
@@ -142,7 +159,7 @@ async function check(
 				await new Promise((done) => setTimeout(done, 25));
 			}
 			process.stdout.write(
-				"default conversation ran codemode: codemode-smoke=42\n",
+				"default conversation ran memory_list and codemode: codemode-smoke=42\n",
 			);
 			return;
 		}
@@ -162,13 +179,7 @@ async function check(
 			return;
 		}
 		process.stdout.write("empty extensions []\n");
-		for (const [i, name] of [
-			"claude-code",
-			"keel",
-			"w1",
-			"w2",
-			"webkit",
-		].entries()) {
+		for (const [i, name] of names.entries()) {
 			const output = outputs[i]!;
 			await access(join(output, "index.ts"));
 			for await (const file of glob("**/*.{js,mjs,cjs}", {
@@ -182,14 +193,23 @@ async function check(
 		assert.equal(
 			added.stdout.split("\n").filter((line) => line.startsWith("added "))
 				.length,
-			5,
+			names.length,
 			added.stdout,
 		);
 		process.stdout.write(added.stdout);
 		const {
-			items: [claudeCode, ...items],
+			items: [claudeCode, ...loaded],
 		} = await post(url, "extensions", {}, token);
 		assert.equal(claudeCode.name, "claude-code");
+		const memory = loaded.find(
+			(item: { name: string }) => item.name === "memory",
+		);
+		assert.ok(memory);
+		assert.equal(memory.workflow, false);
+		assert.ok(!Object.hasOwn(memory, "schema"));
+		const items = loaded.filter(
+			(item: { name: string }) => item.name !== "memory",
+		);
 		{
 			assert.deepEqual(
 				items.map((item: any) => [item.name, item.workflow]),
@@ -215,7 +235,7 @@ async function check(
 							: item.schema.required,
 					),
 				[
-					["build", "design", "queue", "verify"],
+					["coordinator", "designer", "verifier", "worker"],
 					["designer", "implementer", "reviewer", "base"],
 					["model"],
 				],
@@ -230,16 +250,7 @@ async function check(
 			for (const [name, property] of Object.entries<{ format?: string }>(
 				items[0].schema.properties,
 			)) {
-				if (
-					![
-						"base",
-						"trunk",
-						"max_workers",
-						"dispatch_rounds",
-						"dispatch_minutes",
-						"sweep_minutes",
-					].includes(name)
-				)
+				if (!["base", "trunk", "max_workers", "sweep_minutes"].includes(name))
 					assert.equal(property.format, "model", `keel option ${name}`);
 			}
 			assert.equal(items[1].schema.properties.designer.format, "model");
@@ -259,13 +270,16 @@ async function check(
 			assert.deepEqual(bound.project.missing, []);
 			const projects = await post(url, "projects", {}, token);
 			assert.deepEqual(projects.items[0].missing, []);
+			const { items: models } = await post(url, "models", {}, token);
+			const model = models[0]?.model;
+			assert.ok(model, "expected an installed chat model for W2");
 			await post(
 				url,
 				"setOptions",
 				{
 					project: "p",
 					extension: "w2",
-					patch: { model: "anthropic/claude-sonnet-4-5" },
+					patch: { model },
 				},
 				token,
 			);
@@ -339,7 +353,7 @@ try {
 		if (!/\.(?:js|json)$/.test(file)) continue;
 		assert.doesNotMatch(
 			await readFile(resolve(command, "../..", file), "utf8"),
-			/tau-claude-code|tau-wf-keel|tau-w1|tau-w2|tau-webkit/,
+			/tau-claude-code|tau-wf-keel|tau-memory|tau-w1|tau-w2|tau-webkit/,
 			file,
 		);
 	}
@@ -353,9 +367,11 @@ try {
 		join(lib, "node_modules/@earendil-works"),
 		join(root, "node_modules/@earendil-works"),
 	);
+	const directory = join(home, "extensions");
+	await mkdir(directory, { recursive: true });
+	await symlink(memorySource, join(directory, "memory"));
 	await check("codemode");
 	await rm(home, { recursive: true });
-	const directory = join(home, "extensions");
 	await mkdir(directory, { recursive: true });
 	await chmod(directory, 0o777);
 	await check();
@@ -387,9 +403,7 @@ try {
 		);
 	assert.ok((await readFile(join(w2Source, "agent.md"), "utf8")).length > 0);
 	for (const file of [
-		"roles/designer",
-		"inputs/build/brief",
-		"documents/mandate",
+		"agents/designer",
 		"principles/prove-it-works",
 		"playbooks/architect/rationale-template",
 	])

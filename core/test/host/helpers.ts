@@ -137,6 +137,7 @@ export type Watch = {
 	headers: http.IncomingHttpHeaders;
 	value: any;
 	frames: number;
+	lastOps?: Op[];
 	heartbeats: number;
 	end: string | undefined;
 	closed: boolean;
@@ -232,6 +233,7 @@ export function watch(
 					state.end = frame.end.reason;
 					continue;
 				}
+				state.lastOps = frame.ops;
 				const before = state.newest;
 				state.value = applyImmutable(state.value, frame.ops as Op[]);
 				const entries = state.value?.entries;
@@ -287,6 +289,7 @@ export const CALLS = [
 	"setOptions",
 	"create",
 	"conversations",
+	"rename",
 	"open",
 	"history",
 	"putAttachment",

@@ -1,10 +1,13 @@
 import {
+	conversationName,
 	type DecisionInput,
 	decision,
 	emit,
 	modelChoice,
+	proposeConversationName,
 	request,
 	role,
+	setConversationName,
 	withAnnotationImages,
 	withdraw,
 } from "tau";
@@ -17,9 +20,9 @@ import {
 	type EntryId,
 	GenerationTask,
 	hook,
+	hookTask,
 	type PhaseHandler,
 	type RunningTask,
-	runEndTask,
 	type TaskRuntime,
 	type Tx,
 } from "tau/durable";
@@ -34,6 +37,7 @@ import {
 } from "./roles.ts";
 import {
 	annotationsOf,
+	assignRole,
 	Build,
 	Cancel,
 	closed,
@@ -192,7 +196,7 @@ export const designAnswer = single<
 		}
 		if (task.input.choice === "revise") {
 			await configure(tx, k, modelChoice(o.designer));
-			await designer?.submit(tx, {
+			await designer?.admit(tx, {
 				type: "input",
 				content: await withAnnotationImages(
 					tx,
@@ -290,7 +294,7 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 					),
 					{ kind: "ownerless" },
 				);
-				(await tx.doc(Owner, id)).work = k;
+				await assignRole(tx, k, id, "Implement");
 				work.implementer = id;
 				return {
 					status: "running",
@@ -311,7 +315,7 @@ export const prepare = defineTask<Record<string, never>, PreparePhase, null>({
 				if (design === undefined)
 					throw new Error(`No design entry ${accepted.design}`);
 				const notes = await annotationsOf(tx, accepted.decision);
-				await handle?.submit(tx, {
+				await handle?.admit(tx, {
 					type: "input",
 					content: await withAnnotationImages(
 						tx,
@@ -364,7 +368,7 @@ export const reviewStart = single<{ build: EntryId; reviewer: ConversationId }>(
 				throw new Error("The build or its design entry is missing.");
 			const o = await W1Options.read(tx);
 			await configure(tx, R, modelChoice(o.reviewer));
-			await handle?.submit(tx, {
+			await handle?.admit(tx, {
 				type: "input",
 				content: reviewInput({
 					sha: candidate.sha,
@@ -408,7 +412,7 @@ export const fixStart = single<{
 			throw new Error(`No review entry ${task.input.review}`);
 		const o = await W1Options.read(tx);
 		await configure(tx, I, modelChoice(o.implementer));
-		await handle?.submit(tx, {
+		await handle?.admit(tx, {
 			type: "input",
 			content: fixInput({
 				sha: review.data.sha,
@@ -529,7 +533,7 @@ export const retry = single<DecisionInput<"retry" | "abort">>(
 			const notes = (await annotationsOf(tx, id))
 				.map((a) => `- ${a.text}`)
 				.join("\n");
-			await handle?.submit(tx, {
+			await handle?.admit(tx, {
 				type: "input",
 				content: retryInput({ decision: id, notes: notes || "(none)" }),
 				requestId: id,
@@ -637,8 +641,48 @@ export const ensureHandoff = single<{ answer: EntryId }>(
 	},
 );
 
+export const nameDesigner = single<Record<string, never>>(
+	"w1.name_designer",
+	async (_task, runtime, context) => {
+		const id = runtime.conversationId;
+		const text =
+			(await conversationName(runtime, id, context)) === undefined
+				? await proposeConversationName(runtime, context)
+				: undefined;
+		await runtime.commit(async (tx) => {
+			if (text !== undefined) await setConversationName(tx, id, text);
+			return done;
+		}, context);
+	},
+);
+
+export const enqueueName = single<Record<string, never>>(
+	"w1.enqueue_name",
+	async (_task, runtime, context) => {
+		const id = runtime.conversationId;
+		await runtime.commit(async (tx) => {
+			const record = await tx.conversation(id);
+			if (record && !record.parent && !record.owner)
+				await tx.createTask(nameDesigner, {}, inD(id));
+			return done;
+		}, context);
+	},
+);
+
+export const nameDesignerHook = hook(GenerationTask, {
+	afterRun: async (_run, api, context) => {
+		const id = api.conversationId;
+		if (
+			(await api.snapshot(Owner, id, context))?.work !== undefined ||
+			(await conversationName(api, id, context)) !== undefined
+		)
+			return undefined;
+		return { tasks: [hookTask(enqueueName, {})] };
+	},
+});
+
 export const ensureHandoffHook = hook(GenerationTask, {
 	afterRun: (run) => ({
-		tasks: [runEndTask(ensureHandoff, { answer: run.answer })],
+		tasks: [hookTask(ensureHandoff, { answer: run.answer })],
 	}),
 });

@@ -66,7 +66,7 @@ The stock launcher restores the built-in model catalogs without network access b
 1. It loads extensions and prepares the Tau home.
 2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
 3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
-4. It finds the event log, installs the built-in `coding-tools` and `codemode` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
+4. It finds the event log, installs the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
 5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
 
 A repeated `bind` can finish opening a store that has no project record. A project extension absent at startup is not installed, so its tasks cannot run until its code is available.
@@ -78,6 +78,10 @@ An extension can give the host this contract, from `core/src/host/index.ts`.
 ```ts
 export type ModelCatalog = Pick<Models, "getModels">;
 
+type OptionCheck = (
+	value: Readonly<Record<string, unknown>>,
+) => readonly { path: string; message: string }[];
+
 export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
@@ -85,13 +89,14 @@ export type ExtensionModule = {
 	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
+		readonly check?: OptionCheck;
 		get(tx: Tx): Promise<JsonObject>;
 		set(tx: Tx, value: JsonObject): Promise<void>;
 	};
 };
 ```
 
-`options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults and ignores required-field errors for a patch. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
+`options` returns the schema, set values, and validation errors for each loaded project extension that defines options. `setOptions` merges a patch with the value from `get`. A `null` patch value deletes the key. The host checks the merged value with top-level schema defaults against the schema and optional `check`. Whole-value errors use the same JSON Pointer paths and `keyword: "check"`. The host ignores schema required-field errors for a patch, not errors from `check`. It calls `set` only if the other checks pass, and it does not insert defaults into the stored value. When `create` starts a workflow conversation, it checks required fields too.
 
 The `model` format accepts `provider/modelId` or `provider/modelId:level`. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Thinking is off without a level. The host removes a recognized level after the last colon and checks the remaining model against the server's models. An unrecognized suffix stays part of the model ID. For secret storage and masking, see [extension options](extensions.md#imports-and-helpers).
 
@@ -116,7 +121,8 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `options` | `project` | `items: { extension, schema, value, errors }[]` | `unknown_project`, `busy` |
 | `setOptions` | `project, extension, patch` | `value` | `unknown_project`, `extension_not_loaded`, `bad_options`, `busy` |
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
-| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state }` | `unknown_project`, `bad_cursor` |
+| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state, name? }` | `unknown_project`, `bad_cursor` |
+| `rename` | `project, conversation, name` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `bad_request` |
 | `open` | `project, conversation, after?` | stream | `unknown_project`, `unknown_conversation` |
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
 | `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
@@ -149,7 +155,9 @@ If a provider refresh fails, that provider keeps its last known catalog. The ref
 
 `create` with a model creates an ownerless bare conversation and configures its working directory and model. With a workflow name, `create` checks options and creates an ownerless conversation configured with the working directory and the workflow's `entry`. An `entry` function runs in the same transaction. A repeated `create` can create another conversation.
 
-A conversation can use the [default or an explicit extension selection](extensions.md#agent-selection).
+A paired device can `rename` a conversation, even during a run. The [name rules](primitives.md#conversation-names) allow extensions to supply a missing name but never replace one. Both `conversations` and `open` omit `name` when the conversation is unnamed. Clients may then show their own fallback.
+
+Every new conversation starts its system prompt with Tau's coding assistant introduction and guidance for the tools offered to the model. The prompt also includes the working directory's `AGENTS.md` if present. The [extension selection](extensions.md#agent-selection) cannot remove these built-ins or codemode.
 
 `conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
 

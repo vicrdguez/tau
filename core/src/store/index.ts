@@ -3,6 +3,7 @@
 export type { DecisionInput, RequestDraft } from "./decisions.js";
 export { decision, request, withdraw } from "./decisions.js";
 export { emit, eventLog } from "./events.js";
+export { conversationName, setConversationName } from "./names.js";
 export type {
 	Annotation,
 	AttachmentRef,

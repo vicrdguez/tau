@@ -58,7 +58,15 @@ export class Options {
 
 	/** The errors of the set keys with the defaults filled, missing keys included. */
 	errors(value: JsonObject): ValidationError[] {
-		return this.#check.errors({ ...this.#defaults, ...value });
+		const filled = { ...this.#defaults, ...value };
+		return [
+			...this.#check.errors(filled),
+			...(this.#contract.check?.(filled) ?? []).map(({ path, message }) => ({
+				path,
+				message,
+				keyword: "check",
+			})),
+		];
 	}
 
 	hide(value: JsonObject): JsonObject {

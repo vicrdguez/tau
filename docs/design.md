@@ -2,7 +2,7 @@
 
 Tau runs a durable agent on a server so you can leave, reconnect elsewhere, and continue delegated work. It records events and requests for human decisions. A client connects to inspect and direct that work.
 
-The core is the `tau` package, built on pi-durable 1.5.2. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
+The core is the `tau` package, built on pi-durable 1.8.0. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
 
 ## Core layers
 
@@ -10,7 +10,7 @@ Each core layer has a distinct job. The table also shows which of the other name
 
 | Layer | Responsibility | Permitted core imports |
 | --- | --- | --- |
-| `core/src/store` | Opens a harness and adds [decisions and events](primitives.md). | None of the other named layers. |
+| `core/src/store` | Opens a harness and adds [decisions, events, and conversation names](primitives.md). | None of the other named layers. |
 | `core/src/host` | Manages projects, devices, client calls, and extensions. See the [host reference](host.md). | Store. |
 | `core/src/command` | Starts and administers the server. | Store and host. |
 | `core/src/extension` | Exports the extension author API, including functions, helpers, and pi types. See the [extension guide](extensions.md). | Store, host, and command. |
@@ -68,6 +68,10 @@ Extensions are trusted code, not sandboxed code. An extension can terminate the 
 The [answer interface](primitives.md#who-can-answer) prevents accidental answers by extensions. An agent with access outside that interface can still answer by other means. Option masking depends on the current schema, so removing an option's secret marking exposes its stored value in option replies.
 
 ### Recovery and upgrades
+
+To upgrade from pi-durable 1.5.2, stop Tau. If you want a rollback copy, back up `~/.tau/projects/` now. Update the server and its installed extensions, then restart. On first open, pi-durable migrates each `store.sqlite` from schema 2 to schema 3. There is no migration command. The old binary cannot open schema 3. To roll back, restore the pre-upgrade copy.
+
+A legacy indexed value containing NUL or an unpaired UTF-16 surrogate prevents that project from migrating. For a disposable project, move its directory out of `~/.tau/projects/` while Tau is stopped, then restart and bind the project again to start with an empty store.
 
 SQLite uses `synchronous=NORMAL`, so a power failure can lose recent commits. An upgrade can also change an open decision's meaning because the store looks up its task when an answer arrives. Keep open decisions compatible with their task code, or withdraw them before an incompatible upgrade.
 
