@@ -1,6 +1,7 @@
 import { modelChoice, prose, type RoleSettings } from "tau";
 import {
 	type AgentDoc,
+	AgentsMd,
 	Codemode,
 	CodingTools,
 	type Extension,
@@ -57,10 +58,13 @@ export function settings(
 		keel = extension.tools ?? [];
 	const selection = closed
 		? {
-				extensions:
-					role === "judge"
-						? [CodingTools, extension, ...(web ? [web] : [])]
-						: [CodingTools, Codemode, extension, ...(web ? [web] : [])],
+				extensions: [
+					CodingTools,
+					...(role === "judge" ? [] : [Codemode]),
+					AgentsMd,
+					extension,
+					...(web ? [web] : []),
+				],
 				tools: [
 					...coding.filter(
 						(t) => t.name === "read" || (role !== "judge" && t.name === "bash"),

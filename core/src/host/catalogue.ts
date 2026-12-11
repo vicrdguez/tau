@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { MutableModels, Provider } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import type { Extension } from "@earendil-works/pi-durable";
+import { defineExtension, type Extension } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionModule } from "./index.js";
@@ -10,7 +12,31 @@ export const Codemode = createCodemodeExtension({
 	sandbox: new CodemodeSandbox(),
 });
 
-export const builtInExtensions: readonly Extension[] = [CodingTools, Codemode];
+export const AgentsMd = defineExtension({
+	name: "agents-md",
+	sections: [
+		{
+			key: "agents-md",
+			render({ agent }) {
+				if (!agent.cwd) return undefined;
+				try {
+					const text = readFileSync(join(agent.cwd, "AGENTS.md"), "utf8");
+					return `# Project AGENTS.md\n\n${text}`;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === "ENOENT")
+						return undefined;
+					throw error;
+				}
+			},
+		},
+	],
+});
+
+export const builtInExtensions: readonly Extension[] = [
+	CodingTools,
+	Codemode,
+	AgentsMd,
+];
 
 export type Loaded = {
 	readonly module: ExtensionModule;

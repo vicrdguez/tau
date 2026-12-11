@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { conversationName, decision, setConversationName } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
+	AgentsMd,
 	Codemode,
 	CodingTools,
 	createRegistry,
@@ -81,7 +84,7 @@ async function setup(t: TestContext, cwd = process.cwd()) {
 			}),
 		],
 	});
-	for (const e of [Codemode, CodingTools, extension, extra, web])
+	for (const e of [AgentsMd, Codemode, CodingTools, extension, extra, web])
 		registry.install(e);
 	const [designer, first, second, judge, challenger] = [
 		"desk-test",
@@ -218,13 +221,24 @@ const body = (call: ModelCall) =>
 test("closed seats run in parallel and only lettered candidates reach the judge and its scorecard", {
 	timeout: 5000,
 }, async (t) => {
-	const s = await setup(t);
+	const cwd = await checkedRepo(t);
+	await writeFile(join(cwd, "AGENTS.md"), "Respect the library catalog.\n");
+	const s = await setup(t, cwd);
+	const prompts: (string | null)[][] = [];
+	const checkClosed = (c: ModelCall, judge = false) => {
+		closed(c, judge);
+		prompts.push(
+			c.messages.flatMap((m) =>
+				m.role === "system" ? Object.values(m.sections ?? {}) : [],
+			),
+		);
+	};
 	await s.commit((tx) => setConversationName(tx, s.root.id, "🌱".repeat(80)));
 	const first = latch<void>(),
 		second = latch<void>();
 	s.first.setResponses([
 		async (c) => {
-			closed(c);
+			checkClosed(c);
 			first.resolve();
 			await second.promise;
 			return fauxAssistantMessage("Desktop actions");
@@ -232,7 +246,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	]);
 	s.second.setResponses([
 		async (c) => {
-			closed(c);
+			checkClosed(c);
 			second.resolve();
 			await first.promise;
 			return fauxAssistantMessage("Book menu");
@@ -240,7 +254,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	]);
 	s.judge.setResponses([
 		(c) => {
-			closed(c, true);
+			checkClosed(c, true);
 			const text = body(c);
 			assert.match(text, /How should export start/);
 			assert.match(text, /Minimize steps/);
@@ -303,7 +317,7 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	s.challenger.setResponses([
 		(c) => {
 			challenges++;
-			closed(c);
+			checkClosed(c);
 			assert.ok(body(c).includes(proposal));
 			assert.match(body(c), /B needs fewer steps/);
 			return fauxAssistantMessage("The book menu is hidden on mobile.");
@@ -331,6 +345,9 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	await s.settle();
 	assert.ok((await s.review()).text.endsWith(next));
 	assert.equal(challenges, 1);
+	assert.equal(prompts.length, 4);
+	for (const prompt of prompts)
+		assert.match(prompt.join("\n"), /Respect the library catalog\./);
 });
 
 for (const all of [false, true])

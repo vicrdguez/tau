@@ -71,7 +71,7 @@ Clients can select a model as `providerId/modelId` without adding the extension 
 
 ## Agent selection
 
-The project default contains the built-in `coding-tools` and `codemode` extensions and available project extensions without `entry`. A workflow is not part of the default.
+The project default contains the built-in `coding-tools`, `codemode`, and `agents-md` extensions and available project extensions without `entry`. A workflow is not part of the default.
 
 | Agent selection | Extensions received |
 | --- | --- |
@@ -82,6 +82,8 @@ The project default contains the built-in `coding-tools` and `codemode` extensio
 An open role follows changes to the default on its next model request. An in-flight request keeps its selection. A closed role does not acquire extensions added to the project.
 
 If a role must exclude particular tools, select both its extensions and tools exactly. An open role must remove the other roles' tools from its own extension by name. A prompt section must check its intended audience because a tool filter does not hide sections.
+
+`agents-md` reads `AGENTS.md` from the agent's working directory when rendering its system prompt. It does not search parent directories. For a closed role to receive the section, list `AgentsMd` from `tau/durable` in its extensions.
 
 A closed role gets codemode only if it lists `Codemode` from `tau/durable` in its extensions and all of `Codemode.tools` in its tools. Listing only the `codemode` tool leaves `models.classify` unavailable inside scripts.
 
@@ -518,7 +520,7 @@ flowchart TB
 
 To install an extension from another repository:
 
-1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is neither `coding-tools` nor `codemode`.
+1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not `coding-tools`, `codemode`, or `agents-md`.
 2. Place or symlink the extension folder at `~/.tau/extensions/<name>/`, with `index.ts` and its dependencies at the folder root.
 
 To install a sample from this repository:

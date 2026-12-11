@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	createModels,
@@ -6,16 +8,18 @@ import {
 	fauxAssistantMessage,
 	fauxProvider,
 	fauxToolCall,
+	getCurrentSystemPrompt,
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { gate, modules } from "./extensions.js";
-import { type Running, start, until } from "./helpers.js";
+import { newHome, type Running, start, until } from "./helpers.js";
 
-type Seen = { model: string; tools: string[]; text: string };
+type Seen = { model: string; tools: string[]; text: string; prompt: string };
 const seen: Seen[] = [];
+const currentPrompt = () => seen.at(-1)?.prompt ?? "";
 type System = {
 	role: string;
 	toolsAdded?: { name: string }[];
@@ -38,6 +42,7 @@ const record =
 			model: model.id,
 			tools: offered(context.messages),
 			text: JSON.stringify(context),
+			prompt: getCurrentSystemPrompt(context.messages),
 		});
 		return reply;
 	};
@@ -50,8 +55,12 @@ const stopped = (_context: unknown, options?: { signal?: AbortSignal }) =>
 		),
 	);
 
-async function project(s: Running, extensions: string[] = ["flow", "search"]) {
-	await s.call("bind", { project: "p", workdir: "/srv/p", extensions });
+async function project(
+	s: Running,
+	extensions: string[] = ["flow", "search"],
+	workdir = "/srv/p",
+) {
+	await s.call("bind", { project: "p", workdir, extensions });
 	if (extensions.includes("flow"))
 		await s.call("setOptions", {
 			project: "p",
@@ -162,7 +171,12 @@ test("conversations use project extensions as they are added, removed, and added
 		}),
 	});
 	try {
-		await project(s, ["flow", "search", "closed", "coding-tools", "codemode"]);
+		await writeFile(join(s.home, "AGENTS.md"), "Keep reports short.\n");
+		await project(
+			s,
+			["flow", "search", "closed", "coding-tools", "codemode", "agents-md"],
+			s.home,
+		);
 		const bare = await create(s, { model: "faux/a" });
 		const designer = await create(s, { workflow: "flow" });
 		const reviewer = await create(s, { workflow: "closed" });
@@ -179,12 +193,15 @@ test("conversations use project extensions as they are added, removed, and added
 		};
 		const coding = ["bash", "codemode", "edit", "read", "write"];
 		assert.deepEqual(await ask(bare), [...coding, "web_search"].sort());
+		assert.match(currentPrompt(), /AGENTS\.md[\s\S]*Keep reports short\./);
 		const flowTools = ["ask", "explode", "flood", "hold", "schedule"];
 		assert.deepEqual(
 			await ask(designer),
 			[...coding, ...flowTools, "web_search"].sort(),
 		);
+		assert.match(currentPrompt(), /Keep reports short\./);
 		assert.deepEqual(await ask(reviewer), ["show_diff"]);
+		assert.doesNotMatch(currentPrompt(), /Keep reports short\./);
 		await s.call("addExtensions", { project: "p", extensions: ["notes"] });
 		const withNotes = [...coding, "note", "web_search"].sort();
 		assert.deepEqual(await ask(bare), withNotes);
@@ -192,11 +209,12 @@ test("conversations use project extensions as they are added, removed, and added
 
 		const removed = await s.call("removeExtensions", {
 			project: "p",
-			extensions: ["notes", "closed", "coding-tools", "codemode"],
+			extensions: ["notes", "closed", "coding-tools", "codemode", "agents-md"],
 		});
 		assert.equal(removed.status, 200);
 		const afterRemoval = await create(s, { model: "faux/a" });
 		assert.deepEqual(await ask(afterRemoval), [...coding, "web_search"].sort());
+		assert.match(currentPrompt(), /Keep reports short\./);
 		assert.deepEqual(await ask(reviewer), []);
 
 		const addedBack = await s.call("addExtensions", {
@@ -210,6 +228,53 @@ test("conversations use project extensions as they are added, removed, and added
 		gate.release();
 		await s.close();
 	}
+});
+
+test("the prompt reads the current AGENTS.md only from the agent working directory", async (t) => {
+	const home = await newHome();
+	const cwd = join(home, "worktree");
+	const model = { provider: "faux", modelId: "a" };
+	const s = await start({
+		home,
+		source: () => ({
+			modules: {
+				worktree: {
+					extension: defineExtension({ name: "worktree" }),
+					entry: { cwd, model },
+				},
+				"no-cwd": {
+					extension: defineExtension({ name: "no-cwd" }),
+					entry: { cwd: null, model },
+				},
+			},
+			failures: [],
+		}),
+	});
+	t.after(() => s.close());
+	const file = join(cwd, "AGENTS.md");
+	await mkdir(cwd);
+	await writeFile(join(home, "AGENTS.md"), "Use the parent checkout.\n");
+	await project(s, ["worktree", "no-cwd"], home);
+	const worktree = await create(s, { workflow: "worktree" });
+	const noCwd = await create(s, { workflow: "no-cwd" });
+	const prompt = async (conversation: number, input: string) => {
+		s.faux.setResponses([record(fauxAssistantMessage("ok"))]);
+		const count = seen.length;
+		assert.equal((await send(s, conversation, input)).status, 200);
+		await idle(s, conversation);
+		assert.equal(seen.length, count + 1);
+		return currentPrompt();
+	};
+	assert.doesNotMatch(await prompt(noCwd, "no cwd"), /AGENTS\.md/);
+	assert.doesNotMatch(await prompt(worktree, "missing file"), /AGENTS\.md/);
+
+	await writeFile(file, "Use the worktree checkout.\n");
+	const local = await prompt(worktree, "file written");
+	assert.match(local, /Use the worktree checkout\./);
+	assert.doesNotMatch(local, /Use the parent checkout\./);
+
+	await unlink(file);
+	assert.doesNotMatch(await prompt(worktree, "file removed"), /AGENTS\.md/);
 });
 
 test("a default conversation classifies a nested tool result with Jev from a codemode script", async (t) => {
