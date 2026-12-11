@@ -83,9 +83,18 @@ An open role follows changes to the default on its next model request. An in-fli
 
 If a role must exclude particular tools, select both its extensions and tools exactly. An open role must remove the other roles' tools from its own extension by name. A prompt section must check its intended audience because a tool filter does not hide sections.
 
-Tau gives every new agent a base system prompt with an introduction, snippets and rules for the built-in coding tools offered to the model, and general response rules. The base prompt comes before other sections and role instructions. Tau also includes `AGENTS.md` from the agent's working directory if present. It does not search parent directories.
+Tau gives every new agent a base system prompt with an introduction, guidance for tools offered to the model, and general response rules. The prompt ends with a `<cwd>` block if the agent has a working directory. The base prompt comes before other sections and role instructions. Tau also includes `AGENTS.md` from the agent's working directory if present. It does not search parent directories.
 
 Tau keeps the `codemode` tool and its nested model tools in every agent's tool selection, including closed roles. Closed roles still choose which coding tools (`read`, `bash`, `edit`, and `write`) to offer.
+
+### Describe tools in the system prompt
+
+When you call `defineTool` from `tau/durable`, you can set either or both fields:
+
+- `promptSnippet` is a one-line description for the `<tools>` list. Tau adds the tool name.
+- `promptGuidelines` is an array of strings. Tau adds each string as a bullet in `<rules>`, even if the tool has no snippet.
+
+Only tools offered to the model contribute snippets or guidelines. Tau follows offered tool order and lists identical guidelines once. Guidelines are flat, with no heading for each tool. Name the tool in each guideline. Write "Use my_tool when ...", not "Use this tool ...".
 
 ### Decision models in codemode
 
