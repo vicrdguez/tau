@@ -35,7 +35,6 @@ export {
 	defineExtension,
 	defineSignal,
 	defineTask,
-	defineTool,
 	GenerationTask,
 	Harness,
 	hook,
@@ -48,3 +47,4 @@ export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 export { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 export { CodingTools } from "@earendil-works/pi-durable/tools";
 export { Codemode } from "../host/catalogue.js";
+export { defineTool } from "./define-tool.js";

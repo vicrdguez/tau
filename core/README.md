@@ -105,7 +105,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `defineExtension` | value | `@earendil-works/pi-durable` |
 | `defineSignal` | value | `@earendil-works/pi-durable` |
 | `defineTask` | value | `@earendil-works/pi-durable` |
-| `defineTool` | value | `@earendil-works/pi-durable` |
+| `defineTool` | value | `./define-tool.js` |
 | `hook` | value | `@earendil-works/pi-durable` |
 | `hookTask` | value | `@earendil-works/pi-durable` |
 | `openNodeSqliteStorage` | value | `@earendil-works/pi-durable/storage/sqlite/node` |

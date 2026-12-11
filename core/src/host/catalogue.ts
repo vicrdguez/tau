@@ -13,27 +13,26 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionModule } from "./index.js";
 import type { Options } from "./options.js";
 
-const toolGuidance = new Map<
-	string,
-	{
-		snippet: string;
-		rules?: readonly string[];
-	}
->([
+export type ToolPrompt = {
+	readonly promptSnippet?: string;
+	readonly promptGuidelines?: readonly string[];
+};
+
+const toolGuidance = new Map<string, ToolPrompt>([
 	[
 		"read",
 		{
-			snippet: "Read file contents",
-			rules: ["Use read to examine files instead of cat or sed."],
+			promptSnippet: "Read file contents",
+			promptGuidelines: ["Use read to examine files instead of cat or sed."],
 		},
 	],
-	["bash", { snippet: "Execute bash commands (ls, grep, find, etc.)" }],
+	["bash", { promptSnippet: "Execute bash commands (ls, grep, find, etc.)" }],
 	[
 		"edit",
 		{
-			snippet:
+			promptSnippet:
 				"Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
-			rules: [
+			promptGuidelines: [
 				"Use edit for targeted changes. Batch changes to one file in a single call.",
 				"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
 			],
@@ -42,22 +41,22 @@ const toolGuidance = new Map<
 	[
 		"write",
 		{
-			snippet: "Create or overwrite files",
-			rules: ["Use write only for new files or complete rewrites."],
+			promptSnippet: "Create or overwrite files",
+			promptGuidelines: ["Use write only for new files or complete rewrites."],
 		},
 	],
 	[
 		"codemode",
 		{
-			snippet: "Run JavaScript that calls other tools",
-			rules: [
+			promptSnippet: "Run JavaScript that calls other tools",
+			promptGuidelines: [
 				"Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
 			],
 		},
 	],
 ]);
 
-const SystemPrompt = defineExtension({
+const SystemPrompt = defineExtension<ToolRegistration & ToolPrompt>({
 	name: "system-prompt",
 	sections: [
 		{
@@ -65,19 +64,29 @@ const SystemPrompt = defineExtension({
 			tag: false,
 			render({ agent }) {
 				const names = new Set(agent.tools.map(({ name }) => name));
-				const snippets = [...names].flatMap((name) => {
-					const tool = toolGuidance.get(name);
-					return tool ? [`- ${name}: ${tool.snippet}`] : [];
-				});
+				const snippets: string[] = [];
 				const rules = new Set<string>();
 				if (
 					names.has("bash") &&
 					!["grep", "find", "ls"].some((name) => names.has(name))
 				)
 					rules.add("Use bash for file operations like ls, rg, find");
-				for (const name of names)
-					for (const rule of toolGuidance.get(name)?.rules ?? [])
+				for (const { name, promptSnippet, promptGuidelines } of agent.tools) {
+					const guidance = toolGuidance.get(name);
+					const owner =
+						guidance &&
+						agent.extensions.findLast(({ tools }) =>
+							tools?.some((tool) => tool.name === name),
+						);
+					const fallback =
+						owner === CodingTools || owner === Codemode ? guidance : undefined;
+					const snippet = promptSnippet ?? fallback?.promptSnippet;
+					if (snippet) snippets.push(`- ${name}: ${snippet}`);
+					for (const rule of promptGuidelines ??
+						fallback?.promptGuidelines ??
+						[])
 						rules.add(rule);
+				}
 				rules.add("Be concise in your responses");
 				rules.add("Show file paths clearly when working with files");
 				return [
