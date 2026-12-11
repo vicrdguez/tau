@@ -679,6 +679,106 @@ test("rework refuses a substituted or missing checkout", async (t) => {
 	assert.equal((await s.build()).workers.w1!.conversation, null);
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
 });
+test("the worker and coordinator receive guidance for their offered tools", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const systemPrompt = (messages: readonly ModelMessage[]) =>
+		messages
+			.flatMap((m) =>
+				m.role === "system" ? Object.values(m.sections ?? {}) : [],
+			)
+			.join("\n\n");
+	let worker = "";
+	let coordinator = "";
+	assert.ok(s.providers.worker);
+	s.providers.worker.setResponses([
+		({ messages }) => {
+			worker = systemPrompt(messages);
+			return idle;
+		},
+	]);
+	await s.send(
+		(await s.build()).coordinator,
+		"coordinator",
+		({ messages }) => {
+			coordinator = systemPrompt(messages);
+			return call("assign", { task: "Edit the book." });
+		},
+		idle,
+		idle,
+	);
+	await s.settle();
+
+	await t.test("worker", () => {
+		assert.equal(
+			worker.match(/<tools>[\s\S]*?<\/tools>/)?.[0],
+			`<tools>
+- read: Read file contents
+- write: Create or overwrite files
+- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call
+- bash: Execute bash commands (ls, grep, find, etc.)
+- codemode: Run JavaScript that calls other tools
+- design: Read the approved design and the owner's notes
+- file: File a finding outside your task
+- backlog: Search open, parked and taken findings
+- principle: Read a principle by name
+- playbook: Read a playbook by name
+Additional tools may be available.
+</tools>`,
+		);
+		assert.equal(
+			worker.match(/<rules>[\s\S]*?<\/rules>/)?.[0],
+			`<rules>
+- Use bash for file operations like ls, rg, find
+- Use read to examine files instead of cat or sed.
+- Use write only for new files or complete rewrites.
+- Use edit for targeted changes. Batch changes to one file in a single call.
+- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
+- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
+- Use design before you start a task and again after the design changes.
+- Use file for anything outside your task instead of building it.
+- Use playbook and principle to read guidance from the keel-guidance index before you apply it.
+- Be concise in your responses
+- Show file paths clearly when working with files
+</rules>`,
+		);
+	});
+	await t.test("coordinator", () => {
+		const snippets = coordinator.match(/<tools>[\s\S]*?<\/tools>/)?.[0] ?? "";
+		const rules = coordinator.match(/<rules>[\s\S]*?<\/rules>/)?.[0] ?? "";
+		assert.match(
+			snippets,
+			/\n- assign: Start a worker on a task in a fresh conversation\n/,
+		);
+		assert.match(
+			snippets,
+			/\n- steer: Send new information to a running worker\n/,
+		);
+		assert.match(
+			snippets,
+			/\n- merge: Check, verify and merge a worker's branch into the build\n/,
+		);
+		assert.ok(
+			rules.includes(
+				"\n- Use assign for new work, or with worker for rework of that worker's unmerged task. Write a brief the worker can act on alone.\n",
+			),
+			rules,
+		);
+		assert.ok(
+			rules.includes(
+				"\n- Use steer only for new information about a running worker's current task. Give new work to a new worker with assign.\n",
+			),
+			rules,
+		);
+		assert.ok(
+			rules.includes(
+				"\n- Use merge after you read the worker's diff, not only its report.\n",
+			),
+			rules,
+		);
+	});
+});
+
 test("design follows a new binding without replacing the worker conversation", async (t) => {
 	const s = await setup(t);
 	const first = "Keep the first edition.";

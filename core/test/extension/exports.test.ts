@@ -21,6 +21,7 @@ import * as server from "tau/server";
 import * as telemetry from "tau/telemetry";
 import * as testing from "tau/testing";
 import ts from "typescript";
+import * as defineTool from "../../src/extension/define-tool.js";
 import * as helpers from "../../src/extension/helpers.js";
 import * as admin from "../../src/host/admin.js";
 import * as catalogue from "../../src/host/catalogue.js";
@@ -175,6 +176,7 @@ test("tau/durable exports the codemode extension installed by the host", () => {
 
 test("extension re-exports preserve Tau and pi object identity", () => {
 	const origins: Record<string, Record<string, unknown>> = {
+		"./define-tool.js": defineTool,
 		"./helpers.js": helpers,
 		"../host/catalogue.js": catalogue,
 		"../store/decisions.js": decisions,

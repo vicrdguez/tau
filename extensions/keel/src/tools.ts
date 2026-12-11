@@ -18,6 +18,7 @@ import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { adopt, type Command, publish, Refused } from "./shell.ts";
+import { toolPrompts } from "./tool-prompts.ts";
 import {
 	arenaKinds,
 	BasisEntry,
@@ -129,6 +130,7 @@ function keelTool<P extends object, O>(
 	return defineTool<P>({
 		name,
 		description,
+		...toolPrompts[name],
 		parameters,
 		callers: ["model"],
 		executionMode: "sequential",
@@ -249,6 +251,7 @@ async function storeReference(tx: Tx, ref: string) {
 const designTool = defineTool({
 	name: "design",
 	description: "Read the approved design and the owner's notes for this work.",
+	...toolPrompts.design,
 	parameters: obj({}),
 	callers: ["model"],
 	replay: "safe",
