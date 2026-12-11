@@ -1,11 +1,22 @@
 import { globSync, lstatSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { defineTool, type Extension } from "tau/durable";
+import { prose } from "tau";
+import { AgentDoc, defineTool, type Extension } from "tau/durable";
 import { obj, str } from "tau/schema";
-import type { GuidanceKind as Kind } from "./work.ts";
+import { isDesignerEntry } from "./roles.ts";
+import {
+	type GuidanceKind as Kind,
+	type Role,
+	SeatDoc,
+	toolRoles,
+} from "./work.ts";
 
 const kinds = ["principle", "playbook"] as const;
-type Guidance = { description: string; body: string };
+type Guidance = {
+	description: string;
+	body: string;
+	render?: (part: string) => string;
+};
 
 function parse(source: string): Guidance {
 	const [, description, text] =
@@ -17,7 +28,12 @@ function parse(source: string): Guidance {
 	return { description: description.trim(), body: text.trim() };
 }
 
-function load(root: string, kind: Kind, source: "bundled" | "project") {
+function load(
+	root: string,
+	kind: Kind,
+	source: "bundled" | "project",
+	bundledDocs?: ReadonlyMap<string, Guidance>,
+) {
 	const docs = new Map<string, Guidance>();
 	const errors: string[] = [];
 	const dir = join(root, `${kind}s`);
@@ -47,29 +63,72 @@ function load(root: string, kind: Kind, source: "bundled" | "project") {
 	} catch (error) {
 		unavailable(dir, error);
 	}
+	if (kind === "playbook") {
+		for (const [name, doc] of docs) {
+			if (name.includes("/") || bundledDocs?.has(name)) continue;
+			const file = `${name}.md`;
+			try {
+				if (toolRoles.playbook.some((role) => docs.has(`${name}/${role}`))) {
+					const fill = prose(dir, file, ["role"]);
+					if (doc.description.includes("{{role}}"))
+						throw Error("Expected {{role}} in the playbook body");
+					doc.render = (role) => parse(fill({ role })).body;
+				} else {
+					prose(dir, file, []);
+				}
+			} catch (error) {
+				if (source === "bundled") throw error;
+				docs.delete(name);
+				unavailable(join(dir, file), error);
+			}
+		}
+	}
 	return { docs, errors };
 }
 
-const prose = join(import.meta.dirname, "prose");
+const proseDir = join(import.meta.dirname, "prose");
 const bundled = {
-	principle: load(prose, "principle", "bundled"),
-	playbook: load(prose, "playbook", "bundled"),
+	principle: load(proseDir, "principle", "bundled"),
+	playbook: load(proseDir, "playbook", "bundled"),
 };
 
 function catalog(cwd: string | null, kind: Kind) {
 	const keel = bundled[kind];
 	if (!cwd) return keel;
-	const local = load(join(cwd, ".keel"), kind, "project");
+	const local = load(join(cwd, ".keel"), kind, "project", keel.docs);
 	const docs = new Map(keel.docs);
 	for (const [name, project] of local.docs) {
 		const base = docs.get(name);
 		if (base) {
 			project.description = base.description;
-			project.body = `${base.body}\n\n## Project additions\n\n${project.body}`;
+			const additions = `\n\n## Project additions\n\n${project.body}`;
+			const { render } = base;
+			if (render) project.render = (part) => render(part) + additions;
+			else project.body = base.body + additions;
 		}
 		docs.set(name, project);
 	}
 	return { docs, errors: [...keel.errors, ...local.errors] };
+}
+
+function render(
+	docs: ReadonlyMap<string, Guidance>,
+	name: string,
+	role: Role | null = null,
+) {
+	const doc = docs.get(name);
+	if (!doc?.render) return doc?.body;
+	const part = role && docs.get(`${name}/${role}`);
+	return doc.render(
+		part
+			? part.body
+			: toolRoles.playbook
+					.flatMap((owner) => {
+						const part = docs.get(`${name}/${owner}`);
+						return part ? [`#### For the ${owner}\n\n${part.body}`] : [];
+					})
+					.join("\n\n"),
+	);
 }
 
 export function body(
@@ -77,7 +136,7 @@ export function body(
 	kind: Kind,
 	name: string,
 ): string | undefined {
-	return catalog(cwd, kind).docs.get(name)?.body;
+	return render(catalog(cwd, kind).docs, name);
 }
 
 export function index(
@@ -105,7 +164,15 @@ function tool(kind: Kind) {
 		executionMode: "sequential",
 		async execute({ name }, api, ctx) {
 			const { docs } = catalog((await api.agent(ctx)).cwd ?? null, kind);
-			const text = docs.get(name)?.body;
+			let role: Role | null | undefined;
+			if (docs.get(name)?.render) {
+				role = (await api.snapshot(SeatDoc, api.conversationId, ctx))?.role;
+				if (!role) {
+					const agent = await api.snapshot(AgentDoc, api.conversationId, ctx);
+					if (agent && isDesignerEntry(agent)) role = "designer";
+				}
+			}
+			const text = render(docs, name, role);
 			if (text !== undefined) {
 				// The shell also uses this catalog while setting up role tools.
 				const { recordGuidance } = await import("./shell.ts");

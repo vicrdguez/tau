@@ -37,6 +37,7 @@ type Input = {
 	key: string;
 	about: About;
 	supplemental?: true;
+	steer?: true;
 	arenaResult?: boolean; // Messages queued before supplemental inputs were generalized.
 	advisory?: true;
 	failureContext?: string;
@@ -122,6 +123,8 @@ async function settlement(
 		else return result as Outcome;
 	}
 }
+export const inputKey = (work: WorkId, stamp: number) =>
+	`keel:${work}:input:${stamp}`;
 export async function runAgent(
 	r: Runtime,
 	input: Omit<Input, "about" | "failureContext">,
@@ -136,7 +139,6 @@ export async function runAgent(
 			const saved = await tx.submissionByRequest(to, key);
 			if (saved) return saved.id;
 			const seat = await tx.doc(SeatDoc, to);
-			// Findings and arena results supplement the current situation without superseding it.
 			const inputStamp = supplemental ? seat.stamp : stamp;
 			if (
 				!seat.role ||
@@ -146,11 +148,19 @@ export async function runAgent(
 				(supplemental && !(await workIsOpen(tx, work)))
 			)
 				throw Error("The recipient no longer holds this situation.");
+			if (
+				input.steer &&
+				(seat.role !== "worker" ||
+					seat.stamp !== stamp ||
+					!(await tx.submissionByRequest(to, inputKey(work, stamp))))
+			)
+				throw Error("The worker no longer holds this assignment.");
 			return handle.admit(tx, {
 				type: "input",
 				content: text,
 				requestId: key,
 				whenBusy: "steer",
+				...(input.steer && { whenIdle: "reject" as const }),
 				entry: { kind: InputEntry.kind, data: { stamp: inputStamp } },
 			});
 		});
@@ -165,7 +175,34 @@ export const message = once<Input, Outcome>(
 	async ({ input }, r, ctx) => {
 		const result = await runAgent(r, input, ctx);
 		await r.commit(async (tx) => {
-			if (
+			if (input.steer && input.about.role === "worker") {
+				const steer = await tx.submissionByRequest(input.to, input.key);
+				const assignment = await tx.submissionByRequest(
+					input.to,
+					inputKey(input.work, input.stamp),
+				);
+				if (
+					steer?.type !== "input" ||
+					steer.status !== "done" ||
+					steer.answer !== assignment?.answer
+				)
+					await transition(
+						tx,
+						input.work,
+						{
+							kind: "worker_notice",
+							from: { ...input.about, conversation: input.to },
+							notice:
+								"answer" in result
+									? "late_answer"
+									: steer
+										? "unanswered"
+										: "not_delivered",
+							text: "answer" in result ? result.answer : result.failure,
+						},
+						r.now(),
+					);
+			} else if (
 				("failure" in result && !input.advisory) ||
 				input.about.role === "worker"
 			)

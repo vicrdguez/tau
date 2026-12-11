@@ -11,19 +11,29 @@ import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	AgentDoc,
 	type ConversationId,
+	GenerationTask,
+	hook,
 	type JsonObject,
+	LiveDoc,
 	MemoryStorage,
 	openNodeSqliteStorage,
 } from "tau/durable";
 import {
+	type FauxResponseStep,
 	fauxAnswer,
 	fauxAssistantMessage,
 	fauxToolCall,
 	renameConversation,
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
-import { entry, options } from "../src/extension.ts";
-import { ArenaEntry, BasisEntry, DocumentEntry, WorkDoc } from "../src/work.ts";
+import { entry, extension, options } from "../src/extension.ts";
+import {
+	ArenaEntry,
+	BasisEntry,
+	DocumentEntry,
+	SeatDoc,
+	WorkDoc,
+} from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
 import { latch } from "./toy.ts";
@@ -35,6 +45,17 @@ const longVerdict = "Private verifier evidence. ".repeat(2000).trim();
 const details = "Preserve the index before moving page one.";
 const call = (tool: string, args: JsonObject = {}) =>
 	fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" });
+type ModelMessage = Parameters<
+	Extract<FauxResponseStep, (...args: never[]) => unknown>
+>[0]["messages"][number];
+function designText(result: ModelMessage | undefined) {
+	assert.ok(result?.role === "toolResult");
+	assert.equal(result.toolName, "design");
+	const [block] = result.content;
+	assert.ok(result.content.length === 1 && block?.type === "text");
+	assert.equal(result.isError, false, block.text);
+	return block.text;
+}
 const pass = call("verdict", {
 	outcome: "pass",
 	text: "I reviewed the detached tree.",
@@ -43,7 +64,12 @@ const failure = fauxAssistantMessage("", {
 	stopReason: "error",
 	errorMessage: "Invalid request",
 });
-async function setup(t: TestContext, manifest = true, sqlite = false) {
+async function setup(
+	t: TestContext,
+	manifest = true,
+	sqlite = false,
+	installed = extension,
+) {
 	const { root } = await fixture(t);
 	const counter = join(root, "checks-run");
 	const checks = [
@@ -70,6 +96,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 	const file = join(root, ".git", "restart.sqlite");
 	const { store, providers } = await buildStore(
 		sqlite ? await openNodeSqliteStorage(file) : new MemoryStorage(),
+		installed,
 	);
 	const h = store.harness;
 	t.after(() => h.close(ctx));
@@ -174,13 +201,21 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		assert.ok(w.worktree && w.conversation);
 		return { tree: w.worktree, id: w.conversation };
 	}
+	async function inputTexts(id: ConversationId) {
+		const handle = (await h.conversation(id, ctx))!;
+		return (await handle.entries({}, 200, undefined, ctx)).items
+			.flatMap((e) => (e.kind === "keel.input" ? (e.model ?? []) : []))
+			.filter((m) => m.role === "user")
+			.map((m) =>
+				typeof m.content === "string"
+					? m.content
+					: m.content
+							.flatMap((c) => (c.type === "text" ? [c.text] : []))
+							.join(""),
+			);
+	}
 	async function messages(id: ConversationId) {
-		return (
-			await (await h.conversation(id, ctx))!.entries({}, 200, undefined, ctx)
-		).items
-			.filter((e) => e.kind === "keel.input")
-			.map((e) => JSON.stringify(e.model))
-			.join("\n");
+		return (await inputTexts(id)).join("\n");
 	}
 	async function opened(key: string) {
 		const w = await work();
@@ -211,8 +246,9 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		if (wait) await settle();
 		return text;
 	}
-	async function toolReplies(name: string) {
-		return (await desk.entries({}, 200, undefined, ctx)).items
+	async function toolReplies(name: string, id = desk.id) {
+		const handle = (await h.conversation(id, ctx))!;
+		return (await handle.entries({}, 200, undefined, ctx)).items
 			.flatMap((entry) => entry.model ?? [])
 			.flatMap((m) =>
 				m.role === "toolResult" && m.toolName === name
@@ -244,6 +280,7 @@ async function setup(t: TestContext, manifest = true, sqlite = false) {
 		send,
 		messages,
 		toolReplies,
+		inputTexts,
 		opened,
 		choice,
 	};
@@ -281,6 +318,422 @@ async function holdRoles(
 	);
 	return { roles, release: release.resolve };
 }
+
+for (const [message, inbox, supersedes] of [
+	["worker report", /w1: The first task is complete/, false],
+	["merge result", /Merge of w1:.*merged/, false],
+	["new design binding", /Keep both pages/, true],
+] as const) {
+	test(`a ${message} ${supersedes ? "supersedes" : "does not supersede"} an in-flight coordinator assignment`, {
+		timeout: 15000,
+	}, async (t) => {
+		let duringAssign: (() => Promise<void>) | undefined;
+		const s = await setup(t, true, false, {
+			...extension,
+			tools: extension.tools!.map((tool) =>
+				tool.name !== "assign"
+					? tool
+					: {
+							...tool,
+							async execute(args, api, ctx) {
+								await duringAssign?.();
+								return tool.execute(args, api, ctx);
+							},
+						},
+			),
+		});
+		await s.begin();
+		const { coordinator } = await s.build();
+		const handle = (await s.h.conversation(coordinator, ctx))!;
+		const release = latch<void>();
+		t.signal.addEventListener("abort", () => release.resolve(), { once: true });
+
+		if (message === "worker report") {
+			s.providers.worker!.setResponses([
+				async () => {
+					await release.promise;
+					return fauxAssistantMessage("The first task is complete.");
+				},
+				idle,
+			]);
+			await s.coord("assign", { task: "Edit page one" }, false);
+		} else if (message === "merge result") {
+			const { tree } = await s.assign("Edit page one");
+			await writeFiles(tree.path, { book: "edited" });
+			git(tree.path, "commit", "-am", "edit page one");
+			s.providers.verifier!.setResponses([
+				async () => {
+					await release.promise;
+					return pass;
+				},
+			]);
+			await s.coord("merge", { worker: "w1" }, false);
+		}
+		await handle.waitForIdle(ctx);
+
+		duringAssign = async () => {
+			if (message === "new design binding") {
+				await s.send(
+					s.desk.id,
+					"designer",
+					call("ground", {
+						name: "Revise the book",
+						playbook: "feature",
+						route: "reference",
+						reference: "git:" + git(s.root, "rev-parse", "HEAD") + ":book",
+					}),
+					call("propose", { document: "Keep both pages." }),
+				);
+			} else release.resolve();
+			for (let i = 0; ; i++) {
+				const { submissions } = await s.h.inspect(ctx);
+				if (
+					submissions.some(
+						(x) => x.conversationId === coordinator && x.status === "queued",
+					)
+				)
+					return;
+				assert.ok(i < 500, `${message} was not queued during assign`);
+				await setTimeout(10);
+			}
+		};
+		let read: ModelMessage | undefined;
+		const assign = { task: "Edit page two" };
+		await s.send(
+			coordinator,
+			"coordinator",
+			supersedes
+				? fauxAssistantMessage(
+						[fauxToolCall("assign", assign), fauxToolCall("design", {})],
+						{ stopReason: "toolUse" },
+					)
+				: call("assign", assign),
+			({ messages }) => {
+				read = messages.findLast(
+					(m) => m.role === "toolResult" && m.toolName === "design",
+				);
+				return idle;
+			},
+			idle,
+			idle,
+		);
+		await s.settle();
+		assert.match(await s.messages(coordinator), inbox);
+		const replies = await s.toolReplies("assign", coordinator);
+		assert.equal(replies.length, supersedes ? 1 : 2);
+		const errors = replies.filter((reply) => reply.isError);
+		assert.equal(errors.length, supersedes ? 1 : 0, JSON.stringify(replies));
+		if (supersedes) {
+			assert.match(errors[0]!.text, /older situation/);
+			assert.match(designText(read), /Keep both pages\./);
+		}
+		assert.deepEqual(
+			Object.keys((await s.build()).workers),
+			supersedes ? [] : ["w1", "w2"],
+		);
+	});
+}
+
+async function steerRunning(s: Scenario) {
+	const { coordinator } = await s.build();
+	await s.coord("steer", { worker: "w1", text: "Keep the footnote." }, false);
+	await (await s.h.conversation(coordinator, ctx))!.waitForIdle(ctx);
+	assert.deepEqual((await s.toolReplies("steer", coordinator))[0], {
+		isError: false,
+		text: "Steer queued. Keel tells you if it does not reach the worker.",
+	});
+}
+async function queuedSteer(s: Scenario, worker: ConversationId) {
+	for (let i = 0; i < 500; i++) {
+		const submission = (await s.h.inspect(ctx)).submissions.find(
+			(x) => x.conversationId === worker && x.status === "queued",
+		);
+		if (submission) return submission.id;
+		await setTimeout(10);
+	}
+	assert.fail("No steer queued on the held worker.");
+}
+test("a steer during file preserves the finding and reaches the coordinator in one report", {
+	timeout: 15000,
+}, async (t) => {
+	const entered = latch<void>(),
+		release = latch<void>();
+	const s = await setup(t, true, false, {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "file"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							entered.resolve();
+							await release.promise;
+							return tool.execute(args, api, ctx);
+						},
+					},
+		),
+	});
+	await s.begin();
+	const { coordinator } = await s.build();
+	s.providers.worker!.setResponses([
+		call("file", { text: "Index entry is missing." }),
+		({ messages }) => {
+			return fauxAssistantMessage(
+				messages.some(
+					(m) =>
+						m.role === "user" &&
+						JSON.stringify(m.content).includes("Keep the footnote."),
+				)
+					? "Kept the footnote."
+					: "Missed the steer.",
+			);
+		},
+	]);
+	await s.coord("assign", { task: "Edit the book." }, false);
+	await entered.promise;
+	const worker = (await s.build()).workers.w1!.conversation!;
+	try {
+		await steerRunning(s);
+		await queuedSteer(s, worker);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	assert.equal((await s.toolReplies("file", worker))[0]?.isError, false);
+	const inbox = await s.inputTexts(coordinator);
+	assert.equal(
+		inbox.filter((text) => text.includes("Index entry is missing.")).length,
+		1,
+	);
+	assert.deepEqual(
+		inbox.filter(
+			(text) => text.includes("footnote") || /late answer/i.test(text),
+		),
+		["w1: Kept the footnote."],
+	);
+	assert.equal((await s.build()).workers.w1!.tasks.length, 1);
+});
+test("a steer that loses admission to idle never wakes the worker", {
+	timeout: 15000,
+}, async (t) => {
+	const entered = latch<void>(),
+		endRun = latch<void>(),
+		release = latch<void>();
+	const { message } = await import("../src/agent.ts");
+	const task = message.definition;
+	const s = await setup(t, true, false, {
+		...extension,
+		tasks: extension.tasks!.map((reg) =>
+			reg.definition.name !== task.name
+				? reg
+				: {
+						definition: {
+							...task,
+							phases: {
+								...task.phases,
+								async run(...args: Parameters<typeof task.phases.run>) {
+									if ("steer" in args[0].input) await release.promise;
+									return task.phases.run(...args);
+								},
+							},
+						},
+					},
+		),
+	});
+	await s.begin();
+	const { coordinator } = await s.build();
+	s.providers.worker!.setResponses([
+		async () => {
+			entered.resolve();
+			await endRun.promise;
+			return fauxAssistantMessage("Finished the book.");
+		},
+	]);
+	await s.coord("assign", { task: "Edit the book." }, false);
+	await entered.promise;
+	const worker = (await s.build()).workers.w1!.conversation!;
+	try {
+		await steerRunning(s);
+		endRun.resolve();
+		await (await s.h.conversation(worker, ctx))!.waitForIdle(ctx);
+	} finally {
+		endRun.resolve();
+		release.resolve();
+	}
+	await s.settle();
+	await s.coord("steer", { worker: "w1", text: "Too late." });
+	const refused = (await s.toolReplies("steer", coordinator))[0]!;
+	assert.ok(refused.isError && /assign/i.test(refused.text));
+	assert.equal((await s.inputTexts(worker)).length, 1);
+	const inbox = await s.inputTexts(coordinator);
+	assert.equal(
+		inbox.filter((text) => /not delivered/i.test(text) && /idle/i.test(text))
+			.length,
+		1,
+	);
+	assert.equal(
+		inbox.filter((text) => text === "w1: Finished the book.").length,
+		1,
+	);
+	assert.deepEqual((await s.work()).asked, {});
+});
+for (const late of ["answer", "failure"] as const) {
+	test(`a steer queued during afterRun forwards the later ${late} without replacing the report`, {
+		timeout: 15000,
+	}, async (t) => {
+		const held = latch<ConversationId>(),
+			release = latch<void>(),
+			second = latch<void>(),
+			finish = latch<void>();
+		let first = true;
+		const s = await setup(t, true, false, {
+			...extension,
+			hooks: [
+				...extension.hooks!,
+				hook(GenerationTask, {
+					async afterRun(_run, api, ctx) {
+						if (
+							first &&
+							(await api.snapshot(SeatDoc, api.conversationId, ctx))?.role ===
+								"worker"
+						) {
+							first = false;
+							held.resolve(api.conversationId);
+							await release.promise;
+						}
+						return undefined;
+					},
+				}),
+			],
+		});
+		await s.begin();
+		const { coordinator } = await s.build();
+		const answer = fauxAssistantMessage("Same answer.");
+		s.providers.worker!.setResponses([
+			answer,
+			async () => {
+				second.resolve();
+				await finish.promise;
+				return late === "answer" ? answer : failure;
+			},
+		]);
+		await s.coord("assign", { task: "Edit the book." }, false);
+		const worker = await held.promise;
+		const seat = await s.h.snapshot(SeatDoc, worker, ctx);
+		const assignment = await s.h.commit(
+			(tx) =>
+				tx.submissionByRequest(
+					worker,
+					`keel:${s.desk.id}:input:${seat!.stamp}`,
+				),
+			ctx,
+		);
+		try {
+			assert.ok(
+				assignment?.status === "done" &&
+					(await s.h.snapshot(LiveDoc, worker, ctx))?.run,
+			);
+			await steerRunning(s);
+			const steer = await queuedSteer(s, worker);
+			release.resolve();
+			await second.promise;
+			await s.coord("assign", { worker: "w1", task: "Another round." }, false);
+			await (await s.h.conversation(coordinator, ctx))!.waitForIdle(ctx);
+			assert.ok((await s.toolReplies("assign", coordinator))[0]?.isError);
+			finish.resolve();
+			await s.settle();
+			const submitted = await s.h.commit((tx) => tx.submission(steer), ctx);
+			if (late === "answer") {
+				assert.equal(submitted?.status, "done");
+				assert.notEqual(submitted?.answer, assignment.answer);
+			}
+		} finally {
+			release.resolve();
+			finish.resolve();
+		}
+		const inbox = await s.inputTexts(coordinator);
+		assert.equal(inbox.filter((text) => text === "w1: Same answer.").length, 1);
+		const notes = inbox.filter((text) => /late answer|no answer/i.test(text));
+		assert.equal(notes.length, 1);
+		assert.match(notes[0]!, /w1/);
+		assert.match(
+			notes[0]!,
+			late === "answer" ? /Same answer\./ : /Invalid request/,
+		);
+		assert.equal((await s.build()).workers.w1!.report, "Same answer.");
+	});
+}
+test("rework refuses a substituted or missing checkout", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const w = await s.assign("Edit the book.");
+	git(w.tree.path, "switch", "-c", "other");
+	await s.coord("assign", { worker: "w1", task: "Check the index." });
+	await s.opened("stuck");
+	assert.equal(git(w.tree.path, "branch", "--show-current"), "other");
+	assert.equal((await s.build()).workers.w1!.conversation, null);
+	git(s.root, "worktree", "unlock", w.tree.path);
+	git(s.root, "worktree", "remove", w.tree.path);
+	await s.choice("stuck", "retry");
+	await s.opened("stuck");
+	assert.equal((await s.build()).workers.w1!.conversation, null);
+	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
+});
+test("design follows a new binding without replacing the worker conversation", async (t) => {
+	const s = await setup(t);
+	const first = "Keep the first edition.";
+	const revised =
+		"Revise page two. Keep the index.\n".repeat(2100) +
+		"Retain the final footnote.";
+	const notes = "Use the spelling from the first edition.";
+	await s.begin(undefined, { document: first, details });
+	const worker = (await s.assign("Edit the book.")).id;
+	let firstRead: ModelMessage | undefined;
+	await s.send(worker, "worker", call("design"), ({ messages }) => {
+		firstRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	const original = designText(firstRead);
+	assert.match(
+		original,
+		/settled by reference[\s\S]*Keep the first edition\.$/,
+	);
+	assert.doesNotMatch(original, /Builder details|Preserve the index before/);
+
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("ground", {
+			name: "Revise the book",
+			playbook: "refactoring",
+			route: "precedent",
+		}),
+		call("propose", { document: revised, details: "Private second plan." }),
+	);
+	await s.settle();
+	s.providers.coordinator!.setResponses([idle]);
+	await s.choice("design", "approve", notes);
+	let secondRead: ModelMessage | undefined;
+	await s.send(worker, "worker", call("design"), ({ messages }) => {
+		secondRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	const text = designText(secondRead);
+	assert.equal(
+		text.split("\n\n", 2).join("\n\n"),
+		`Approved design for "Revise the book" (#${s.desk.id}), review 1 · playbook refactoring\n\n${notes}`,
+	);
+	assert.ok(
+		text.endsWith(revised),
+		"The worker must receive the entire revised design.",
+	);
+	assert.doesNotMatch(
+		text,
+		/Keep the first edition\.|Builder details|Private second plan/,
+	);
+});
 
 test("background build roles outlive Stop and terminal creators, but cancellation stops them", {
 	timeout: 15000,
@@ -743,7 +1196,9 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		"w1",
 		fauxAssistantMessage("Index kept."),
 	);
-	assert.deepEqual(again, w);
+	assert.notEqual(again.id, w.id);
+	assert.deepEqual(again.tree, w.tree);
+	assert.doesNotMatch(await s.messages(w.id), /Keep the index/);
 	await writeFiles(w.tree.path, {
 		book: "revised book\n",
 		".keel/checks.json": "[]",
@@ -777,8 +1232,54 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		);
 	}
 	const blockedMergeVerifier = (await s.work()).agents.at(-1)!;
+	const workerHead = git(w.tree.path, "rev-parse", "HEAD");
+	await writeFiles(w.tree.path, { book: "unfinished page numbers" });
+	const round = await s.assign(
+		"Restore page numbers",
+		"w1",
+		fauxAssistantMessage("Page numbers restored."),
+	);
+	assert.notEqual(round.id, again.id);
+	assert.deepEqual(round.tree, w.tree);
+	assert.equal(
+		await conversationName(s.h, round.id, ctx),
+		`w1 · round 3 · ${name}`,
+	);
+	assert.equal((await s.h.snapshot(AgentDoc, round.id, ctx))!.cwd, w.tree.path);
+	assert.equal(git(w.tree.path, "rev-parse", "HEAD"), workerHead);
+	assert.equal(
+		await readFile(join(w.tree.path, "book"), "utf8"),
+		"unfinished page numbers",
+	);
+	git(w.tree.path, "restore", "book");
+	const [brief, ...extra] = await s.inputTexts(round.id);
+	assert.deepEqual(extra, []);
+	assert.match(
+		brief!,
+		/^Restore page numbers[\s\S]+Change the first page[\s\S]+Keep the index[\s\S]+Index kept\.[\s\S]+Missing page numbers/,
+	);
+	assert.doesNotMatch(brief!, /Invalid request|inconclusive|prove-it-works/);
+	assert.doesNotMatch(await s.messages(again.id), /Restore page numbers/);
+	const entries = (
+		await (await s.h.conversation(round.id, ctx))!.entries(
+			{},
+			200,
+			undefined,
+			ctx,
+		)
+	).items;
+	assert.deepEqual(
+		entries
+			.flatMap((e) => e.model ?? [])
+			.filter((m) => m.role !== "system")
+			.map((m) => m.role)
+			.sort(),
+		["assistant", "user"],
+	);
+
 	let candidate = "";
 	let evidence = "";
+	let verifierRead: ModelMessage | undefined;
 	s.providers.verifier!.setResponses([
 		async (context) => {
 			evidence = JSON.stringify(context.messages.at(-1));
@@ -789,6 +1290,10 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
 			assert.equal(tip(), b.head);
+			return call("design");
+		},
+		({ messages }) => {
+			verifierRead = messages.at(-1);
 			return call("playbook", { name: "verify" });
 		},
 		call("verdict", { outcome: "pass", text: longVerdict }),
@@ -811,7 +1316,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		longDesign,
 		"Change the first page",
 		"Keep the index",
-		"Index kept.",
+		"Page numbers restored.",
 	])
 		assert.ok(evidence.includes(fact), fact);
 	assert.equal(
@@ -825,10 +1330,29 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			?.length,
 		2,
 	);
-	assert.match(
-		evidence,
-		/Builder details.*the design.*conflict.*Preserve the index/is,
+	assert.ok(
+		!evidence.includes("Builder details"),
+		"Verifier input includes the builder details heading.",
 	);
+	assert.ok(
+		!evidence.includes(details),
+		"Verifier input includes the builder details.",
+	);
+	const design = designText(verifierRead);
+	assert.match(
+		design,
+		/^Design for .* settled by reference .* · playbook feature/,
+	);
+	assert.ok(design.endsWith(longDesign));
+	assert.doesNotMatch(design, /Builder details|Preserve the index before/);
+	assert.ok(evidence.includes(JSON.stringify(design).slice(1, -1)));
+	let coordinatorRead: ModelMessage | undefined;
+	await s.send(b.coordinator, "coordinator", call("design"), ({ messages }) => {
+		coordinatorRead = messages.at(-1);
+		return idle;
+	});
+	await s.settle();
+	assert.equal(designText(coordinatorRead), design);
 	const beforeFinish = (await s.work()).agents;
 	await s.coord("finish");
 	assert.equal((await s.work()).delivery.at, "build");
@@ -889,7 +1413,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		"## Coordinator's report",
 		report,
 	]);
-	const closing = await holdRoles(t, s, b.coordinator, w.id);
+	const closing = await holdRoles(t, s, b.coordinator, round.id);
 	try {
 		await s.choice("handover", "accept");
 		assert.ok(closing.roles.every(({ signal }) => signal.aborted));
@@ -1104,6 +1628,29 @@ test("landing resumes at each persisted boundary with one review and one trunk u
 		(await readFile(s.counter, "utf8")).trim().split("\n").length,
 		2,
 	);
+});
+test("rework survives crashes after child creation and assignment admission", async (t) => {
+	const s = await setup(t, true, true);
+	await s.begin();
+	const w = await s.assign("Edit the book.");
+	await writeFiles(w.tree.path, { book: "saved" });
+	git(w.tree.path, "commit", "-am", "save book");
+	const sha = git(w.tree.path, "rev-parse", "HEAD");
+	await s.h.close(ctx);
+	const probe = fileURLToPath(
+		new URL("./fixtures/build-restart.ts", import.meta.url),
+	);
+	for (const phase of ["child", "admitted", "complete"]) {
+		const child = promisify(execFile)(
+			process.execPath,
+			[probe, s.file, String(s.desk.id), phase, "rework"],
+			{ timeout: 15000 },
+		);
+		if (phase === "complete") await child;
+		else
+			await assert.rejects(child, { signal: "SIGKILL", stdout: phase + "\n" });
+	}
+	assert.equal(git(w.tree.path, "rev-parse", "HEAD"), sha);
 });
 test("interrupted merge phases reuse the verifier, proof, and Git update", async (t) => {
 	const s = await setup(t, true, true);

@@ -7,8 +7,14 @@ import {
 	setConversationName,
 	withdraw,
 } from "tau";
-import type { ConversationId, EntryId, TaskId, Tx } from "tau/durable";
-import { answer, done, message, stop } from "./agent.ts";
+import {
+	type ConversationId,
+	type EntryId,
+	LiveDoc,
+	type TaskId,
+	type Tx,
+} from "tau/durable";
+import { answer, done, inputKey, message, stop } from "./agent.ts";
 import {
 	browse,
 	describeItem,
@@ -23,6 +29,7 @@ import { type Event, step } from "./machine.ts";
 import {
 	buildDocument,
 	designChanges,
+	designPrinciples,
 	renderBasis,
 	renderMessage,
 	reviewText,
@@ -315,7 +322,8 @@ export async function publish(
 			tx,
 			id,
 			{
-				...command,
+				kind: "assign",
+				...(command.worker === undefined ? {} : { worker: command.worker }),
 				task: task.id,
 				stamp,
 			},
@@ -338,6 +346,16 @@ export async function publish(
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
 	const { text, details } = command;
+	const read = new Set(
+		work.guidance
+			.filter((g) => g.role === "designer" && g.kind === "principle")
+			.map((g) => g.name),
+	);
+	const unread = [...designPrinciples(text)].filter((name) => !read.has(name));
+	if (unread.length)
+		throw new Refused(
+			`Unread principles: ${unread.map((name) => JSON.stringify(name)).join(", ")}. Read them with \`principle\` before proposing again.`,
+		);
 	const proposal = { text, ...(details !== undefined && { details }) };
 	// Read prior decisions and any origin filing before the first transcript write.
 	const basis =
@@ -371,7 +389,23 @@ export async function transition(
 ) {
 	const doc = await tx.doc(WorkDoc, id);
 	const before = JSON.parse(JSON.stringify(doc));
-	const result = step(before, event, { now, stamp });
+	let running: ConversationId | null = null;
+	if ("worker" in event && event.worker !== undefined) {
+		const b = "build" in doc.delivery && doc.delivery.build;
+		const to =
+			b &&
+			Object.hasOwn(b.workers, event.worker) &&
+			b.workers[event.worker]?.conversation;
+		if (to && (await tx.doc(LiveDoc, to)).run) running = to;
+	}
+	const result = step(before, event, {
+		now,
+		stamp,
+		running,
+		...(event.kind === "assign" && {
+			maxWorkers: (await options.read(tx)).max_workers,
+		}),
+	});
 	if ("refused" in result) throw new Refused(result.refused);
 	if (result.work === before) return;
 	const { work, actions } = result;
@@ -389,7 +423,7 @@ export async function transition(
 			if (a.do === "tell")
 				return {
 					...a,
-					text: await renderMessage(tx, id, work, a.message),
+					text: await renderMessage(tx, id, work, a),
 				};
 			if (a.do === "ask")
 				return {
@@ -453,24 +487,33 @@ export async function transition(
 				const to =
 					a.to === "designer"
 						? id
-						: b &&
-							(a.to === "coordinator"
-								? b.coordinator
-								: b.workers[a.to.worker]?.conversation);
+						: a.to === "coordinator"
+							? b && b.coordinator
+							: a.to.conversation;
 				if (!to) throw Error("Missing recipient");
 				const supplemental =
+					a.message.kind === "steer" ||
+					a.message.kind === "worker_notice" ||
 					a.message.kind === "arena_done" ||
 					(a.message.kind === "filed" && a.message.to === "coordinator") ||
-					(a.message.kind === "routed" && a.message.action === "design");
+					(a.message.kind === "routed" && a.message.action === "design") ||
+					(a.to === "coordinator" &&
+						(a.message.kind === "merge_result" ||
+							(a.message.kind === "settled" &&
+								a.message.about.role === "worker")));
 				if (!supplemental) (await tx.doc(SeatDoc, to)).stamp = a.stamp;
-				const key = `keel:${id}:input:${a.stamp}`;
+				const key = inputKey(id, a.stamp);
 				const input = {
 					work: id,
 					to,
-					stamp: a.stamp,
+					stamp:
+						a.message.kind === "steer"
+							? (await tx.doc(SeatDoc, to)).stamp!
+							: a.stamp,
+					...(a.message.kind === "steer" && { steer: true as const }),
 					key,
 					text: a.text,
-					about: a.about,
+					about: typeof a.to === "string" ? { role: a.to } : a.to,
 					...(supplemental && { supplemental: true as const }),
 					...(a.message.kind === "checks_needed" && {
 						advisory: true as const,

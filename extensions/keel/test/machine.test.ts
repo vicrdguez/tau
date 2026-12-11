@@ -19,6 +19,7 @@ import {
 	toolRoles,
 	type Work,
 	WorkDoc,
+	type WorkerRecord,
 } from "../src/work.ts";
 
 const doc = 10 as EntryId,
@@ -60,7 +61,7 @@ const build: Build = {
 };
 const fresh = () => WorkDoc.definition.initial();
 const stamp = 7,
-	facts = { now: 99, stamp };
+	facts = { now: 99, stamp, running: null };
 const ground = {
 	kind: "ground",
 	stamp,
@@ -475,58 +476,197 @@ const idleWorker = {
 	worktree: tree,
 	tasks: [doc],
 	busy: false,
+	report: "Ready.",
 	merged: null,
-};
+} satisfies WorkerRecord;
 const workers = {
 	w1: idleWorker,
 	w2: { ...idleWorker, conversation: 5 as ConversationId },
 	w3: { ...idleWorker, conversation: 6 as ConversationId },
 };
 const pool = () => withBuild({ at: "build", build: { ...build, workers } });
-test("only available workers take rework; a failed task frees exactly its own worker", () => {
-	refused(fresh(), assign);
-	refused(withBuild(), { ...assign, worker: "missing" });
-	const one = after(withBuild(), assign);
-	refused(one, { ...assign, worker: "w1" });
-	refused(one, merge);
-	const two = after(one, assign);
-	assert.deepEqual(starts(accepted(two, assign).actions), ["worker"]);
-	refused(two, { ...merge, worker: "unknown" });
-	refused(
-		withBuild({
+const steer = {
+	kind: "steer",
+	worker: "w1",
+	text: "Keep the index.",
+	stamp,
+} as const;
+const rework = { ...assign, worker: "w1", task: next };
+for (const [name, event] of [
+	["a new worker", assign],
+	["rework", rework],
+] as const) {
+	test(`assigning ${name} requires a free worker slot`, () => {
+		const w = withBuild({
 			at: "build",
-			build: { ...build, workers: { w1: { ...idleWorker, worktree: null } } },
-		}),
-		merge,
-	);
-	const ready = after(two, {
+			build: {
+				...build,
+				workers: {
+					w1: idleWorker,
+					w2: { ...workers.w2, busy: true, conversation: null, worktree: null },
+					w3: { ...workers.w3, busy: true },
+				},
+			},
+		});
+		const available = { ...facts, maxWorkers: 3 };
+		const result = step(w, event, available);
+		assert.ok("actions" in result, JSON.stringify(result));
+		assert.deepEqual(starts(result.actions), ["worker"]);
+		for (const maxWorkers of [2, 1]) {
+			const capped = { ...facts, maxWorkers };
+			assert.deepEqual(step(w, event, capped), {
+				refused: `All ${maxWorkers} worker slots are busy. Steer a running worker or wait for a report.`,
+			});
+		}
+	});
+}
+test("assign to a starting worker says it is still starting", () => {
+	const w = after(withBuild(), assign);
+	assert.deepEqual(step(w, rework, facts), {
+		refused: "This worker is still starting.",
+	});
+});
+test("only the current assignment can open and report once", () => {
+	refused(fresh(), assign);
+	refused(withBuild(), rework);
+	refused(withBuild(), steer);
+	const opened = accepted(withBuild(), assign);
+	assert.deepEqual(opened.actions, [
+		{
+			do: "start",
+			procedure: { kind: "worker", label: "w1", task: doc, base: sha },
+		},
+	]);
+	const ready = {
 		kind: "worker_ready",
 		label: "w1",
+		task: doc,
 		conversation: idleWorker.conversation,
 		worktree: tree,
-		task: doc,
-		text: assign.text,
-	});
+	} as const;
 	const failed = {
 		kind: "settled",
 		about: { role: "worker", label: "w1", task: doc },
-		input: assign.text,
+		input: "task",
 		answer: null,
 		failure: "run failed",
 	} as const;
-	ignored(ready, { ...failed, about: { ...failed.about, task: next } });
-	const result = accepted(ready, failed);
+	ignored(opened.work, failed);
+	const assigned = accepted(opened.work, ready);
+	ignored(assigned.work, ready);
+	ignored(assigned.work, { ...failed, about: { ...failed.about, task: next } });
+	assert.deepEqual(step(assigned.work, rework, facts), {
+		refused: "This worker is busy. Use steer for its current task.",
+	});
+	for (const work of [opened.work, assigned.work]) {
+		refused(work, steer);
+		refused(work, merge);
+	}
+	const reported = accepted(assigned.work, failed);
+	ignored(reported.work, failed);
+	assert.equal(reported.actions.length, 1);
+	assert.match(JSON.stringify(reported.actions[0]), /coordinator.*run failed/);
+	refused(reported.work, steer);
+	accepted(reported.work, merge);
+	const round = accepted(reported.work, rework);
+	assert.deepEqual(round.actions, [
+		{ do: "stop", conversation: ready.conversation },
+		{
+			do: "start",
+			procedure: { kind: "worker", label: "w1", task: next, reuse: tree },
+		},
+	]);
+	ignored(round.work, failed);
+	ignored(round.work, ready);
+	const newId = 8 as ConversationId;
+	const nextReady = { ...ready, task: next, conversation: newId };
+	const delivery = accepted(round.work, nextReady);
+	assert.equal(delivery.actions.length, 1);
 	assert.ok(
-		result.actions.some(
-			(a) =>
-				a.do === "tell" &&
-				a.to === "coordinator" &&
-				JSON.stringify(a).includes("run failed"),
-		),
+		delivery.actions[0]?.do === "tell" &&
+			typeof delivery.actions[0].to === "object" &&
+			delivery.actions[0].to.conversation === newId,
 	);
-	accepted(result.work, merge);
-	const reused = after(result.work, { ...assign, worker: "w1", task: next });
-	ignored(reused, failed);
+	ignored(delivery.work, nextReady);
+	const notice = accepted(delivery.work, {
+		kind: "worker_notice",
+		from: { ...failed.about, conversation: ready.conversation },
+		notice: "late_answer",
+		text: "A previous answer.",
+	});
+	assert.deepEqual(notice.work.delivery, delivery.work.delivery);
+	assert.equal(notice.actions.length, 1);
+	assert.ok(
+		notice.actions[0]?.do === "tell" && notice.actions[0].to === "coordinator",
+	);
+});
+test("a live run on an old multi-task worker permits steer, not rework or merge", () => {
+	const w = withBuild({
+		at: "build",
+		build: {
+			...build,
+			workers: { w1: { ...idleWorker, tasks: [9 as EntryId, doc] } },
+		},
+	});
+	const live = { ...facts, running: idleWorker.conversation };
+	const r = step(w, steer, live);
+	assert.ok("actions" in r);
+	assert.deepEqual(r.work.delivery, w.delivery);
+	assert.equal(r.actions.length, 1);
+	const a = r.actions[0];
+	assert.ok(a?.do === "tell");
+	assert.deepEqual(a.to, {
+		role: "worker",
+		label: "w1",
+		task: doc,
+		conversation: live.running,
+	});
+	for (const e of [merge, rework]) assert.ok("refused" in step(w, e, live));
+	refused(w, steer);
+	assert.deepEqual(starts(accepted(w, rework).actions), ["worker"]);
+});
+const previouslyMerged = {
+	...idleWorker,
+	tasks: [doc, next],
+	merged: itemHead,
+} satisfies WorkerRecord;
+test("a previously merged worker that reported more work can merge again", () => {
+	const w = withBuild({
+		at: "build",
+		build: { ...build, head: candidate, workers: { w1: previouslyMerged } },
+	});
+	refused(w, rework);
+	refused(w, steer);
+	assert.deepEqual(starts(accepted(w, merge).actions), ["merge"]);
+});
+test("a running previously merged worker can be steered but not merged", () => {
+	const w = withBuild({
+		at: "build",
+		build: {
+			...build,
+			head: candidate,
+			workers: { w1: { ...previouslyMerged, busy: true } },
+		},
+	});
+	const live = { ...facts, running: previouslyMerged.conversation };
+	const r = step(w, steer, live);
+	assert.ok("actions" in r, JSON.stringify(r));
+	assert.equal(r.actions.length, 1);
+	const a = r.actions[0];
+	assert.ok(a?.do === "tell");
+	assert.deepEqual(a.to, {
+		role: "worker",
+		label: "w1",
+		task: next,
+		conversation: live.running,
+	});
+	assert.deepEqual(a.message, { kind: "steer", text: steer.text });
+	assert.deepEqual(step(w, merge, live), {
+		refused: "Wait for this worker's run to end before merging.",
+	});
+	assert.deepEqual(step(w, rework, live), {
+		refused: "This worker is busy. Use steer for its current task.",
+	});
 });
 test("merge outcomes release one FIFO position, and only success changes the head", () => {
 	const w = after(
@@ -540,6 +680,7 @@ test("merge outcomes release one FIFO position, and only success changes the hea
 	for (const worker of ["w1", "w3", "w2"]) {
 		refused(w, { ...merge, worker });
 		refused(w, { ...assign, worker });
+		refused(w, { ...steer, worker });
 	}
 	refused(w, finish);
 	ignored(w, { kind: "merged", id: id - 1, result: merged });
@@ -560,6 +701,15 @@ test("merge outcomes release one FIFO position, and only success changes the hea
 			b.workers.w1!.merged,
 			result.kind === "merged" ? itemHead : null,
 		);
+		assert.deepEqual(
+			b.workers.w1!.lastReturn,
+			result.kind === "merged" ? undefined : result,
+		);
+		assert.equal(b.workers.w2!.lastReturn, undefined);
+		if (result.kind === "merged") {
+			const r = step(out.work, rework, facts);
+			assert.ok("refused" in r && /fresh worker/i.test(r.refused));
+		}
 		assert.equal(b.merging?.worker, "w3");
 		assert.deepEqual(b.queue, ["w2"]);
 		assert.deepEqual(starts(out.actions), ["merge"]);
@@ -834,11 +984,44 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 				arena,
 				propose,
 				merge,
-				assign,
+				{ ...assign, task: (100 + i) as EntryId },
+				{ ...rework, task: (100 + i) as EntryId },
+				steer,
+				{
+					kind: "worker_notice",
+					from: {
+						role: "worker",
+						label: "w1",
+						task: doc,
+						conversation: idleWorker.conversation,
+					},
+					notice: "late_answer",
+					text: "Late",
+				},
 				finish,
 				{ kind: "request_cancel", stamp },
 				routed,
 			];
+			const target = "build" in d && d.build?.workers.w1;
+			if (target && target.busy) {
+				const task = target.tasks.at(-1)!;
+				if (target.conversation === null)
+					events.push({
+						kind: "worker_ready",
+						label: "w1",
+						task,
+						worktree: tree,
+						conversation: (1000 + i) as ConversationId,
+					});
+				else
+					events.push({
+						kind: "settled",
+						about: { role: "worker", label: "w1", task },
+						input: "Task",
+						answer: "Done",
+						failure: null,
+					});
+			}
 			if (d.at === "verify") events.push({ ...pass, run: d.run });
 			if (d.at === "land")
 				events.push(
@@ -862,16 +1045,37 @@ test("seeded walks preserve ownership of the design, decision, and build ref", (
 								: "accept",
 				});
 			const before = structuredClone(w);
-			const r = step(w, events[draw(events.length)]!, facts);
+			const event = events[draw(events.length)]!;
+			const r = step(w, event, {
+				...facts,
+				running: draw(2) && target ? target.conversation : null,
+			});
 			assert.deepEqual(w, before);
 			if ("refused" in r) continue;
 			w = r.work;
-			for (const a of r.actions)
+			if (event.kind === "steer" || event.kind === "worker_notice")
+				assert.deepEqual(w.delivery, before.delivery);
+			if (event.kind === "assign") {
+				assert.ok(!r.actions.some((a) => a.do === "tell"));
+				assert.deepEqual(starts(r.actions), ["worker"]);
+			}
+			for (const a of r.actions) {
+				if (
+					a.do === "tell" &&
+					typeof a.to !== "string" &&
+					a.message.kind !== "steer"
+				) {
+					assert.equal(event.kind, "worker_ready");
+					assert.ok(target && target.conversation === null && target.busy);
+				}
+				if (a.do === "tell" && a.message.kind === "settled")
+					assert.ok(target && target.busy && target.conversation !== null);
 				if (a.do === "ask")
 					w = {
 						...w,
 						asked: { ...w.asked, [a.key]: `walk#${++id}` as DecisionId },
 					};
+			}
 			seen.add(w.delivery.at);
 			const current = w.delivery;
 			if (d.at === "closed") assert.equal(current.at, "closed");

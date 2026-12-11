@@ -7,9 +7,15 @@ import {
 } from "../checks.ts";
 import type { Event } from "../machine.ts";
 import { options } from "../options.ts";
-import { layout, nodeExec, readRepo, type Worker } from "../repo/index.ts";
+import {
+	checkWorkerCheckout,
+	layout,
+	nodeExec,
+	readRepo,
+	type Worker,
+} from "../repo/index.ts";
 import { claimStart } from "../shell.ts";
-import { TaskEntry, WorkDoc } from "../work.ts";
+import { WorkDoc } from "../work.ts";
 import { type Input, type Job, job } from "./job.ts";
 import { land } from "./land.ts";
 import { merge } from "./merge.ts";
@@ -92,19 +98,26 @@ async function run(j: Job): Promise<Event | undefined> {
 	const b = "build" in w.delivery && w.delivery.build;
 	if (!b) throw Error("No build.");
 	if (p.kind === "worker") {
-		const tree: Worker = {
-			kind: "worktree",
-			key: `worker:${work}:${p.task}`,
-			path: layout.worktree(b.repo, id, p.label),
-			branch: layout.itemBranch(id, p.label, 1),
-			from: b.branch,
-			base: p.base,
-		};
-		await j.commit((tx) =>
-			j.event(tx, { kind: "authorize", by: p, worktree: tree }),
-		);
-		const r = await j.apply(b.repo, tree);
-		if (r.kind !== "worktree") throw Error(JSON.stringify(r));
+		let tree: Worker;
+		if ("reuse" in p) {
+			tree = p.reuse;
+			await j.commit((tx) => j.event(tx, { kind: "authorize", by: p }));
+			await checkWorkerCheckout(nodeExec, b.repo, tree);
+		} else {
+			tree = {
+				kind: "worktree",
+				key: `worker:${work}:${p.task}`,
+				path: layout.worktree(b.repo, id, p.label),
+				branch: layout.itemBranch(id, p.label, 1),
+				from: b.branch,
+				base: p.base,
+			};
+			await j.commit((tx) =>
+				j.event(tx, { kind: "authorize", by: p, worktree: tree }),
+			);
+			const r = await j.apply(b.repo, tree);
+			if (r.kind !== "worktree") throw Error(JSON.stringify(r));
+		}
 		const conversation = await j.agent("worker", p.label, tree.path);
 		return {
 			kind: "worker_ready",
@@ -112,7 +125,6 @@ async function run(j: Job): Promise<Event | undefined> {
 			worktree: tree,
 			task: p.task,
 			label: p.label,
-			text: (await j.commit((tx) => tx.entry(TaskEntry, p.task)))!.data.text,
 		};
 	}
 	if (p.kind === "land") return land(j, b, p.run);

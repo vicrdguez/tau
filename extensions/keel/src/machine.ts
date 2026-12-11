@@ -23,6 +23,9 @@ export type Took = Pick<Build, "head" | "trunk" | "checks"> & {
 export type About =
 	| { role: Desk }
 	| { role: "worker"; label: string; task: EntryId };
+type WorkerAddress = Extract<About, { role: "worker" }> & {
+	conversation: ConversationId;
+};
 export type MergeResult =
 	| {
 			kind: "merged";
@@ -32,9 +35,9 @@ export type MergeResult =
 			verdict: string;
 	  }
 	| { kind: "blocked"; text: string }
-	| { kind: "checks_failed"; reports: readonly CheckReport[] }
-	| { kind: "conflict"; paths: readonly string[] }
-	| { kind: "dirty"; files: readonly string[] }
+	| { kind: "checks_failed"; reports: CheckReport[] }
+	| { kind: "conflict"; paths: string[] }
+	| { kind: "dirty"; files: string[] }
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
@@ -49,7 +52,10 @@ export type LandResult =
 	| { kind: "obstructed"; reason: string; took: Took | null };
 export type Procedure =
 	| { kind: "start" | "verify" | "land"; run: number }
-	| { kind: "worker"; label: string; task: EntryId; base: Sha }
+	| ({ kind: "worker"; label: string; task: EntryId } & (
+			| { base: Sha }
+			| { reuse: Worker }
+	  ))
 	| { kind: "merge"; id: number; worker: string }
 	| { kind: "arena"; n: number; lead: Desk; brief: ArenaBrief }
 	| ({ kind: "challenge"; n: number; proposal: EntryId } & (
@@ -77,7 +83,8 @@ type Command =
 			text: string;
 	  }
 	| { kind: "unpark"; item: ItemId; text: string }
-	| { kind: "assign"; task: EntryId; worker?: string; text: string }
+	| { kind: "assign"; task: EntryId; worker?: string }
+	| { kind: "steer"; worker: string; text: string }
 	| { kind: "merge"; worker: string }
 	| { kind: "finish"; report: EntryId };
 export type Event =
@@ -99,7 +106,6 @@ export type Event =
 			conversation: ConversationId;
 			worktree: Worker;
 			task: EntryId;
-			text: string;
 	  }
 	| {
 			kind: "settled";
@@ -107,6 +113,12 @@ export type Event =
 			input: string;
 			answer: string | null;
 			failure: string | null;
+	  }
+	| {
+			kind: "worker_notice";
+			from: WorkerAddress;
+			notice: "not_delivered" | "late_answer" | "unanswered";
+			text: string;
 	  }
 	| { kind: "merged"; id: number; result: MergeResult }
 	| { kind: "verified"; run: number; outcome: "pass" | "block"; text: string }
@@ -118,7 +130,7 @@ export type Event =
 	| { kind: "blocked"; procedure: Procedure; reason: string }
 	| { kind: "cleaned"; kept: readonly string[] };
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
-type Message =
+type DeskMessage =
 	| Of<
 			| "answered"
 			| "filed"
@@ -128,11 +140,13 @@ type Message =
 			| "arena_done"
 			| "challenged"
 			| "checks_needed"
+			| "worker_notice"
 	  >
-	| Extract<Command, { kind: "assign" | "routed" }>
+	| Extract<Command, { kind: "routed" }>
 	| { kind: "binding"; text?: string }
 	| { kind: "resend"; texts: readonly string[]; decision: DecisionId }
 	| { kind: "merge_result"; worker: string; result: MergeResult };
+type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
 	| Of<"unpark" | "request_cancel">
 	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
@@ -140,13 +154,10 @@ type Basis =
 	| { kind: "handover" };
 export type Action =
 	| { do: "stamp"; stamp: number }
-	| {
-			do: "tell";
-			to: Desk | { worker: string };
-			stamp: number;
-			message: Message;
-			about: About;
-	  }
+	| ({ do: "tell"; stamp: number } & (
+			| { to: Desk; message: DeskMessage }
+			| { to: WorkerAddress; message: WorkerMessage }
+	  ))
 	| { do: "ask"; key: AskKey; basis: Basis; choices: Choices }
 	| { do: "withdraw"; key: string }
 	| { do: "start"; procedure: Procedure }
@@ -158,6 +169,8 @@ export type Action =
 export type Facts = Readonly<{
 	now: number;
 	stamp: number | null;
+	running: ConversationId | null;
+	maxWorkers?: number;
 }>;
 export type Step =
 	| { refused: string }
@@ -165,6 +178,17 @@ export type Step =
 export const settled = (w: Readonly<Work>) =>
 	w.design.pending === null && !w.design.reviewRequired;
 const refuse = (refused: string) => ({ refused });
+function availability(b: Build, label: string, running: ConversationId | null) {
+	const r = Object.hasOwn(b.workers, label) && b.workers[label];
+	if (!r) return { at: "unknown" } as const;
+	if (b.merging?.worker === label || b.queue.includes(label))
+		return { at: "merging" } as const;
+	if (r.conversation === null) return { at: "opening" } as const;
+	if (r.conversation === running) return { at: "running", r } as const;
+	if (r.busy) return { at: "assigned" } as const;
+	if (r.merged !== null) return { at: "merged" } as const;
+	return { at: "reported", r } as const;
+}
 function current(w: Work, p: Procedure) {
 	const d = w.delivery,
 		{ pending } = w.design;
@@ -174,7 +198,9 @@ function current(w: Work, p: Procedure) {
 			return d.at === "starting" && d.step !== "blocked";
 		case "worker": {
 			const r = "build" in d && d.build?.workers[p.label];
-			return r && r.busy && r.tasks.at(-1) === p.task;
+			return (
+				r && r.busy && r.conversation === null && r.tasks.at(-1) === p.task
+			);
 		}
 		case "verify":
 			return d.at === "verify";
@@ -219,15 +245,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		actions.push({ do: "start", procedure });
 	const ask = (key: AskKey, basis: Basis, choices: Choices) =>
 		actions.push({ do: "ask", key, basis, choices });
-	const tell = (about: About, message: Message) =>
-		actions.push({
-			do: "tell",
-			to: about.role === "worker" ? { worker: about.label } : about.role,
-			stamp: ++w.seq,
-			about,
-			message,
-		});
-	const desk = (role: Desk, message: Message) => tell({ role }, message);
+	const desk = (to: Desk, message: DeskMessage) =>
+		actions.push({ do: "tell", to, stamp: ++w.seq, message });
+	const worker = (to: WorkerAddress, message: WorkerMessage) =>
+		actions.push({ do: "tell", to, stamp: ++w.seq, message });
 	const stuck = (id: number | Desk, retry: Retry, reason: string) => {
 		w.stuck[id] = retry;
 		ask(`stuck:${id}`, { kind: "stuck", reason }, ["retry", "cancel"]);
@@ -608,44 +629,138 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (d.at !== "build")
 				return refuse("Workers can only be assigned during Build.");
 			const b = d.build;
-			const label = e.worker ?? `w${Object.keys(b.workers).length + 1}`;
-			if (e.worker !== undefined && !Object.hasOwn(b.workers, label))
-				return refuse("Unknown worker.");
-			const r = b.workers[label] ?? {
-				conversation: null,
-				worktree: null,
-				tasks: [],
-				busy: false,
-				merged: null,
-			};
-			if (r.busy || b.merging?.worker === label || b.queue.includes(label))
-				return refuse("This worker has unfinished work.");
-			r.busy = true;
-			r.tasks.push(e.task);
-			b.workers[label] = r;
-			if (r.worktree) tell({ role: "worker", label, task: e.task }, e);
-			else start({ kind: "worker", label, task: e.task, base: b.head });
+			const max = facts.maxWorkers;
+			const full =
+				max !== undefined &&
+				Object.values(b.workers).filter((r) => r.busy).length >= max
+					? refuse(
+							`All ${max} worker slots are busy. Steer a running worker or wait for a report.`,
+						)
+					: null;
+			if (e.worker === undefined) {
+				if (full) return full;
+				const label = `w${Object.keys(b.workers).length + 1}`;
+				b.workers[label] = {
+					conversation: null,
+					worktree: null,
+					tasks: [e.task],
+					busy: true,
+					merged: null,
+				};
+				start({ kind: "worker", label, task: e.task, base: b.head });
+				break;
+			}
+			const label = e.worker,
+				state = availability(b, label, facts.running);
+			switch (state.at) {
+				case "unknown":
+					return refuse("Unknown worker.");
+				case "merging":
+					return refuse("Wait for this worker's merge.");
+				case "merged":
+					return refuse(
+						"This branch has merged. Assign without worker for a fresh worker.",
+					);
+				case "opening":
+					return refuse("This worker is still starting.");
+				case "assigned":
+				case "running":
+					return refuse("This worker is busy. Use steer for its current task.");
+				case "reported": {
+					if (full) return full;
+					const { r } = state;
+					actions.push({ do: "stop", conversation: r.conversation });
+					b.workers[label] = {
+						...r,
+						busy: true,
+						conversation: null,
+						tasks: [...r.tasks, e.task],
+					};
+					start({ kind: "worker", label, task: e.task, reuse: r.worktree });
+				}
+			}
 			break;
 		}
 		case "worker_ready": {
 			const r = b?.workers[e.label];
-			if (!r?.busy || r.tasks.at(-1) !== e.task || r.conversation)
+			if (
+				!b ||
+				!r?.busy ||
+				r.tasks.at(-1) !== e.task ||
+				r.conversation !== null
+			)
 				return ignored;
-			r.worktree = e.worktree;
-			r.conversation = e.conversation;
-			tell(
-				{ role: "worker", label: e.label, task: e.task },
-				{ kind: "assign", task: e.task, text: e.text },
+			b.workers[e.label] = {
+				...r,
+				worktree: e.worktree,
+				conversation: e.conversation,
+			};
+			worker(
+				{
+					role: "worker",
+					label: e.label,
+					task: e.task,
+					conversation: e.conversation,
+				},
+				{ kind: "assign" },
 			);
 			break;
 		}
+		case "steer": {
+			if (!b) return refuse("Steer needs a build.");
+			const label = e.worker,
+				state = availability(b, label, facts.running);
+			switch (state.at) {
+				case "unknown":
+					return refuse("Unknown worker.");
+				case "merging":
+					return refuse("Wait for this worker's merge.");
+				case "merged":
+					return refuse(
+						"This branch has merged. Assign new work to a fresh worker.",
+					);
+				case "reported":
+					return refuse(
+						"This worker is idle. Use assign with worker for rework.",
+					);
+				case "opening":
+				case "assigned":
+					return refuse("This worker is not running yet.");
+				case "running": {
+					const { r } = state;
+					worker(
+						{
+							role: "worker",
+							label,
+							task: r.tasks.at(-1)!,
+							conversation: r.conversation,
+						},
+						{ kind: "steer", text: e.text },
+					);
+				}
+			}
+			break;
+		}
+		case "worker_notice":
+			if (!b) return ignored;
+			desk("coordinator", e);
+			break;
 		case "settled": {
 			const a = e.about;
 			if (a.role === "worker") {
 				const r = b?.workers[a.label];
-				if (!r?.busy || r.tasks.at(-1) !== a.task) return ignored;
-				r.busy = false;
-				r.report = e.failure ?? e.answer ?? "";
+				if (
+					!b ||
+					!r?.busy ||
+					r.conversation === null ||
+					r.tasks.at(-1) !== a.task
+				)
+					return ignored;
+				b.workers[a.label] = {
+					...r,
+					busy: false,
+					report: e.failure ?? e.answer ?? "",
+				};
 				desk("coordinator", e);
 			} else if (e.failure !== null) {
 				const open = w.stuck[a.role];
@@ -657,16 +772,16 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		}
 		case "merge": {
 			if (d.at !== "build") return refuse("Merge requires Build.");
-			const b = d.build,
-				r = b.workers[e.worker];
-			if (
-				!r?.worktree ||
-				!r.conversation ||
-				r.busy ||
-				b.merging?.worker === e.worker ||
-				b.queue.includes(e.worker)
-			)
-				return refuse("Worker is not ready to merge.");
+			const b = d.build;
+			switch (availability(b, e.worker, facts.running).at) {
+				case "reported":
+				case "merged":
+					break;
+				case "running":
+					return refuse("Wait for this worker's run to end before merging.");
+				default:
+					return refuse("Worker is not ready to merge.");
+			}
 			b.queue.push(e.worker);
 			nextMerge(b);
 			break;
@@ -680,7 +795,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				b.head = r.sha;
 				b.receipts = { sha: r.sha, reports: [...r.reports] };
 				b.workers[worker]!.merged = r.workerHead;
-			}
+				delete b.workers[worker]!.lastReturn;
+			} else b.workers[worker]!.lastReturn = r;
 			b.merging = null;
 			desk("coordinator", { kind: "merge_result", worker, result: r });
 			nextMerge(b);

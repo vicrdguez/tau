@@ -12,6 +12,7 @@ import {
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
 import { parseChecks, readChecks, requestChecks } from "./checks.ts";
 import { body } from "./guidance.ts";
+import { authority } from "./messages.ts";
 import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
@@ -20,6 +21,7 @@ import { adopt, type Command, publish, Refused } from "./shell.ts";
 import {
 	arenaKinds,
 	BasisEntry,
+	bound,
 	InputEntry,
 	ReceiptDoc,
 	type Role,
@@ -244,10 +246,45 @@ async function storeReference(tx: Tx, ref: string) {
 		return;
 	throw new Refused(`Cannot resolve an immutable design reference: ${ref}`);
 }
+const designTool = defineTool({
+	name: "design",
+	description: "Read the approved design and the owner's notes for this work.",
+	parameters: obj({}),
+	callers: ["model"],
+	replay: "safe",
+	executionMode: "sequential",
+	outputLimits: {
+		maxBytes: Number.MAX_SAFE_INTEGER,
+		maxLines: Number.MAX_SAFE_INTEGER,
+	},
+	async execute(_args, api, ctx) {
+		const seat = await api.snapshot(SeatDoc, api.conversationId, ctx);
+		if (
+			!seat?.work ||
+			!seat.role ||
+			!(toolRoles.design as readonly Role[]).includes(seat.role)
+		)
+			return {
+				isError: true,
+				output: [{ type: "text", text: "This role cannot call design." }],
+			};
+		const id = seat.work;
+		const work = await api.snapshot(WorkDoc, id, ctx);
+		if (!work || !bound(work.design))
+			return {
+				isError: true,
+				output: [{ type: "text", text: "No bound design yet." }],
+			};
+		const text = await api.commit((tx) => authority(tx, id, work), ctx);
+		return { output: [{ type: "text", text }] };
+	},
+});
+
 export const tools = [
+	designTool,
 	keelTool(
 		"assign",
-		"Assign a task to a new worker or send rework to an existing worker.",
+		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree. The task is the worker's whole brief. State the goal and the part of the design it builds, the paths it may and must not change, the commits and reports it depends on pasted in full, the evidence that proves it done, and what it must not do.",
 		obj({ task: words, worker: opt(words) }),
 		"Assignment recorded; Keel will deliver the worker's report.",
 		({ task, worker }) => ({
@@ -255,6 +292,13 @@ export const tools = [
 			text: task,
 			...(worker && { worker }),
 		}),
+	),
+	keelTool(
+		"steer",
+		"Send new information about its task to a running worker. Keel refuses a worker that is not running.",
+		obj({ worker: words, text: words }),
+		"Steer queued. Keel tells you if it does not reach the worker.",
+		({ worker, text }) => ({ kind: "steer", worker, text }),
 	),
 	keelTool(
 		"merge",

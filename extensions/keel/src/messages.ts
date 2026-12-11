@@ -15,24 +15,52 @@ import {
 	type Proposal,
 	ReportEntry,
 	type Role,
+	TaskEntry,
 	type Work,
 	type WorkId,
 } from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
-type Message = Extract<Action, { do: "tell" }>["message"];
-function sections(text: string) {
-	const parts = new Map<string, string[]>();
-	let name = "Introduction",
-		fence = "";
+type Tell = Extract<Action, { do: "tell" }>;
+function* documentLines(text: string) {
+	let fence = "";
 	for (const line of text.split(/\r?\n/)) {
-		const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+		const [, mark, rest] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+		const fenced = Boolean(fence || mark);
 		if (mark) {
 			if (!fence) fence = mark;
-			else if (mark.startsWith(fence)) fence = "";
+			else if (mark.startsWith(fence) && !rest?.trim()) fence = "";
 		}
-		const heading = !fence && /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
-		if (heading) name = heading;
+		const heading = fenced
+			? null
+			: /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
+		yield {
+			line,
+			fenced,
+			level: heading?.[1]?.length ?? 0,
+			title: heading?.[2]?.replace(/(?:^|[ \t]+)#+$/, "") ?? "",
+		};
+	}
+}
+export function designPrinciples(text: string) {
+	const names = new Set<string>();
+	let listed = false;
+	for (const { line, fenced, level, title } of documentLines(text)) {
+		if (level === 1 || level === 2)
+			listed = level === 2 && title === "Principles that shaped this";
+		if (!listed || fenced) continue;
+		const name = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?`([^`]+)`/.exec(
+			line,
+		)?.[1];
+		if (name) names.add(name);
+	}
+	return names;
+}
+function sections(text: string) {
+	const parts = new Map<string, string[]>();
+	let name = "Introduction";
+	for (const { line, title } of documentLines(text)) {
+		if (title) name = title;
 		const lines = parts.get(name) ?? [];
 		lines.push(line);
 		parts.set(name, lines);
@@ -297,11 +325,12 @@ async function designLine(tx: Tx, binding: Binding) {
 			: "";
 	return `Design: approved in review ${reviewNumber(binding.decision)}${notes}.`;
 }
-export async function authority(tx: Tx, id: WorkId, w: Work, text?: string) {
+export async function authority(tx: Tx, id: WorkId, w: Work) {
+	const document = (await tx.entry(DocumentEntry, bound(w.design)!.document))!;
+	return headed(tx, id, w, document.data.text);
+}
+async function headed(tx: Tx, id: WorkId, w: Work, document: string) {
 	const binding = bound(w.design)!;
-	const document =
-		text ??
-		buildDocument((await tx.entry(DocumentEntry, binding.document))!.data);
 	const work = await workRef(tx, id);
 	const header =
 		binding.route === "reference"
@@ -319,7 +348,7 @@ export async function renderMessage(
 	tx: Tx,
 	id: WorkId,
 	w: Work,
-	m: Message,
+	{ message: m, to }: Tell,
 ): Promise<string> {
 	const b = "build" in w.delivery && w.delivery.build;
 
@@ -337,7 +366,7 @@ export async function renderMessage(
 						w.design.bindings.at(-2)?.document,
 						proposal,
 					)),
-				await authority(tx, id, w, proposal ? buildDocument(proposal) : m.text),
+				await headed(tx, id, w, proposal ? buildDocument(proposal) : m.text!),
 				`Build ${b.branch} at ${b.head}. Trunk ${b.trunk}. Repository ${b.repo.root}. Checks: ${JSON.stringify(b.checks)}`,
 			]
 				.filter(Boolean)
@@ -348,14 +377,35 @@ export async function renderMessage(
 		case "filed":
 		case "checks_needed":
 			return m.text;
+		case "steer":
+			return m.text;
+		case "worker_notice": {
+			const heading = {
+				late_answer: "Late answer",
+				not_delivered: "Steer not delivered",
+				unanswered: "Steer got no answer",
+			}[m.notice];
+			return `${heading} from ${m.from.label} (conversation ${m.from.conversation}): ${m.text}`;
+		}
 		case "assign": {
-			const worker =
-				b &&
-				Object.entries(b.workers).find(([, r]) => r.tasks.at(-1) === m.task);
-			if (!worker || !worker[1].worktree)
-				throw Error("Missing worker checkout");
-			const { path, branch, base, from } = worker[1].worktree;
-			return `${m.text}\n\n${worker[0]} · ${path} · ${branch} from ${from} at ${base}`;
+			const r = b && typeof to !== "string" && b.workers[to.label];
+			if (!r || !r.worktree) throw Error("Missing worker checkout");
+			const texts = await Promise.all(
+				r.tasks.map(
+					async (task) => (await tx.entry(TaskEntry, task))!.data.text,
+				),
+			);
+			const current = texts.pop()!;
+			const { path, branch, base, from } = r.worktree;
+			return [
+				current,
+				...texts.map((text, i) => `Previous task ${i + 1}: ${text}`),
+				...(r.report === undefined ? [] : [`Previous report: ${r.report}`]),
+				...(r.lastReturn
+					? [`Latest merge result: ${JSON.stringify(r.lastReturn)}`]
+					: []),
+				`${to.label} · ${path} · ${branch} from ${from} at ${base}`,
+			].join("\n\n");
 		}
 		case "settled":
 			return `${m.about.role === "worker" ? m.about.label : m.about.role}: ${m.failure ?? m.answer}`;

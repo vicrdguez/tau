@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { glob, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import {
+	glob,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -14,6 +22,7 @@ import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
 	CodingTools,
+	configure,
 	createRegistry,
 	type Extension,
 	type JsonObject,
@@ -273,6 +282,136 @@ test("review guidance distinguishes the Ground choice from successful designer r
 		(await s.ask("design")).text,
 		/Principles read: model-the-domain\./,
 	);
+});
+
+test("propose names every unread or unknown principle and publishes nothing", async (t) => {
+	const s = await setup(t);
+	await s.run(call("ground", grounded), idle);
+	const worker = await s.commit(async (tx) => {
+		const opts = await options.read(tx);
+		const id = await role(
+			tx,
+			settings(
+				"worker",
+				{ ...opts, worker: opts.designer },
+				process.cwd(),
+				extension,
+			),
+			{ kind: "ownerless" },
+		);
+		Object.assign(await tx.doc(SeatDoc, id), {
+			role: "worker",
+			work: s.root.id,
+		});
+		return id;
+	});
+	const seat = await s.h.conversation(worker, ctx);
+	assert.ok(seat);
+	s.provider.setResponses([
+		call("principle", { name: "prove-it-works" }),
+		idle,
+	]);
+	await (
+		await seat.submit({ type: "input", content: "Read guidance." }, ctx)
+	).wait(ctx);
+	await s.settle();
+	assert.deepEqual((await s.work())?.guidance, [
+		{ role: "worker", kind: "principle", name: "prove-it-works" },
+	]);
+
+	await s.run(
+		call("playbook", { name: "design-guide" }),
+		call("propose", {
+			document: [
+				"## Principles that shaped this",
+				"- `model-the-domain` changed the data shape.",
+				"### Verification",
+				"`prove-it-works` changed the check.",
+				"1. `design-guide` is a playbook, not a principle.",
+				"2. `not-a-principle` is unknown.",
+			].join("\n"),
+		}),
+		idle,
+	);
+
+	const entries = await s.entries();
+	const result = entries
+		.flatMap((e) => e.model ?? [])
+		.find((m) => m.role === "toolResult" && m.toolName === "propose");
+	assert.ok(result?.role === "toolResult" && result.isError);
+	const error = JSON.stringify(result.content);
+	for (const name of [
+		"model-the-domain",
+		"prove-it-works",
+		"design-guide",
+		"not-a-principle",
+	])
+		assert.ok(error.includes(name), error);
+	assert.match(error, /read.*with `principle`.*propos/i);
+	assert.equal(
+		entries.some((e) => e.kind === "keel.document"),
+		false,
+	);
+	assert.deepEqual((await s.work())?.asked, {});
+});
+
+test("propose accepts designer reads of bundled and project principles across review rounds", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "keel-principles-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	await mkdir(join(cwd, ".keel/principles"), { recursive: true });
+	await writeFile(
+		join(cwd, ".keel/principles/export-policy.md"),
+		"---\ndescription: Keep exports compatible.\n---\nKeep the header.\n",
+	);
+	const s = await setup(t, cwd);
+	const first = [
+		"```md",
+		"## Principles that shaped this",
+		"- `example-only` is not a claim.",
+		"```",
+		"## Principles that shaped this",
+		"`model-the-domain` changed the data shape.",
+		"* `export-policy` kept the header.",
+		"```md",
+		"## This example is not a heading",
+		"- `example-only` is still not a claim.",
+		"```",
+		"## Alternatives",
+		"- `outside-the-section` is not a claim.",
+	].join("\n");
+	await s.run(
+		call("ground", grounded),
+		call("principle", { name: "model-the-domain" }),
+		call("principle", { name: "export-policy" }),
+		call("propose", { document: first }),
+	);
+	assert.ok((await s.ask("design")).text.endsWith(first));
+
+	const revised =
+		"## Principles that shaped this\n1) `export-policy` kept the header in TSV.";
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { document: revised }),
+	);
+	assert.ok((await s.ask("design")).text.endsWith(revised));
+});
+
+test("propose accepts a document without the section and ignores builder details", async (t) => {
+	const s = await setup(t);
+	const document = "# Format\n`model-the-domain` changed the data shape.";
+	await s.run(
+		call("ground", grounded),
+		call("propose", {
+			document,
+			details:
+				"## Principles that shaped this\n- `not-a-principle` is in the details.",
+		}),
+	);
+	const review = (await s.ask("design")).text;
+	assert.ok(review.includes(document));
+	assert.doesNotMatch(review, /not-a-principle/);
 });
 
 test("the first investigation round starts naming without blocking the designer", {
@@ -779,7 +918,10 @@ test("an owner answer stranded behind a failed designer run is reported with its
 
 test("open roles retain project extensions while closed seats cannot gain project tools", async (t) => {
 	const s = await setup(t);
-	const o = await s.commit((tx) => options.read(tx));
+	const o = {
+		...(await s.commit((tx) => options.read(tx))),
+		challenger: "faux/challenger",
+	};
 	const agent = settings("designer", o, null, extension);
 	assert.deepEqual(agent.extensions, { add: [extension] });
 	assert.ok(agent.tools && "remove" in agent.tools);
@@ -795,6 +937,71 @@ test("open roles retain project extensions while closed seats cannot gain projec
 			settings("seat", o, null, extension, "architecture_seat_1").extensions,
 		),
 	);
+	assert.ok(extension.tools?.some((tool) => tool.name === "design"));
+	assert.ok(extension.tools?.some((tool) => tool.name === "steer"));
+	for (const [role, allowed, model] of [
+		["designer", false],
+		["coordinator", true],
+		["worker", true],
+		["verifier", true],
+		["seat", false, "architecture_seat_1"],
+		["judge", false, "architecture_judge"],
+		["challenger", false],
+	] as const) {
+		const { tools } = settings(role, o, null, extension, model);
+		assert.ok(tools);
+		assert.equal(
+			"remove" in tools
+				? !tools.remove.some((t) => t.name === "steer")
+				: tools.some((t) => t.name === "steer"),
+			role === "coordinator",
+			role,
+		);
+		assert.equal(
+			"remove" in tools
+				? !tools.remove.some((tool) => tool.name === "design")
+				: tools.some((tool) => tool.name === "design"),
+			allowed,
+			role,
+		);
+	}
+	assert.match(
+		settings("worker", o, null, extension).instructions!,
+		/^You do one task in a larger build\. Before you start, read the approved design with `design`\. Your task is one part of it\./,
+	);
+});
+
+test("design rejects a designer who is offered it and an authorized seat without a binding", async (t) => {
+	const s = await setup(t);
+	await s.run(call("ground", grounded), idle);
+	await s.commit((tx) => configure(tx, s.root.id, { tools: { remove: [] } }));
+	let steerError: string | undefined;
+	await s.run(
+		call("steer", { worker: "w1", text: "Keep the index." }),
+		({ messages }) => {
+			const result = messages.at(-1);
+			if (result?.role === "toolResult" && result.isError)
+				steerError = JSON.stringify(result.content);
+			return idle;
+		},
+	);
+	assert.match(steerError ?? "", /role cannot call steer/i);
+	for (const [role, expected] of [
+		["designer", /role cannot call design/i],
+		["coordinator", /no bound design/i],
+	] as const) {
+		await s.commit(async (tx) => {
+			(await tx.doc(SeatDoc, s.root.id)).role = role;
+		});
+		let error: string | undefined;
+		await s.run(call("design", {}), ({ messages }) => {
+			const result = messages.at(-1);
+			if (result?.role === "toolResult" && result.isError)
+				error = JSON.stringify(result.content);
+			return idle;
+		});
+		assert.match(error ?? "", expected);
+	}
 });
 
 test("the coordinator's instructions leave build planning to the coordinator", async (t) => {
@@ -804,12 +1011,66 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 	assert.ok(instructions);
 	assert.match(instructions, /The design binds what gets built/);
 	assert.match(instructions, /The build plan is yours/);
-	assert.match(
-		instructions,
-		/Builder details, including estimates, are guidance you may change/,
-	);
+	assert.match(instructions, /Builder details are guidance you may change/);
 	assert.match(instructions, /Do not ask the owner about execution/);
 	assert.match(instructions, /what you changed from the builder details/);
+	for (const rule of [
+		/one task through `assign`, `merge` and verification before you fan out/,
+		/The goal, and the part of the design the task builds/,
+		/paths the worker may change, and the paths it must not/,
+		/commit and report the task depends on, pasted in full/,
+		/evidence that proves the task done/,
+		/actions the worker must not take/,
+		/Name no other worker by its label/,
+		/never ask one worker to pass something to another/,
+		/Use `steer` to give a running worker new information about its own task/,
+		/Give new work to a new worker with `assign`/,
+		/Route a finding with action `design`/,
+		/give the evidence for each claim/,
+	])
+		assert.match(instructions, rule);
+	const assign = extension.tools!.find((tool) => tool.name === "assign");
+	assert.match(
+		assign!.description,
+		/whole brief.*goal.*paths.*pasted in full.*evidence.*must not do/s,
+	);
+	await t.test("shows the default worker cap", () => {
+		assert.match(instructions, /keep at most 10 workers running at once/);
+	});
+	await t.test("shows the configured worker cap", async () => {
+		const config = { ...s.opts, max_workers: 3 };
+		await s.commit((tx) => options.set(tx, config));
+		const configured = await s.commit((tx) => options.read(tx));
+		assert.match(
+			settings("coordinator", configured, null, extension).instructions ?? "",
+			/keep at most 3 workers running at once/,
+		);
+	});
+});
+
+test("the designer's instructions leave slice planning and estimates to the coordinator", async (t) => {
+	const s = await setup(t);
+	const o = await s.commit((tx) => options.read(tx));
+	const { instructions } = settings("designer", o, null, extension);
+	assert.match(
+		instructions ?? "",
+		/The coordinator owns the build plan, so do not plan slices or estimate size\./,
+	);
+});
+
+test("Ground accepts feature and refuses an unknown playbook", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", { ...grounded, playbook: "not-a-playbook" }),
+		idle,
+	);
+	assert.match(
+		JSON.stringify(await s.entries()),
+		/Unknown playbook: not-a-playbook/,
+	);
+	assert.ok(!(await s.work())?.root);
+	await s.run(call("ground", { ...grounded, playbook: "feature" }), idle);
+	assert.equal((await s.work())?.design.playbook, "feature");
 });
 
 test("Ground requires a project directory", async (t) => {

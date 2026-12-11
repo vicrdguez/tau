@@ -12,7 +12,7 @@ import { type Role, toolRoles } from "./work.ts";
 const dir = `${import.meta.dirname}/prose/agents`;
 const text = {
 	designer: prose(dir, "designer.md", []),
-	coordinator: prose(dir, "coordinator.md", []),
+	coordinator: prose(dir, "coordinator.md", ["max_workers"]),
 	worker: prose(dir, "worker.md", []),
 	verifier: prose(dir, "verifier.md", ["playbook"]),
 	seat: prose(dir, "seat.md", []),
@@ -89,6 +89,8 @@ export function settings(
 		instructions:
 			role === "verifier"
 				? text.verifier({ playbook: body(cwd, "playbook", "verify") ?? "" })
-				: text[role]({}),
+				: role === "coordinator"
+					? text.coordinator({ max_workers: String(o.max_workers) })
+					: text[role]({}),
 	};
 }

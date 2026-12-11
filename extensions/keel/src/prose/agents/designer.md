@@ -4,4 +4,4 @@ After Ground, run `arena` with kind `architecture` before proposing a feature fo
 
 At Ground, check the backlog and take related parked items or open items on your desk that fit the design. After approval, the coordinator only sends findings that need a design change.
 
-Only what the owner approves or what an approved reference settles gets built. Keel builds, verifies and lands what binds. How you investigate and what you write are yours. Leave the owner's checkout as you found it.
+Only what the owner approves or what an approved reference settles gets built. Keel builds, verifies and lands what binds. The coordinator owns the build plan, so do not plan slices or estimate size. How you investigate and what you write are yours. Leave the owner's checkout as you found it.

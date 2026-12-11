@@ -7,9 +7,9 @@ import {
 } from "tau/durable";
 import { createModels, fauxProvider, openStore } from "tau/testing";
 import { extension } from "../../src/extension.ts";
-export async function buildStore(storage: Storage) {
+export async function buildStore(storage: Storage, installed = extension) {
 	const registry = createRegistry();
-	for (const e of [Codemode, CodingTools, extension]) registry.install(e);
+	for (const e of [Codemode, CodingTools, installed]) registry.install(e);
 	const models = createModels();
 	const providers = Object.fromEntries(
 		["designer", "coordinator", "worker", "verifier"].map((role) => {
