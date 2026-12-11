@@ -197,6 +197,16 @@ test("tau refuses to start with invalid config and names the file and invalid ke
 		['{"allowedHosts":[42]}', /allowedHosts.*array of strings/],
 		['{"excludeModels":"anthropic/*"}', /excludeModels.*array of strings/],
 		['{"excludeModels":["anthropic/*",42]}', /excludeModels.*array of strings/],
+		['{"contextWindows":[500000]}', /contextWindows.*positive integer/],
+		['{"contextWindows":{"openai/gpt":0}}', /contextWindows.*positive integer/],
+		[
+			'{"contextWindows":{"openai/gpt":1.5}}',
+			/contextWindows.*positive integer/,
+		],
+		[
+			'{"contextWindows":{"openai/gpt":"500000"}}',
+			/contextWindows.*positive integer/,
+		],
 	] as const) {
 		await writeFile(config, contents);
 		const result = await run(env, ["--port", "0"]);

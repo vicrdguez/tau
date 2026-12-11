@@ -6,7 +6,7 @@ Tau owns messages, tools, retries and compaction. Claude Code supplies inference
 
 | Module | Decision |
 | --- | --- |
-| `provider.ts` | Read the live Anthropic catalog at listing time. Drop dated aliases, cap the window at 200,000 and report zero cost. Translate reasoning to CLI effort. |
+| `provider.ts` | Read the live Anthropic catalog at listing time. Drop dated aliases, keep the catalog's context window and report zero cost. Translate reasoning to CLI effort. |
 | `transcript.ts` | Compile the current system prompt, tool declarations, history and prompt without I/O. Move a turn's results before its steers. Use the same ID table on both sides of every result. |
 | `turn.ts` | Reduce partial SDK messages. Publish prose as it arrives. Hold the rest of the message from its first tool block until the entire batch passes validation. |
 | `run.ts` | Own the account gate, MCP server, child lifetime, deadline, and turn publication. |
