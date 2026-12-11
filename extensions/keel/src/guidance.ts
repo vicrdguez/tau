@@ -4,6 +4,7 @@ import { prose } from "tau";
 import { AgentDoc, defineTool, type Extension } from "tau/durable";
 import { obj, str } from "tau/schema";
 import { isDesignerEntry } from "./roles.ts";
+import { toolPrompts } from "./tool-prompts.ts";
 import {
 	type GuidanceKind as Kind,
 	type Role,
@@ -158,6 +159,7 @@ function tool(kind: Kind) {
 	return defineTool({
 		name: kind,
 		description: `Read a ${kind} by name.`,
+		...toolPrompts[kind],
 		parameters: obj({ name: str({ minLength: 1 }) }),
 		callers: ["model"],
 		replay: "safe",
