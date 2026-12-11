@@ -362,7 +362,7 @@ test("relative workflow selection keeps the prompt built-ins and describes only 
 	}
 });
 
-test("the prompt reads the current AGENTS.md only from the agent working directory", async (t) => {
+test("the prompt shows the agent working directory and reads only its current AGENTS.md", async (t) => {
 	const home = await newHome();
 	const cwd = join(home, "worktree");
 	const model = { provider: "faux", modelId: "a" };
@@ -397,8 +397,13 @@ test("the prompt reads the current AGENTS.md only from the agent working directo
 		assert.equal(seen.length, count + 1);
 		return currentPrompt();
 	};
-	assert.doesNotMatch(await prompt(noCwd, "no cwd"), /AGENTS\.md/);
-	assert.doesNotMatch(await prompt(worktree, "missing file"), /AGENTS\.md/);
+	assert.doesNotMatch(await prompt(noCwd, "no cwd"), /<cwd>|AGENTS\.md/);
+	const withoutFile = await prompt(worktree, "missing file");
+	assert.doesNotMatch(withoutFile, /AGENTS\.md/);
+	assert.ok(
+		withoutFile.includes(`</rules>\n\n<cwd>\n${cwd}\n</cwd>\n\n<codemode>`),
+		withoutFile,
+	);
 
 	await writeFile(file, "Use the worktree checkout.\n");
 	const local = await prompt(worktree, "file written");

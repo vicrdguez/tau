@@ -1,6 +1,7 @@
 # System prompt failure modes
 
 - The model receives no Tau preamble, or the base prompt follows codemode, `AGENTS.md`, an extension section, or agent instructions.
+- The base prompt omits the agent's `cwd`, uses the project root instead of its worktree, or puts `<cwd>` anywhere other than after `</rules>`. An agent without a working directory receives a `<cwd>` block.
 - A tool snippet or rule appears for a tool not offered to the model, or is missing for a documented tool that is offered. An empty tools list omits `(none)`.
 - The bash file-operations rule appears when the agent has a `grep`, `find`, or `ls` tool, or is missing when bash is offered without any of those tools.
 - A general rule is missing, or the tool rules are not deduplicated and ordered by the offered tools.

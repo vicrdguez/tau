@@ -91,6 +91,7 @@ const SystemPrompt = defineExtension({
 					"<rules>",
 					...[...rules].map((rule) => `- ${rule}`),
 					"</rules>",
+					...(agent.cwd ? ["", "<cwd>", agent.cwd, "</cwd>"] : []),
 				].join("\n");
 			},
 		},
