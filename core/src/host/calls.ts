@@ -45,7 +45,7 @@ import {
 	namedBlocks,
 	snapshotId,
 } from "./attachments.js";
-import type { Catalogue } from "./catalogue.js";
+import { type Catalogue, withRequiredBuiltIns } from "./catalogue.js";
 import {
 	decodeCursor,
 	encodeCursor,
@@ -368,7 +368,7 @@ export const calls: Readonly<Record<string, Call>> = {
 					const created = await tx.createConversation({
 						ownership: { kind: "ownerless" },
 					});
-					await configure(tx, created.id, { cwd, model });
+					await configure(tx, created.id, withRequiredBuiltIns({ cwd, model }));
 					return created.id;
 				}, context);
 				return { result: { conversation } };
@@ -404,7 +404,11 @@ export const calls: Readonly<Record<string, Call>> = {
 					ownership: { kind: "ownerless" },
 				});
 				const change = typeof entry === "function" ? await entry(tx) : entry;
-				await configure(tx, created.id, { cwd, ...change });
+				await configure(
+					tx,
+					created.id,
+					withRequiredBuiltIns({ cwd, ...change }),
+				);
 				return { result: { conversation: created.id } };
 			}, context);
 		},

@@ -5,9 +5,6 @@ import { type TestContext, test } from "node:test";
 import { conversationName, decision, setConversationName } from "tau";
 import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
-	AgentsMd,
-	Codemode,
-	CodingTools,
 	createRegistry,
 	defineExtension,
 	defineTool,
@@ -17,6 +14,7 @@ import {
 } from "tau/durable";
 import { obj } from "tau/schema";
 import {
+	builtInExtensions,
 	createModels,
 	type FauxResponseStep,
 	fauxAnswer,
@@ -84,7 +82,7 @@ async function setup(t: TestContext, cwd = process.cwd()) {
 			}),
 		],
 	});
-	for (const e of [AgentsMd, Codemode, CodingTools, extension, extra, web])
+	for (const e of [...builtInExtensions, extension, extra, web])
 		registry.install(e);
 	const [designer, first, second, judge, challenger] = [
 		"desk-test",
@@ -205,6 +203,7 @@ function closed(call: ModelCall, judge = false) {
 		judge ? "bash" : "judge",
 	])
 		assert.ok(!names.includes(tool), names.join(", "));
+	return names;
 }
 
 const body = (call: ModelCall) =>
@@ -224,14 +223,15 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	const cwd = await checkedRepo(t);
 	await writeFile(join(cwd, "AGENTS.md"), "Respect the library catalog.\n");
 	const s = await setup(t, cwd);
-	const prompts: (string | null)[][] = [];
+	const prompts: { prompt: string; judge: boolean; names: string[] }[] = [];
 	const checkClosed = (c: ModelCall, judge = false) => {
-		closed(c, judge);
-		prompts.push(
-			c.messages.flatMap((m) =>
+		const names = closed(c, judge);
+		const prompt = c.messages
+			.flatMap((m) =>
 				m.role === "system" ? Object.values(m.sections ?? {}) : [],
-			),
-		);
+			)
+			.join("\n\n");
+		prompts.push({ prompt, judge, names });
 	};
 	await s.commit((tx) => setConversationName(tx, s.root.id, "🌱".repeat(80)));
 	const first = latch<void>(),
@@ -346,8 +346,24 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 	assert.ok((await s.review()).text.endsWith(next));
 	assert.equal(challenges, 1);
 	assert.equal(prompts.length, 4);
-	for (const prompt of prompts)
-		assert.match(prompt.join("\n"), /Respect the library catalog\./);
+	for (const { prompt, judge, names } of prompts) {
+		assert.ok(names.includes("codemode"), names.join(", "));
+		assert.match(prompt, /^You are a coding assistant running inside Tau,/);
+		assert.match(
+			prompt,
+			/<\/rules>[\s\S]*<agents-md>[\s\S]*Respect the library catalog\./,
+		);
+		if (judge) {
+			assert.match(
+				prompt,
+				/<tools>\n- read: Read file contents\n- codemode: Run JavaScript that calls other tools\nAdditional tools may be available\.\n<\/tools>/,
+			);
+			assert.match(
+				prompt,
+				/<rules>\n- Use read to examine files instead of cat or sed\.\n- Use codemode to batch independent tool calls \(Promise\.allSettled\), chain them, or filter large output, instead of many separate calls\.\n- Be concise in your responses\n- Show file paths clearly when working with files\n<\/rules>/,
+			);
+		}
+	}
 });
 
 for (const all of [false, true])

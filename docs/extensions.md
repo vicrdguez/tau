@@ -71,21 +71,21 @@ Clients can select a model as `providerId/modelId` without adding the extension 
 
 ## Agent selection
 
-The project default contains the built-in `coding-tools`, `codemode`, and `agents-md` extensions and available project extensions without `entry`. A workflow is not part of the default.
+The project default contains the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and available project extensions without `entry`. A workflow is not part of the default.
 
 | Agent selection | Extensions received |
 | --- | --- |
 | No selection | Project default |
-| Open role with `{ add, remove }` | Project default adjusted by the role |
-| Closed role with an exact list | Exactly the listed extensions |
+| Open role with `{ add, remove }` | Project default adjusted by the role, keeping `system-prompt`, `codemode`, and `agents-md` |
+| Closed role with an exact list | The listed extensions plus `system-prompt`, `codemode`, and `agents-md` |
 
 An open role follows changes to the default on its next model request. An in-flight request keeps its selection. A closed role does not acquire extensions added to the project.
 
 If a role must exclude particular tools, select both its extensions and tools exactly. An open role must remove the other roles' tools from its own extension by name. A prompt section must check its intended audience because a tool filter does not hide sections.
 
-`agents-md` reads `AGENTS.md` from the agent's working directory when rendering its system prompt. It does not search parent directories. For a closed role to receive the section, list `AgentsMd` from `tau/durable` in its extensions.
+Tau gives every new agent a base system prompt with an introduction, snippets and rules for the built-in coding tools offered to the model, and general response rules. The base prompt comes before other sections and role instructions. Tau also includes `AGENTS.md` from the agent's working directory if present. It does not search parent directories.
 
-A closed role gets codemode only if it lists `Codemode` from `tau/durable` in its extensions and all of `Codemode.tools` in its tools. Listing only the `codemode` tool leaves `models.classify` unavailable inside scripts.
+Tau keeps the `codemode` tool and its nested model tools in every agent's tool selection, including closed roles. Closed roles still choose which coding tools (`read`, `bash`, `edit`, and `write`) to offer.
 
 ### Decision models in codemode
 
@@ -520,7 +520,7 @@ flowchart TB
 
 To install an extension from another repository:
 
-1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not `coding-tools`, `codemode`, or `agents-md`.
+1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not `system-prompt`, `coding-tools`, `codemode`, or `agents-md`.
 2. Place or symlink the extension folder at `~/.tau/extensions/<name>/`, with `index.ts` and its dependencies at the folder root.
 
 To install a sample from this repository:

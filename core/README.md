@@ -66,7 +66,6 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Agent` | type | `@earendil-works/pi-durable` |
 | `AgentChange` | type | `@earendil-works/pi-durable` |
 | `AgentDoc` | value | `@earendil-works/pi-durable` |
-| `AgentsMd` | value | `../host/catalogue.js` |
 | `Codemode` | value | `../host/catalogue.js` |
 | `CodingTools` | value | `@earendil-works/pi-durable/tools` |
 | `Conversation` | type | `@earendil-works/pi-durable` |
@@ -152,6 +151,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `AnswerResult` | type | `../store/testing.js` |
 | `FauxResponseStep` | type | `@earendil-works/pi-ai/providers/faux` |
 | `Store` | type | `../store/testing.js` |
+| `builtInExtensions` | value | `../host/catalogue.js` |
 | `createModels` | value | `@earendil-works/pi-ai/models` |
 | `fauxAnswer` | value | `../store/testing.js` |
 | `fauxAssistantMessage` | value | `@earendil-works/pi-ai/providers/faux` |

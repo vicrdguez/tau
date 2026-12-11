@@ -2,17 +2,107 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MutableModels, Provider } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { defineExtension, type Extension } from "@earendil-works/pi-durable";
+import {
+	type AgentChange,
+	defineExtension,
+	type Extension,
+	type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionModule } from "./index.js";
 import type { Options } from "./options.js";
 
+const toolGuidance = new Map<
+	string,
+	{
+		snippet: string;
+		rules?: readonly string[];
+	}
+>([
+	[
+		"read",
+		{
+			snippet: "Read file contents",
+			rules: ["Use read to examine files instead of cat or sed."],
+		},
+	],
+	["bash", { snippet: "Execute bash commands (ls, grep, find, etc.)" }],
+	[
+		"edit",
+		{
+			snippet:
+				"Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+			rules: [
+				"Use edit for targeted changes. Batch changes to one file in a single call.",
+				"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+			],
+		},
+	],
+	[
+		"write",
+		{
+			snippet: "Create or overwrite files",
+			rules: ["Use write only for new files or complete rewrites."],
+		},
+	],
+	[
+		"codemode",
+		{
+			snippet: "Run JavaScript that calls other tools",
+			rules: [
+				"Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+			],
+		},
+	],
+]);
+
+const SystemPrompt = defineExtension({
+	name: "system-prompt",
+	sections: [
+		{
+			key: "system-prompt",
+			tag: false,
+			render({ agent }) {
+				const names = new Set(agent.tools.map(({ name }) => name));
+				const snippets = [...names].flatMap((name) => {
+					const tool = toolGuidance.get(name);
+					return tool ? [`- ${name}: ${tool.snippet}`] : [];
+				});
+				const rules = new Set<string>();
+				if (
+					names.has("bash") &&
+					!["grep", "find", "ls"].some((name) => names.has(name))
+				)
+					rules.add("Use bash for file operations like ls, rg, find");
+				for (const name of names)
+					for (const rule of toolGuidance.get(name)?.rules ?? [])
+						rules.add(rule);
+				rules.add("Be concise in your responses");
+				rules.add("Show file paths clearly when working with files");
+				return [
+					"You are a coding assistant running inside Tau, an agent host. Help users inspect files, run commands, and modify code.",
+					"",
+					"<tools>",
+					...(snippets.length > 0 ? snippets : ["(none)"]),
+					"Additional tools may be available.",
+					"</tools>",
+					"",
+					"<rules>",
+					...[...rules].map((rule) => `- ${rule}`),
+					"</rules>",
+					...(agent.cwd ? ["", "<cwd>", agent.cwd, "</cwd>"] : []),
+				].join("\n");
+			},
+		},
+	],
+});
+
 export const Codemode = createCodemodeExtension({
 	sandbox: new CodemodeSandbox(),
 });
 
-export const AgentsMd = defineExtension({
+const AgentsMd = defineExtension({
 	name: "agents-md",
 	sections: [
 		{
@@ -33,10 +123,62 @@ export const AgentsMd = defineExtension({
 });
 
 export const builtInExtensions: readonly Extension[] = [
+	SystemPrompt,
 	CodingTools,
 	Codemode,
 	AgentsMd,
 ];
+
+const requiredExtensions = [SystemPrompt, Codemode, AgentsMd];
+const requiredTools = Codemode.tools ?? [];
+
+function withoutNames<T extends { readonly name: string }>(
+	items: readonly T[],
+	excluded: readonly { readonly name: string }[],
+): T[] {
+	return items.filter(
+		({ name }) => !excluded.some((item) => item.name === name),
+	);
+}
+
+function keepCodemodeTools<
+	Edit extends { readonly remove?: readonly ToolRegistration[] },
+>(
+	selection: readonly ToolRegistration[] | Edit,
+): readonly ToolRegistration[] | Edit {
+	if ("length" in selection)
+		return [...selection, ...withoutNames(requiredTools, selection)];
+	return selection.remove === undefined
+		? selection
+		: { ...selection, remove: withoutNames(selection.remove, requiredTools) };
+}
+
+export function withRequiredBuiltIns(change: AgentChange): AgentChange {
+	const { extensions, tools, modelTools } = change;
+	let selected = extensions;
+	if (extensions != null) {
+		if ("length" in extensions) {
+			selected = [
+				SystemPrompt,
+				...withoutNames([Codemode, AgentsMd], extensions),
+				...withoutNames(extensions, [SystemPrompt]),
+			];
+		} else if (extensions.remove !== undefined) {
+			selected = {
+				...extensions,
+				remove: withoutNames(extensions.remove, requiredExtensions),
+			};
+		}
+	}
+	return {
+		...change,
+		...(selected === undefined ? {} : { extensions: selected }),
+		...(tools == null ? {} : { tools: keepCodemodeTools(tools) }),
+		...(modelTools == null
+			? {}
+			: { modelTools: keepCodemodeTools(modelTools) }),
+	};
+}
 
 export type Loaded = {
 	readonly module: ExtensionModule;

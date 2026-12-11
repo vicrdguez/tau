@@ -42,9 +42,10 @@ test("the root exports the extension functions and helpers", async () => {
 	assert.equal("answer" in root, false);
 });
 
-test("the testing entry exports store fixtures and the pi-ai test names", async () => {
+test("the testing entry exports built-ins, store fixtures, and the pi-ai test names", async () => {
 	const testing = await import("tau/testing");
 	assert.deepEqual(Object.keys(testing).sort(), [
+		"builtInExtensions",
 		"createModels",
 		"fauxAnswer",
 		"fauxAssistantMessage",

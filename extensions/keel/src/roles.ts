@@ -1,11 +1,5 @@
 import { modelChoice, prose, type RoleSettings } from "tau";
-import {
-	type AgentDoc,
-	AgentsMd,
-	Codemode,
-	CodingTools,
-	type Extension,
-} from "tau/durable";
+import { type AgentDoc, CodingTools, type Extension } from "tau/durable";
 import { body } from "./guidance.ts";
 import type { JudgeOption, KeelOptions, SeatModel } from "./options.ts";
 import { type Role, toolRoles } from "./work.ts";
@@ -58,18 +52,11 @@ export function settings(
 		keel = extension.tools ?? [];
 	const selection = closed
 		? {
-				extensions: [
-					CodingTools,
-					...(role === "judge" ? [] : [Codemode]),
-					AgentsMd,
-					extension,
-					...(web ? [web] : []),
-				],
+				extensions: [CodingTools, extension, ...(web ? [web] : [])],
 				tools: [
 					...coding.filter(
 						(t) => t.name === "read" || (role !== "judge" && t.name === "bash"),
 					),
-					...(role === "judge" ? [] : (Codemode.tools ?? [])),
 					...keel.filter((t) => permitted(t.name)),
 					...(web?.tools ?? []),
 				],
