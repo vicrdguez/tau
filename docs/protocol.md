@@ -178,7 +178,7 @@ sequenceDiagram
 
 The path and reply header identify protocol version 1. Clients ignore fields they do not know and display unknown refusal codes as refusals. The server rejects unknown request fields with `bad_request`.
 
-Tau uses pi-durable 1.8.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
+Tau uses pi-durable 1.10.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
 
 The following shapes are the JSON records sent by the host. JSON values can be objects, arrays, strings, numbers, booleans, or null.
 
