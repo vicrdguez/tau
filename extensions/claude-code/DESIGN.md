@@ -92,7 +92,7 @@ The provider needs the conversation's working directory with each request. Then 
 
 1. In `pi-ai`, add an optional working directory to the stream options. Providers that run a local agent use it. HTTP providers ignore it.
 2. In `pi-durable`, fill that option from the conversation's agent `cwd` in the request phase. The harness already resolves that value for the tool environment.
-3. In Tau, upgrade to the `pi-ai` and `pi-durable` release that contains both changes. Tau uses 1.8.0, which does not pass the directory.
+3. In Tau, upgrade to the `pi-ai` and `pi-durable` release that contains both changes. Tau uses 1.10.0, which does not pass the directory.
 4. In this provider, start Claude Code in the passed directory when it is present and keep `tau-work` as the fallback. Remove the instruction.
 
 After the fix, Claude Code stores kept sessions under the project's folder in `<config>/projects/`. They then appear in that project's `claude --resume` list.

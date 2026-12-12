@@ -2,7 +2,7 @@
 
 Tau runs a durable agent on a server so you can leave, reconnect elsewhere, and continue delegated work. It records events and requests for human decisions. A client connects to inspect and direct that work.
 
-The core is the `tau` package, built on pi-durable 1.8.0. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
+The core is the `tau` package, built on pi-durable 1.10.0. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
 
 ## Core layers
 
