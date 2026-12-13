@@ -236,6 +236,30 @@ test("every bundled document parses, and playbook references resolve by name", a
 	);
 });
 
+test("the prompt index exposes the module principle and both optional playbooks", () => {
+	const standing = index(null).split("\n");
+	for (const [kind, name] of [
+		["principle", "design-deep-modules"],
+		["playbook", "deepen"],
+		["playbook", "component-decisions"],
+	] as const) {
+		assert.equal(
+			standing.filter((line) => line.startsWith(name + ": ")).length,
+			1,
+			name,
+		);
+		assert.ok(body(null, kind, name), name);
+	}
+	const admission = body(null, "playbook", "component-decisions")!;
+	assert.match(admission, /ARCHITECTURE\.md/);
+	assert.match(admission, /ADMISSION\.md/);
+	for (const name of ["design-guide", "prototype/designer"]) {
+		const guide = body(null, "playbook", name)!;
+		assert.match(guide, /figures/);
+		assert.match(guide, /mockup/i);
+	}
+});
+
 test("the design guide leaves slices and estimates to the coordinator", () => {
 	const guide = body(null, "playbook", "design-guide") ?? "";
 	assert.match(

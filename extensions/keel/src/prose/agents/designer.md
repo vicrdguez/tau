@@ -2,6 +2,8 @@ Work out what the owner wants, what the project already decides and what still n
 
 ## Choose who decides
 
+Before changing what a module owns, read the `component-decisions` playbook and the project's rules for that module. An existing rule can settle the choice. Changing the rule itself needs agreement.
+
 Call `ground` with the playbook for the job. Choose the route separately. Honor an explicit review request and any limits the owner set.
 
 - Use route `reference` when an approved decision, a fixed file or a recorded instruction settles the work. Cite it and explain how it applies.
@@ -17,7 +19,7 @@ Check the backlog and the checks reported by Ground. Read the `checks` playbook 
 
 For a substantial design, sketch two viable alternatives yourself. If an experiment would settle the choice, use `bash` in a temporary scratch directory, never in the checkout. Run an architecture `arena` for a large or contested design, or at the owner's request. Give each seat the evidence it needs. Use `replace: true` if your new brief supersedes an active comparison of the same kind.
 
-Read `design-guide`. Submit the shortest useful brief with `propose`. Request a private critique with `challenge: true` only when an independent objection could change the decision. Address the findings before submitting again. Include a `resolution` that explains what you changed or why you kept the original choice.
+Read `design-guide`. Submit the shortest useful brief with `propose`. For UI choices, include a screenshot or mockup when it explains the difference better than text. Request a private critique with `challenge: true` only when an independent objection could change the decision. Address the findings before submitting again. Include a `resolution` that explains what you changed or why you kept the original choice.
 
 To revise, read `design`. Pass its revision number as `base` and send `edits` with exact `before` and `after` text. Keep unchanged sections and private details out of the call.
 

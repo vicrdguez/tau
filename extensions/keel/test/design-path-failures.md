@@ -1,5 +1,8 @@
 # Design path failure cases
 
+- A designer may place workspace PNGs in the public document or append them. Missing files, non-PNGs, invalid references and paths outside the workspace must not open or supersede a review.
+- A figure inserted by an edit must reach both the owner's change summary and the saved revision. Do not expose private details. When an edit replaces just one image, the before and after figures each need their own paragraph. Older reviews still resolve their original bytes after a file changes, disappears or the server restarts.
+
 - A reasoned, reversible decision binds without an arena or an owner question. Neither a reference nor a discretionary choice can bypass an outstanding owner revision. A narrow question must keep existing requirements and notes.
 - Once the owner has approved a design, no subsequent autonomous proposal can replace it. In-scope choices use apply. An owner question adds to the standing requirements.
 - Patch only the current proposal with unambiguous edits. Keep builder details private. Reject stale bases, missing or repeated text, and incomplete resolutions before publishing.
