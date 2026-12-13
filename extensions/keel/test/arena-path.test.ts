@@ -688,6 +688,7 @@ test("explore fans out more than eight tasks on one model, retries only the fail
 	const allEntered = latch<void>();
 	const release = latch<void>();
 	const calls: number[] = [];
+	const retryPrompts: string[] = [];
 	const explore = async (c: ModelCall) => {
 		const text = body(c);
 		if (text.includes("Independent question.")) {
@@ -697,6 +698,7 @@ test("explore fans out more than eight tasks on one model, retries only the fail
 		const i = Number(/Explore angle (\d+)\./.exec(text)?.[1]);
 		assert.ok(Number.isInteger(i));
 		const retry = calls.includes(i);
+		if (retry) retryPrompts.push(text);
 		calls.push(i);
 		if (calls.length === tasks.length) allEntered.resolve();
 		await release.promise;
@@ -723,6 +725,9 @@ test("explore fans out more than eight tasks on one model, retries only the fail
 	}
 	await s.settle();
 	const w = (await s.work())!;
+	assert.equal(retryPrompts.length, 1);
+	assert.match(retryPrompts[0]!, /Explore angle 3\./);
+	assert.match(retryPrompts[0]!, /Invalid request/);
 	assert.equal(w.agents.length, 12);
 	assert.equal(w.arenas?.length, 2);
 	assert.deepEqual(
