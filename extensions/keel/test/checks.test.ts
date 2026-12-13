@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { readChecks } from "../src/checks.ts";
+import { parseChecks, readChecks } from "../src/checks.ts";
 import { nodeExec, readRepo } from "../src/repo/index.ts";
 import { tempRepo } from "./fixtures/repo.ts";
 import { git, writeFiles } from "./repo/fixture.ts";
@@ -10,6 +10,39 @@ import { git, writeFiles } from "./repo/fixture.ts";
 const manifest = ".keel/checks.json";
 const check = { id: "test", argv: ["test", ""], timeoutMs: 1 };
 const checks = [check, { id: "lint", argv: ["lint"], timeoutMs: 2147483647 }];
+test("inputs are nonempty literal repository paths", () => {
+	const parse = (inputs: unknown) =>
+		parseChecks(JSON.stringify([{ ...check, inputs }]));
+	const valid = ["Cargo.lock", "crates/", "dir with spaces/code.rs"];
+	assert.deepEqual(parse(valid), [{ ...check, inputs: valid }]);
+	for (const inputs of [
+		[],
+		null,
+		"book",
+		[1],
+		...[
+			"",
+			" ",
+			"/",
+			"/tmp",
+			"C:/dir",
+			".",
+			"..",
+			"a/../b",
+			"./src",
+			"a//b",
+			"a//",
+			"dir\\file",
+			"a\0b",
+			"a\nb",
+			"a*",
+			"a?",
+			"[ab]",
+		].map((p) => [p]),
+	])
+		assert.ok("invalid" in parse(inputs), JSON.stringify(inputs));
+});
+
 async function committed(root: string) {
 	git(root, "add", ".keel");
 	git(root, "commit", "-m", "project policy");

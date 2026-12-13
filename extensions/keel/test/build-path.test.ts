@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -1525,6 +1525,68 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
 });
+test("full verification runs only carried checks on the exact head and blocks tracked writes", {
+	timeout: 30000,
+}, async (t) => {
+	const s = await setup(t);
+	const scoped = join(s.root, "scoped-runs");
+	const always = s.counter;
+	const flag = join(s.root, "mutate");
+	const spec = (id: string, log: string) => ({
+		id,
+		argv: [
+			"sh",
+			"-c",
+			'git rev-parse HEAD >> "$1"; if test -f "$2"; then echo dirty > book; fi',
+			"check",
+			log,
+			flag,
+		],
+		timeoutMs: 5000,
+	});
+	await writeFiles(s.root, {
+		".keel/checks.json": JSON.stringify([
+			{ ...spec("rust", scoped), inputs: ["book"] },
+			spec("always", always),
+		]),
+	});
+	git(s.root, "commit", "-am", "declare inputs");
+	await s.begin();
+	const { tree } = await s.assign("Edit book");
+	await writeFiles(tree.path, { book: "edition two" });
+	git(tree.path, "commit", "-am", "edit");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	const first = (await s.build()).head;
+	s.providers.worker!.setResponses([idle]);
+	await s.coord("assign", { task: "Add notes" });
+	const next = (await s.build()).workers.w2!.worktree!;
+	await writeFiles(next.path, { notes: "commentary" });
+	git(next.path, "add", "notes");
+	git(next.path, "commit", "-m", "notes");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w2" });
+	const final = (await s.build()).head;
+	assert.notEqual(first, final);
+	assert.equal(await readFile(scoped, "utf8"), first + "\n");
+	assert.equal(await readFile(always, "utf8"), first + "\n" + final + "\n");
+	await writeFiles(s.root, { mutate: "yes" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.match(await s.messages((await s.build()).coordinator), /book/);
+	assert.equal(await readFile(scoped, "utf8"), first + "\n" + final + "\n");
+	assert.equal(await readFile(always, "utf8"), first + "\n" + final + "\n");
+	await unlink(flag);
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "handover");
+	assert.equal(
+		await readFile(scoped, "utf8"),
+		first + "\n" + final + "\n" + final + "\n",
+	);
+});
+
 async function mergedBook(t: TestContext, sqlite = false) {
 	const s = await setup(t, true, sqlite);
 	await s.begin();

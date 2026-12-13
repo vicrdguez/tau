@@ -24,6 +24,10 @@ export async function merge(j: Job, b: Build, label: string) {
 						expected: b.head,
 						item: r.sha,
 						checks: b.checks,
+						pin: b.trunk,
+						...(b.receipts &&
+							!b.takeTrunk &&
+							b.checks.some((c) => c.inputs) && { previous: b.receipts }),
 						message: `Merge ${label}`,
 					};
 				case "dirty":
