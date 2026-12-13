@@ -128,7 +128,7 @@ export type Event =
 	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
 	| { kind: "blocked"; procedure: Procedure; reason: string }
-	| { kind: "cleaned"; kept: readonly string[] };
+	| { kind: "cleaned"; kept: readonly string[]; publication?: string };
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type DeskMessage =
 	| Of<
@@ -361,7 +361,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		} else if (e.kind === "cleaned")
 			actions.push({
 				do: "emit",
-				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.`,
+				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${e.publication ? ` ${e.publication}` : ""}`,
 			});
 		else if (
 			"stamp" in e ||
