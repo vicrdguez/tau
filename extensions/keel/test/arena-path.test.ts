@@ -323,9 +323,23 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 			return fauxAssistantMessage("The book menu is hidden on mobile.");
 		},
 	]);
-	await s.submit(call("propose", { document: proposal }), idle);
+	await s.submit(
+		call("propose", { document: proposal, challenge: true }),
+		idle,
+	);
+	await s.settle();
+	assert.equal((await s.work())?.asked.design, undefined);
+	assert.match(await s.transcript(), /The book menu is hidden on mobile/);
+	const next = "# Export\nShow the menu on mobile.";
+	await s.submit(
+		call("propose", {
+			document: next,
+			resolution: "Moved the menu above the fold.",
+		}),
+	);
 	await s.settle();
 	const review = await s.review();
+	assert.match(review.text, /Moved the menu above the fold/);
 	assert.equal(
 		await conversationName(s.h, (await s.work())!.agents.at(-1)!, ctx),
 		`challenger · ${"🌱".repeat(66)}…`,
@@ -334,16 +348,8 @@ test("closed seats run in parallel and only lettered candidates reach the judge 
 		review.text,
 		/architecture.*designer.*first-test.*second-test.*pick B/i,
 	);
-	assert.ok(
-		review.text.endsWith(
-			`Challenger\nThe book menu is hidden on mobile.\n\n${proposal}`,
-		),
-	);
-	assert.match(await s.transcript(), /The book menu is hidden on mobile/);
-	const next = "# Export\nShow the menu on mobile.";
-	await s.submit(call("propose", { document: next }));
-	await s.settle();
-	assert.ok((await s.review()).text.endsWith(next));
+	assert.ok(review.text.endsWith(next));
+	assert.doesNotMatch(review.text, /The book menu is hidden on mobile/);
 	assert.equal(challenges, 1);
 	assert.equal(prompts.length, 4);
 	for (const { prompt, judge, names } of prompts) {
@@ -542,12 +548,33 @@ test("the arena tool refuses unconfigured kinds and incompatible inputs", async 
 	assert.equal((await s.work())?.agents.length, 0);
 });
 
-test("gathering delivers separate answers without a judge and does not unlock a feature proposal", async (t) => {
+test("a designer can request a private challenge without an arena", async (t) => {
 	const s = await setup(t);
-	await s.submit(ground, call("propose", { document: proposal }), idle);
+	s.challenger.setResponses([fauxAssistantMessage("Explain the fallback.")]);
+	await s.submit(
+		ground,
+		call("propose", { document: proposal, challenge: true }),
+		idle,
+	);
 	await s.settle();
-	assert.match(await s.transcript(), /architecture arena.*before proposing/i);
 	assert.equal((await s.work())?.asked.design, undefined);
+	assert.match(await s.transcript(), /Explain the fallback/);
+	const base = (await s.work())!.design.pending!.proposal;
+	await s.submit(
+		call("propose", {
+			base,
+			resolution: "The existing action is the fallback.",
+		}),
+	);
+	await s.settle();
+	assert.ok((await s.review()).text.endsWith(proposal));
+	assert.equal((await s.review()).title, "Export books · review 1");
+});
+
+test("gathering delivers separate answers without a judge and a feature can proceed without architecture", async (t) => {
+	const s = await setup(t);
+	await s.submit(ground, idle);
+	await s.settle();
 	s.first.setResponses([
 		(c) => {
 			assert.match(body(c), /Trace the renderer/);
@@ -575,7 +602,7 @@ test("gathering delivers separate answers without a judge and does not unlock a 
 	await s.settle();
 	const w = (await s.work())!;
 	assert.equal(w.agents.length, 2);
-	assert.equal(w.asked.design, undefined);
+	assert.ok(w.asked.design);
 	const item = await s.commit((tx) => tx.entry(ArenaEntry, w.arenas![0]!));
 	assert.equal(item?.data.judgement, null);
 	assert.deepEqual(
@@ -670,11 +697,17 @@ test("several design arenas can run together; every one informs a single challen
 			return fauxAssistantMessage("Both decisions need a fallback.");
 		},
 	]);
-	await s.submit(call("propose", { document: proposal }), idle);
+	await s.submit(
+		call("propose", { document: proposal, challenge: true }),
+		idle,
+	);
 	await s.settle();
-	assert.ok((await s.review()).text.endsWith(proposal));
+	assert.equal((await s.work())?.asked.design, undefined);
 	const next = "A revised export design.";
-	await s.submit(call("propose", { document: next }), idle);
+	await s.submit(
+		call("propose", { document: next, resolution: "Added fallback actions." }),
+		idle,
+	);
 	await s.settle();
 	assert.ok((await s.review()).text.endsWith(next));
 	assert.equal(challenges, 1);
@@ -797,6 +830,54 @@ test("an architecture arena can run on reference, on either side of switching th
 	const w = (await s.work())!;
 	assert.equal(w.design.bindings.at(-1)?.route, "reference");
 	assert.equal(w.asked.design, undefined);
+});
+
+test("the lead can replace a stalled comparison without closing the work", {
+	timeout: 5000,
+}, async (t) => {
+	const s = await setup(t);
+	const entered = latch<void>();
+	const aborted = latch<void>();
+	s.first.setResponses([
+		(_, options) => {
+			entered.resolve();
+			return new Promise((resolve) =>
+				options!.signal!.addEventListener(
+					"abort",
+					() => {
+						aborted.resolve();
+						resolve(fauxAssistantMessage("Obsolete reply."));
+					},
+					{ once: true },
+				),
+			);
+		},
+		fauxAssistantMessage("Current evidence."),
+	]);
+	await (
+		await s.submit(
+			ground,
+			call("arena", { kind: "explore", task: "Read the old file." }),
+			idle,
+		)
+	).wait(ctx);
+	await entered.promise;
+	await (
+		await s.submit(
+			call("arena", {
+				kind: "explore",
+				task: "Read the new file.",
+				replace: true,
+			}),
+			idle,
+			idle,
+		)
+	).wait(ctx);
+	await aborted.promise;
+	await s.settle();
+	assert.equal((await s.work())?.arenas?.length, 1);
+	assert.match(await s.transcript(), /Current evidence/);
+	assert.doesNotMatch(await s.transcript(), /Obsolete reply/);
 });
 
 test("owner cancellation aborts every running arena; none can complete", {

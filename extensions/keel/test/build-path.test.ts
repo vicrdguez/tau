@@ -997,6 +997,51 @@ const upload = async (s: Scenario, file = checksFile) => {
 	await s.settle();
 };
 
+test("the designer can add, but not replace, checks pinned for this build", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("ground", { name: "Book", playbook: "feature", route: "precedent" }),
+		idle,
+	);
+	await s.settle();
+	assert.match(JSON.stringify(await s.toolReplies("ground")), /book-proof/);
+	const extra = {
+		id: "go",
+		argv: ["sh", "-c", "test -f book"],
+		timeoutMs: 5000,
+	};
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("checks", {
+			file: JSON.stringify([{ ...extra, id: "book-proof" }]),
+			extend: true,
+		}),
+		idle,
+	);
+	await s.settle();
+	assert.match(
+		(await s.toolReplies("checks"))[0]!.text,
+		/override pinned check/,
+	);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("checks", { file: JSON.stringify([extra]), extend: true }),
+		call("propose", { document: "Build the book." }),
+	);
+	await s.settle();
+	assert.match((await s.opened("design")).text, /go/);
+	s.providers.coordinator!.setResponses([idle]);
+	await s.choice("design", "approve");
+	assert.deepEqual(
+		(await s.build()).checks.map((c) => c.id),
+		["book-proof", "go"],
+	);
+});
+
 test("invalid JSON and invalid manifest format are refused without recording checks", async (t) => {
 	const s = await setup(t, false);
 	const before = await s.work();
@@ -1505,13 +1550,15 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.deepEqual(basis.split("\n\n"), [
 		`# ${name} · hand-over`,
 		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
+		"## Coordinator's report",
+		report,
+		"## Decisions",
 		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
+		"Accept to publish this exact commit on a dedicated branch and open a pull request to main if origin is on GitHub. Keel never merges the pull request.",
 		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A\n- explore by designer · explorer (worker/${s.providers.worker!.getModel().id}) · answers only`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
-		"## Coordinator's report",
-		report,
 	]);
 	const closing = await holdRoles(t, s, b.coordinator, round.id);
 	try {
@@ -1537,7 +1584,7 @@ test("full verification runs only carried checks on the exact head and blocks tr
 		argv: [
 			"sh",
 			"-c",
-			'git rev-parse HEAD >> "$1"; if test -f "$2"; then echo dirty > book; fi',
+			'git rev-parse HEAD | tee -a "$1"; if test -f "$2"; then echo dirty > book; fi',
 			"check",
 			log,
 			flag,
@@ -1581,6 +1628,11 @@ test("full verification runs only carried checks on the exact head and blocks tr
 	s.providers.verifier!.setResponses([pass]);
 	await s.coord("finish", { report });
 	assert.equal((await s.work()).delivery.at, "handover");
+	const receipt = (await s.build()).receipts!.reports.find(
+		(r) => r.id === "rust",
+	)!;
+	assert.equal(receipt.reusedFrom, undefined);
+	assert.equal(receipt.tail.trim(), final);
 	assert.equal(
 		await readFile(scoped, "utf8"),
 		first + "\n" + final + "\n" + final + "\n",
@@ -1851,6 +1903,58 @@ test("interrupted merge phases reuse the verifier, proof, and Git update", async
 		2,
 	);
 });
+test("a changed binding returns the stale attempt and keeps the old merge unpublished", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const b = await s.build();
+	const { tree } = await s.assign("Edit page one.");
+	await writeFiles(tree.path, { book: "first change" });
+	git(tree.path, "commit", "-am", "edit");
+	const entered = latch<void>(),
+		release = latch<void>();
+	s.providers.verifier!.setResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return call("verdict", {
+				outcome: "pass",
+				text: "Checked only page one.",
+			});
+		},
+		idle,
+	]);
+	await s.coord("merge", { worker: "w1" }, false);
+	await entered.promise;
+	try {
+		await (
+			await s.send(
+				s.desk.id,
+				"designer",
+				call("ground", {
+					name: "Edit",
+					playbook: "feature",
+					route: "reference",
+					reference: "git:" + b.head + ":book",
+				}),
+				call("propose", { document: "Also check the index." }),
+			)
+		).wait(ctx);
+		assert.equal((await s.work()).design.bindings.length, 2);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	const after = await s.build();
+	assert.equal(after.head, b.head);
+	assert.equal(after.workers.w1!.merged, null);
+	const result = after.workers.w1!.lastReturn;
+	assert.ok(result?.kind === "blocked");
+	assert.match(result.text, /design changed/i);
+	assert.match(result.text, /Checked only page one/);
+});
+
 test("grouped merges check and publish only the reviewed combination", async (t) => {
 	const s = await setup(t);
 	await s.begin();

@@ -47,6 +47,25 @@ export async function readChecks(
 	return parseChecks(await g.output("cat-file", "blob", blob[1]!));
 }
 
+export function buildChecks(
+	pinned: readonly Check[],
+	extra: readonly Check[] = [],
+) {
+	const commands = new Map(pinned.map((c) => [c.id, c]));
+	for (const c of extra) {
+		const previous = commands.get(c.id);
+		if (previous) {
+			if (
+				JSON.stringify(previous.argv) !== JSON.stringify(c.argv) ||
+				previous.timeoutMs !== c.timeoutMs ||
+				JSON.stringify(previous.inputs) !== JSON.stringify(c.inputs)
+			)
+				throw Error(`Cannot override pinned check ${c.id}.`);
+		} else commands.set(c.id, c);
+	}
+	return Array.from(commands.values(), (c) => ({ ...c, argv: [...c.argv] }));
+}
+
 export function parseChecks(file: string) {
 	let list: unknown;
 	try {

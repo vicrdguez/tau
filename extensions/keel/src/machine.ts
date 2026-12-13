@@ -74,17 +74,25 @@ type Command =
 			kind: "ground";
 			name: string;
 			playbook: string;
-			route: "reference" | "precedent";
+			route: Route["route"];
+			reason?: string;
 			reference?: string;
 	  }
-	| { kind: "checks"; file: string }
-	| { kind: "propose"; document: EntryId; text?: string }
-	| { kind: "arena"; lead: Desk; brief: ArenaBrief }
+	| { kind: "checks"; file: string; extra?: Work["extraChecks"] }
+	| {
+			kind: "propose";
+			document: EntryId;
+			text?: string;
+			challenge?: boolean;
+			resolution?: string;
+	  }
+	| { kind: "arena"; lead: Desk; brief: ArenaBrief; replace?: boolean }
 	| { kind: "request_cancel" }
 	| {
 			kind: "routed";
 			item: ItemId;
 			action: RouteAction;
+			designer?: boolean;
 			note: string;
 			text: string;
 	  }
@@ -127,7 +135,13 @@ export type Event =
 			text: string;
 	  }
 	| { kind: "merged"; id: number; result: MergeResult }
-	| { kind: "verified"; run: number; outcome: "pass" | "block"; text: string }
+	| {
+			kind: "verified";
+			run: number;
+			outcome: "pass" | "block";
+			text: string;
+			reports?: CheckReport[];
+	  }
 	| { kind: "landing"; run: number; step: "take" | "cas" }
 	| { kind: "trunk_moved"; run: number; took?: Took | null }
 	| { kind: "landed"; run: number; result: LandResult }
@@ -155,7 +169,7 @@ type DeskMessage =
 type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
 	| Of<"unpark" | "request_cancel">
-	| { kind: "design"; proposal: EntryId; report: string | null; text?: string }
+	| { kind: "design"; proposal: EntryId; text?: string }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
 export type Action =
@@ -182,7 +196,9 @@ export type Step =
 	| { refused: string }
 	| { work: Work; actions: readonly Action[] };
 export const settled = (w: Readonly<Work>) =>
-	w.design.pending === null && !w.design.reviewRequired;
+	w.design.pending === null &&
+	!w.design.reviewRequired &&
+	!w.design.escalated?.length;
 const refuse = (refused: string) => ({ refused });
 function availability(b: Build, label: string, running: ConversationId | null) {
 	const r = Object.hasOwn(b.workers, label) && b.workers[label];
@@ -279,6 +295,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				id: ++w.seq,
 				...(typeof slot === "string" ? { worker: slot } : slot),
 			};
+			if (b.queuedAt) delete b.queuedAt[b.merging.worker];
 			start({ kind: "merge", ...b.merging });
 		}
 	};
@@ -315,10 +332,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		w.delivery = { at: "build", build: d.build };
 	}
 	const stampDesigner = () => actions.push({ do: "stamp", stamp: ++w.seq });
-	function resetArenas() {
-		design.arena = [];
-		design.challenged = false;
-	}
 	function bind(
 		route: Route,
 		document: EntryId,
@@ -330,7 +343,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		design.pending = null;
 		delete design.reviewRequired;
 		design.rounds = [];
-		resetArenas();
+		design.arena = [];
 		design.route = null;
 		if (d.at === "unbuilt") begin(null);
 		else {
@@ -342,7 +355,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				});
 		}
 	}
-	function review(proposal: EntryId, report: string | null, text?: string) {
+	function review(proposal: EntryId, text?: string) {
 		stampDesigner();
 		design.pending = { at: "review", proposal };
 		ask(
@@ -350,7 +363,6 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			{
 				kind: "design",
 				proposal,
-				report,
 				...(text === undefined ? {} : { text }),
 			},
 			["approve", "revise", "decline"],
@@ -370,12 +382,13 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (e.kind === "landed" && e.result.kind === "landed")
 				d.landed = e.result.landed;
 			d.cas = null;
-		} else if (e.kind === "cleaned")
+		} else if (e.kind === "cleaned") {
+			if (e.publication) d.publication = e.publication;
 			actions.push({
 				do: "emit",
 				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${e.publication ? ` ${e.publication}` : ""}`,
 			});
-		else if (
+		} else if (
 			"stamp" in e ||
 			e.kind === "created" ||
 			e.kind === "authorize" ||
@@ -391,7 +404,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		locked &&
 		(e.kind === "ground" ||
 			e.kind === "propose" ||
-			(e.kind === "routed" && (e.action === "take" || e.action === "build")))
+			(e.kind === "routed" &&
+				(e.action === "take" ||
+					e.action === "build" ||
+					e.action === "apply" ||
+					e.action === "design")))
 	)
 		return refuse("The design cannot change during landing or hand-over.");
 	const architecting = Object.values(w.activeArenas).some(
@@ -402,13 +419,24 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (design.pending || architecting)
 				return refuse("Ground needs an open design desk.");
 			const { route, reference } = e;
-			if (route === "reference") {
-				if (!reference?.trim()) return refuse("A reference is required.");
-				if (!design.reviewRequired && design.rounds.length)
+			if (route === "reference" || route === "decide") {
+				if (design.rounds.length)
 					return refuse("Only the owner can bind this round.");
-				design.route = design.reviewRequired
-					? { route: "precedent" }
-					: { route, reference };
+				if (design.bindings.at(-1)?.decision)
+					return refuse(
+						"An owner decision is in force. Use apply for choices it covers, or ask the owner to change it.",
+					);
+				if (route === "reference") {
+					if (!reference?.trim()) return refuse("A reference is required.");
+					design.route = { route, reference };
+				} else {
+					if (!e.reason?.trim())
+						return refuse(
+							"Explain the decision and why it fits the owner's request.",
+						);
+					design.route = { route, reason: e.reason };
+				}
+				if (design.reviewRequired) design.route = { route: "precedent" };
 			} else design.route = { route };
 			stampDesigner();
 			design.playbook = e.playbook;
@@ -419,7 +447,13 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				return refuse(
 					"The build has already started. Fix checks by hand and retry.",
 				);
-			w.checksFile = e.file;
+			if (design.pending && d.at === "unbuilt")
+				return refuse("Set checks before submitting the design.");
+			if (e.extra) {
+				if (d.at !== "unbuilt")
+					return refuse("Extend checks before submitting the design.");
+				w.extraChecks = e.extra;
+			} else w.checksFile = e.file;
 			break;
 		case "checks_needed":
 			if (d.at !== "starting" || d.step !== "starting" || d.run !== e.run)
@@ -437,17 +471,29 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				return refuse(
 					"The architecture arena has no candidate. Run another before proposing.",
 				);
-			if (
-				route.route === "precedent" &&
-				design.playbook === "feature" &&
-				!hasCandidates
-			)
-				return refuse(
-					"Run an architecture arena and get a candidate before proposing a feature for owner review.",
-				);
-			if (pending && pending.at !== "review")
+			if (pending?.at === "challenge")
 				return refuse("Wait for the challenger.");
-			if (route.route === "reference") {
+			if (pending?.at === "resolve" && !e.resolution?.trim())
+				return refuse(
+					"Explain how you resolved the challenge before submitting.",
+				);
+			if (e.challenge) {
+				if (pending)
+					return refuse(
+						"Settle the current proposal before requesting another challenge.",
+					);
+				const n = ++w.seq;
+				design.pending = { at: "challenge", proposal: e.document, run: n };
+				rescope();
+				start({
+					kind: "challenge",
+					n,
+					proposal: e.document,
+					results: arena.map(({ result }) => result),
+				});
+				break;
+			}
+			if (route.route === "reference" || route.route === "decide") {
 				bind(route, e.document, null, e.text);
 				break;
 			}
@@ -459,16 +505,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				delete w.asked.design;
 			}
 			rescope();
-			if (hasCandidates && !design.challenged) {
-				const n = ++w.seq;
-				design.pending = { at: "challenge", proposal: e.document, run: n };
-				start({
-					kind: "challenge",
-					n,
-					proposal: e.document,
-					results: arena.map(({ result }) => result),
-				});
-			} else review(e.document, null, e.text);
+			review(e.document, e.text);
 			break;
 		}
 		case "arena": {
@@ -483,6 +520,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				return refuse(
 					"An architecture arena needs an open, grounded design desk.",
 				);
+			if (e.replace) {
+				for (const [key, active] of Object.entries(w.activeArenas)) {
+					if (active.lead !== lead || active.kind !== brief.kind) continue;
+					delete w.activeArenas[Number(key)];
+					for (const conversation of active.agents ?? [])
+						actions.push({ do: "stop", conversation });
+				}
+			}
 			const n = ++w.seq;
 			w.activeArenas[n] = { lead, kind: brief.kind };
 			start({ kind: "arena", n, lead, brief });
@@ -506,8 +551,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		case "challenged":
 			if (design.pending?.at !== "challenge" || design.pending.run !== e.n)
 				return ignored;
-			design.challenged = true;
-			review(design.pending.proposal, e.report);
+			design.pending = {
+				at: "resolve",
+				proposal: design.pending.proposal,
+				report: e.report,
+			};
 			desk("designer", e);
 			break;
 		case "unpark":
@@ -520,13 +568,30 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			desk(e.to, e);
 			break;
 		case "routed":
-			if (e.action === "build") {
+			if (e.designer) {
+				const escalated = design.escalated?.includes(e.item);
+				if (escalated)
+					design.escalated = design.escalated!.filter(
+						(item) => item !== e.item,
+					);
+				if (e.action === "apply" || (escalated && e.action !== "take"))
+					desk("coordinator", e);
+			}
+			if (e.action === "build" || e.action === "apply") {
 				if (!b) return refuse("The build cannot take this item.");
-				rescope();
-				desk("coordinator", e);
+				if (e.action === "apply") {
+					design.decisions ??= [];
+					design.decisions.push({ item: e.item, note: e.note });
+				} else rescope();
 			} else if (e.action === "design") {
+				if (!b) return refuse("Escalation needs an active build.");
+				design.escalated ??= [];
+				design.escalated.push(e.item);
+				rescope();
 				desk("designer", e);
 			} else if (e.action === "take") {
+				if (design.pending && design.pending.at !== "review")
+					return refuse("Resolve the challenge before changing scope.");
 				design.reviewRequired = true;
 				if (design.playbook) design.route = { route: "precedent" };
 				if (design.pending?.at === "review" && w.asked.design) {
@@ -555,7 +620,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				design.pending = null;
 				if (choice === "decline") {
 					delete design.reviewRequired;
-					resetArenas();
+					design.arena = [];
 					if (!design.bindings.length) close("declined");
 					else {
 						design.route = null;
@@ -563,7 +628,13 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 						desk("designer", e);
 					}
 				} else if (choice === "approve")
-					bind({ route: "precedent" }, pending.proposal, decision);
+					bind(
+						design.route?.route === "question"
+							? design.route
+							: { route: "precedent" },
+						pending.proposal,
+						decision,
+					);
 				else desk("designer", e);
 			} else if (key === "handover" && d.at === "handover") {
 				if (choice !== "accept" && choice !== "reject") return ignored;
@@ -631,6 +702,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			if (!current(w, e.by))
 				return refuse("This procedure no longer owns the work.");
 			w.agents = [...new Set([...w.agents, ...e.conversations])];
+			if (e.by.kind === "arena") {
+				const a = w.activeArenas[e.by.n]!;
+				a.agents = [...new Set([...(a.agents ?? []), ...e.conversations])];
+			}
 			if (
 				(e.by.kind === "verify" || e.by.kind === "land") &&
 				(d.at === "verify" || d.at === "land")
@@ -803,6 +878,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					? { worker: e.worker, companions: e.companions }
 					: e.worker,
 			);
+			b.queuedAt ??= {};
+			b.queuedAt[e.worker] = facts.now;
 			nextMerge(b);
 			break;
 		}
@@ -855,6 +932,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		case "verified":
 			if (d.at !== "verify" || d.run !== e.run) return ignored;
 			if (e.outcome === "pass" && settled(w)) {
+				if (e.reports)
+					d.build.receipts = { sha: d.build.head, reports: e.reports };
 				d.build.fullPass = d.build.head;
 				begin(d.build);
 			} else {

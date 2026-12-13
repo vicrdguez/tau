@@ -1,4 +1,4 @@
-import { readChecks } from "../checks.ts";
+import { buildChecks, readChecks } from "../checks.ts";
 import type { Event, LandResult, Took } from "../machine.ts";
 import { Git } from "../repo/git.ts";
 import {
@@ -86,7 +86,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 			});
 			if ("invalid" in policy)
 				return finish({ kind: "obstructed", reason: policy.invalid, took });
-			const checks = policy.map((c) => ({ ...c, argv: [...c.argv] }));
+			const checks = buildChecks(policy, j.w.extraChecks);
 			const r = await j.remember("take", async () => {
 				await allow("take");
 				const r = await apply({

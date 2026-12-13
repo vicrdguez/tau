@@ -28,6 +28,7 @@ import { entry as designerSettings } from "./extension.ts";
 import { type Event, mergeMembers, step } from "./machine.ts";
 import {
 	buildDocument,
+	buildStatus,
 	designChanges,
 	designPrinciples,
 	renderBasis,
@@ -59,6 +60,7 @@ import {
 	type Proposal,
 	ReportEntry,
 	type RouteAction,
+	revision,
 	routeActions,
 	SeatDoc,
 	TaskEntry,
@@ -96,11 +98,21 @@ export type Command =
 	| { kind: "unpark"; item: ItemId }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
-	| ({ kind: "propose" } & Proposal)
+	| { kind: "status" }
+	| {
+			kind: "propose";
+			document?: string;
+			details?: string;
+			base?: number;
+			edits?: { before: string; after: string }[];
+			challenge?: boolean;
+			resolution?: string;
+	  }
 	| { kind: "finish"; report: string }
 	| {
 			kind: "arena";
 			arenaKind: ArenaKind;
+			replace?: boolean;
 			task?: string;
 			tasks?: string[];
 			rubric?: string;
@@ -181,8 +193,15 @@ export async function publish(
 			seat.verdict
 		)
 			throw new Refused("Not the active verifier turn.");
-		await transition(tx, id, { kind: "authorize", ...seat.review }, now);
 		const by = seat.review.by;
+		const current = work.design.bindings.at(-1)?.document;
+		if (by.kind === "merge" && current !== seat.review.document) {
+			const reason = `Design changed from revision ${seat.review.document} to ${current}. Recheck this candidate. Previous evidence for the old design (${command.outcome}): ${command.text}`;
+			seat.verdict = { outcome: "block", text: reason };
+			seat.stamp = null;
+			return reason;
+		}
+		await transition(tx, id, { kind: "authorize", ...seat.review }, now);
 		const b = "build" in work.delivery && work.delivery.build;
 		if (
 			!b ||
@@ -236,6 +255,7 @@ export async function publish(
 	)
 		throw new Refused("Not the active desk.");
 	const current = seat.stamp;
+	if (command.kind === "status") return buildStatus(work, now);
 	if (command.kind === "arena")
 		return transition(
 			tx,
@@ -244,6 +264,7 @@ export async function publish(
 				kind: "arena",
 				lead: from === id ? "designer" : "coordinator",
 				brief: arenaBrief(command),
+				...(command.replace && { replace: true }),
 				stamp,
 			},
 			now,
@@ -278,6 +299,7 @@ export async function publish(
 			id,
 			{
 				kind: "routed",
+				designer: lead === "designer",
 				item,
 				action,
 				note,
@@ -345,7 +367,29 @@ export async function publish(
 	}
 	if (command.kind !== "propose")
 		return transition(tx, id, { ...command, stamp }, now, current);
-	const { text, details } = command;
+	const { base, edits, challenge, resolution } = command;
+	let text = command.document,
+		details = command.details;
+	if (base !== undefined) {
+		if (text !== undefined)
+			throw new Refused("Supply either document or base, not both.");
+		const latest = revision(work.design);
+		if (!latest || latest !== base)
+			throw new Refused("Stale design revision. Read design again.");
+		const previous = (await tx.entry(DocumentEntry, latest))!.data;
+		text = previous.text;
+		details ??= previous.details;
+		for (const { before, after } of edits ?? []) {
+			const start = text.indexOf(before);
+			if (start < 0 || start !== text.lastIndexOf(before))
+				throw new Refused(
+					"Each edit must match exactly once. Read design for the current text.",
+				);
+			text = text.slice(0, start) + after + text.slice(start + before.length);
+		}
+	} else if (edits) throw new Refused("Edits need a base revision.");
+	if (!text?.trim())
+		throw new Refused("Supply a nonempty document or a base revision.");
 	const read = new Set(
 		work.guidance
 			.filter((g) => g.role === "designer" && g.kind === "principle")
@@ -356,10 +400,23 @@ export async function publish(
 		throw new Refused(
 			`Unread principles: ${unread.map((name) => JSON.stringify(name)).join(", ")}. Read them with \`principle\` before proposing again.`,
 		);
-	const proposal = { text, ...(details !== undefined && { details }) };
+	const proposal: Proposal = {
+		text,
+		...(details !== undefined && { details }),
+	};
+	const route = work.design.route?.route;
+	const delta =
+		work.design.pending?.at === "resolve"
+			? undefined
+			: edits
+					?.map(
+						({ before, after }) =>
+							`Before\n${before}\n\nAfter\n${after || "(removed)"}`,
+					)
+					.join("\n\n");
 	// Read prior decisions and any origin filing before the first transcript write.
 	const basis =
-		work.design.route?.route === "reference"
+		route === "reference" || route === "decide"
 			? [
 					await designChanges(
 						tx,
@@ -370,12 +427,19 @@ export async function publish(
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(tx, id, work, proposal, null);
+			: await reviewText(tx, id, work, proposal, resolution ?? null, delta);
 	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,
 		id,
-		{ kind: "propose", document: entry.id, stamp, text: basis },
+		{
+			kind: "propose",
+			document: entry.id,
+			stamp,
+			text: basis,
+			...(challenge && { challenge }),
+			...(resolution && { resolution }),
+		},
 		now,
 		current,
 	);
@@ -501,7 +565,7 @@ export async function transition(
 					a.message.kind === "worker_notice" ||
 					a.message.kind === "arena_done" ||
 					(a.message.kind === "filed" && a.message.to === "coordinator") ||
-					(a.message.kind === "routed" && a.message.action === "design") ||
+					a.message.kind === "routed" ||
 					(a.to === "coordinator" &&
 						(a.message.kind === "merge_result" ||
 							(a.message.kind === "settled" &&
@@ -567,7 +631,7 @@ export async function transition(
 					const config = await options.read(tx);
 					if (!config.challenger)
 						throw new Refused(
-							"Configure challenger before proposing an architecture result for owner review.",
+							"Configure challenger to request a private challenge.",
 						);
 					await tx.createTask(
 						challenge,

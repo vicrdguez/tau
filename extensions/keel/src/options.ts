@@ -30,12 +30,13 @@ export const options = projectOptions(
 	}),
 	(o) => {
 		const errors: { path: string; message: string }[] = [];
-		if (configuredSeats("architecture", o).length < 2)
+		const architecture = configuredSeats("architecture", o).length;
+		if ((architecture || o.architecture_judge) && architecture < 2)
 			errors.push({
 				path: "/architecture_seat_2",
 				message: "Configure at least two architecture seats.",
 			});
-		if (!o.architecture_judge)
+		if (architecture && !o.architecture_judge)
 			errors.push({
 				path: "/architecture_judge",
 				message: "Configure architecture_judge for the architecture arena.",

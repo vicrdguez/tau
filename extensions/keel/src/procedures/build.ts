@@ -1,5 +1,6 @@
 import { done, once } from "../agent.ts";
 import {
+	buildChecks,
 	checksPin,
 	parseChecks,
 	readChecks,
@@ -69,6 +70,7 @@ async function run(j: Job): Promise<Event | undefined> {
 			repo = { ...repo, ...published };
 			checksAdded = { ids: checks.map(({ id }) => id) };
 		}
+		const plan = buildChecks(checks, w.extraChecks);
 		const branch = layout.buildBranch(id),
 			{ at: trunk } = checksPin(repo);
 		const r = await j.apply(repo, {
@@ -87,7 +89,7 @@ async function run(j: Job): Promise<Event | undefined> {
 				branch,
 				head: trunk,
 				trunk,
-				checks: checks.map((c) => ({ ...c, argv: [...c.argv] })),
+				checks: plan,
 				coordinator,
 				receipts: null,
 				workers: {},
@@ -169,6 +171,7 @@ async function run(j: Job): Promise<Event | undefined> {
 		return {
 			kind: "verified",
 			run: p.run,
+			...(pending.length && { reports }),
 			...(await verifyCommit(j, b, {
 				scope: "full",
 				sha: b.head,

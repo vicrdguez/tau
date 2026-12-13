@@ -10,9 +10,14 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
-import { parseChecks, readChecks, requestChecks } from "./checks.ts";
+import {
+	buildChecks,
+	parseChecks,
+	readChecks,
+	requestChecks,
+} from "./checks.ts";
 import { body } from "./guidance.ts";
-import { authority } from "./messages.ts";
+import { authority, designerDraft } from "./messages.ts";
 import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
@@ -212,7 +217,7 @@ function keelTool<P extends object, O>(
 	});
 }
 const words = str({ pattern: "\\S" });
-const checksArgs = obj({ file: str() });
+const checksArgs = obj({ file: str(), extend: opt(oneOf([true, false])) });
 async function gitReference(ref: string, cwd: string) {
 	const match = /^git:([a-f0-9]{40}|[a-f0-9]{64}):(.+)$/.exec(ref);
 	if (match) {
@@ -250,7 +255,8 @@ async function storeReference(tx: Tx, ref: string) {
 }
 const designTool = defineTool({
 	name: "design",
-	description: "Read the approved design and the owner's notes for this work.",
+	description:
+		"Read the binding requirements and owner notes. Designers see the current editable revision and private details.",
 	...toolPrompts.design,
 	parameters: obj({}),
 	callers: ["model"],
@@ -273,6 +279,10 @@ const designTool = defineTool({
 			};
 		const id = seat.work;
 		const work = await api.snapshot(WorkDoc, id, ctx);
+		if (work && seat.role === "designer") {
+			const draft = await api.commit((tx) => designerDraft(tx, work), ctx);
+			if (draft) return { output: [{ type: "text", text: draft }] };
+		}
 		if (!work || !bound(work.design))
 			return {
 				isError: true,
@@ -286,8 +296,15 @@ const designTool = defineTool({
 export const tools = [
 	designTool,
 	keelTool(
+		"status",
+		"Show this work's decisions, checks, worker states, and integration queue with wait times.",
+		obj({}),
+		"",
+		() => ({ kind: "status" }),
+	),
+	keelTool(
 		"assign",
-		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree. The task is the worker's whole brief. State the goal and the part of the design it builds, the paths it may and must not change, the commits and reports it depends on pasted in full, the evidence that proves it done, and what it must not do.",
+		"Start a worker on a task in a fresh conversation. Without `worker`, Keel creates a new worker with its own worktree from the build. With `worker`, Keel reworks that worker's unmerged task in a fresh conversation in the same worktree. The task is the worker's whole brief. State the goal and the part of the design it builds, the paths it may and must not change, the exact commits and relevant evidence it depends on, the evidence that proves it done, and what it must not do.",
 		obj({ task: words, worker: opt(words) }),
 		"Assignment recorded; Keel will deliver the worker's report.",
 		({ task, worker }) => ({
@@ -326,7 +343,7 @@ export const tools = [
 	),
 	keelTool(
 		"ground",
-		"Choose the work's playbook and ground its route. Taking a finding requires owner review even with a reference. Use the supplied name only if the conversation has none.",
+		"Choose the playbook separately from the decision. Use reference for settled evidence, decide with a reason for a reversible choice, question for one recommendation requiring consent, or precedent for a design review. Use the supplied name only if the conversation has none.",
 		obj({
 			name: str({
 				pattern: "\\S",
@@ -335,7 +352,8 @@ export const tools = [
 					'Fallback title for the work if its conversation is unnamed (at most 50 characters). For example: "Showing agent prompts in tau-app".',
 			}),
 			playbook: words,
-			route: oneOf(["reference", "precedent"]),
+			route: oneOf(["reference", "decide", "question", "precedent"]),
+			reason: opt(words),
 			reference: opt(words),
 		}),
 		"Ground recorded. Read design-guide and propose.",
@@ -349,41 +367,64 @@ export const tools = [
 			if (a.route === "reference" && a.reference?.startsWith("git:"))
 				await gitReference(a.reference, cwd);
 			try {
-				const repo = await readRepo(nodeExec, cwd, branches);
+				const repo = await readRepo(nodeExec, cwd, {
+					...branches,
+					forBuild: true,
+				});
 				const checks = await readChecks(nodeExec, repo);
 				if ("missing" in checks) return requestChecks(repo);
-			} catch {
-				// Design can start outside a ready Git repository. Start reports setup errors.
+				if ("invalid" in checks) return checks.invalid;
+				return `Build checks at ${(repo.trunkHead ?? repo.baseHead).slice(0, 7)}: ${checks.map((c) => c.id).join(", ")}. Add required commands with checks({file, extend:true}) before proposing. Editing the manifest during the build does not change this plan.`;
+			} catch (error) {
+				return `Build setup needs attention: ${String(error)}`;
+			}
+		},
+	),
+	keelTool<typeof checksArgs, ReturnType<typeof buildChecks>>(
+		"checks",
+		"Submit a missing manifest as JSON text. With extend:true, supply only extra checks needed for this build, such as a test command introduced by the first task. Existing checks cannot be replaced.",
+		checksArgs,
+		"Project checks recorded for build start.",
+		({ file, extend }, _c, _tx, checks) => ({
+			kind: "checks",
+			file,
+			...(extend && { extra: checks }),
+		}),
+		async ({ file, extend }, cwd, branches) => {
+			const parsed = parseChecks(file);
+			if ("invalid" in parsed) throw new Refused(parsed.invalid);
+			if (!extend) return buildChecks(parsed);
+			try {
+				const repo = await readRepo(nodeExec, cwd, branches);
+				const pinned = await readChecks(nodeExec, repo);
+				if ("invalid" in pinned) throw Error(pinned.invalid);
+				buildChecks(pinned, parsed);
+				return buildChecks(parsed);
+			} catch (error) {
+				throw new Refused(String(error));
 			}
 		},
 	),
 	keelTool(
-		"checks",
-		"Submit .keel/checks.json as JSON text before the build starts. Run the checks yourself first; see the checks playbook.",
-		checksArgs,
-		"Project checks recorded for build start.",
-		({ file }) => {
-			const parsed = parseChecks(file);
-			if ("invalid" in parsed) throw new Refused(parsed.invalid);
-			return { kind: "checks", file };
-		},
-	),
-	keelTool(
 		"propose",
-		"Propose the design the owner reviews, with optional details that go only to the build.",
-		obj({ document: words, details: opt(words) }),
-		"Proposal recorded.",
-		({ document, details }) => ({
-			kind: "propose",
-			text: document,
-			...(details !== undefined && { details }),
+		"Submit the brief or owner decision. Give a document or the revision number from design as base and optional exact edits. Details replace private guidance. challenge:true requests independent feedback first. Then give a resolution explaining what changed or why not.",
+		obj({
+			document: opt(words),
+			details: opt(words),
+			base: opt(int({ minimum: 1 })),
+			edits: opt(arr(obj({ before: words, after: str() }), { minItems: 1 })),
+			challenge: opt(oneOf([true, false])),
+			resolution: opt(words),
 		}),
+		"Proposal recorded.",
+		(args) => ({ kind: "propose", ...args }),
 	),
 	keelTool(
 		"arena",
-		"Compare independent candidates (architecture or implementation) or gather independent answers (interrogate or explore). Choosing takes a shared task and rubric. Interrogate takes a shared task or one per configured seat. Explore runs one explorer per task on the explorer model.",
+		"Compare independent candidates (architecture or implementation) or gather independent answers (interrogate or explore). Choosing takes a shared task and rubric. Interrogate takes a shared task or one per configured seat. Explore runs one explorer per task on the explorer model. Use replace:true to stop your still-running arenas of the same kind when the brief is obsolete.",
 		obj({
 			kind: oneOf(arenaKinds),
+			replace: opt(oneOf([true, false])),
 			task: opt(words),
 			tasks: opt(arr(words, { minItems: 1 })),
 			rubric: opt(words),
@@ -421,7 +462,7 @@ export const tools = [
 	),
 	keelTool(
 		"route",
-		"The coordinator routes build findings with build, park, drop or design. Use design only when the approved design must change. The designer can take, park or drop its own or escalated findings. Before approval the designer can also take parked items into its design for owner review.",
+		"Use build for routine work. Either desk can apply an existing rule with a handover note. Use design to escalate an unresolved choice to the designer. Take expands scope and requires review. Park defers and drop dismisses.",
 		obj({
 			item: int({ minimum: 1 }),
 			action: oneOf([

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { step } from "../src/machine.ts";
+import { buildStatus } from "../src/messages.ts";
 import { publishHandover } from "../src/procedures/publish.ts";
 import { type Exec, nodeExec, readRepo, type Sha } from "../src/repo/index.ts";
 import { WorkDoc } from "../src/work.ts";
@@ -153,6 +154,7 @@ test("a failed PR create preserves acceptance and cleanup, and the next run reus
 	);
 	assert.ok("actions" in result);
 	const emit = result.actions.find((a) => a.do === "emit");
+	assert.match(buildStatus(result.work, 1), /permission denied/);
 	for (const fragment of ["accepted", "retained-worktree", "permission denied"])
 		assert.ok(emit?.text.includes(fragment));
 	f.settings.denyCreate = false;

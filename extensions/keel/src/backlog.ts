@@ -122,7 +122,10 @@ export async function browse(
 	return rows.join("\n\n") || "No matching backlog items.";
 }
 export async function handoverItems(tx: Tx, work: WorkId) {
-	const lines: string[] = [];
+	const findings: {
+		entry: Awaited<ReturnType<typeof filing>>;
+		routing: Item["routing"];
+	}[] = [];
 	for (const row of (await tx.doc(Backlog)).items) {
 		const entry = await filing(tx, row);
 		const { routing, notes } = row;
@@ -132,6 +135,22 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 			!("work" in routing && routing.work === work)
 		)
 			continue;
+		findings.push({ entry, routing });
+	}
+	if (!findings.length) return "";
+	const lines: string[] = [];
+	const summary = findings.length > 8;
+	if (summary) {
+		const parked = findings.filter((f) => f.routing.status === "parked").length;
+		const dropped = findings.filter(
+			(f) => f.routing.status === "dropped",
+		).length;
+		lines.push(
+			`${findings.length} findings. ${findings.length - parked - dropped} taken, ${dropped} dropped, ${parked} parked.`,
+		);
+	}
+	for (const { entry, routing } of findings) {
+		if (summary && routing.status !== "parked") continue;
 		const filer = await describeItem(tx, entry, { preview: "sentence" });
 		const status =
 			routing.status === "taken"
@@ -139,7 +158,7 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 				: routing.status;
 		lines.push(`- ${filer} · ${status}`);
 	}
-	return lines.length ? `## Filed during this work\n\n${lines.join("\n")}` : "";
+	return `## Filed during this work\n\n${lines.join("\n")}`;
 }
 export async function settleItems(
 	tx: Tx,

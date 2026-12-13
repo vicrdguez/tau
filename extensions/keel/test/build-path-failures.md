@@ -1,5 +1,8 @@
 # Build path failure cases
 
+- Handover must report the fresh final check results. A long build must not bury the decisions in successful item logs or repeat every closed finding. Preserve the parked work and verifier pointers.
+- The verifier might finish after a new binding. Preserve the failed attempt with the old and new revisions, never publish it, and let a fresh verifier inspect the evidence.
+
 - Coordinator, worker, and verifier names lead with their role. An owner rename after Ground must be used for new roles, new decision titles, and the landing commit, not the previous work document name. A long title must never cut off the role.
 
 - Start from the pinned trunk, or create a missing trunk with CAS. Two starts pinned before trunk exists can both start from the same Keel-created trunk; neither writes base or accepts a foreign creation. A divergent trunk, unavailable repository, or missing or invalid checks opens a stuck decision. Retry reads a new pin.
