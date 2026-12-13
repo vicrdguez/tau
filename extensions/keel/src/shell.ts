@@ -4,6 +4,7 @@ import {
 	prose,
 	request,
 	role,
+	saveWorkspaceSnapshot,
 	setConversationName,
 	withdraw,
 } from "tau";
@@ -87,6 +88,7 @@ export const background = (conversationId: WorkId) =>
 		background: true,
 	}) as const;
 type Unstamped<T> = T extends { stamp: number } ? Omit<T, "stamp"> : never;
+type Figure = { path: string; alt: string };
 export type Command =
 	| Exclude<
 			Unstamped<Event>,
@@ -105,6 +107,7 @@ export type Command =
 			details?: string;
 			base?: number;
 			edits?: { before: string; after: string }[];
+			figures?: Figure[];
 			challenge?: boolean;
 			resolution?: string;
 	  }
@@ -143,6 +146,54 @@ function arenaBrief({
 	if (tasks && !task) return { kind, tasks };
 	throw new Refused("Gathering arenas need either task or tasks, not both.");
 }
+async function captureFigures(
+	tx: Tx,
+	from: ConversationId,
+	requested: readonly Figure[],
+) {
+	const figures: string[] = [];
+	let remaining = 16 * 1024 * 1024;
+	for (const { path, alt } of requested) {
+		try {
+			const { id, size } = await saveWorkspaceSnapshot(
+				tx,
+				from,
+				path,
+				"image/png",
+				remaining,
+			);
+			remaining -= size;
+			figures.push(`![${alt}](attachment:${id})`);
+		} catch (error) {
+			throw new Refused(`Could not capture figure ${path}: ${String(error)}`);
+		}
+	}
+	return figures;
+}
+
+const figureMarker = "{{figure:";
+function placeFigures(text: string, figures: readonly string[]) {
+	if (!text.includes(figureMarker)) return [text, ...figures].join("\n\n");
+	const placed = new Set<number>();
+	const rendered = text
+		.split(/(\r?\n[ \t]*\r?\n)/)
+		.map((part) => {
+			if (!part.includes(figureMarker)) return part;
+			const match = /^\{\{figure:([1-9]\d*)\}\}$/.exec(part.trim());
+			if (!match)
+				throw new Refused(
+					"Put each numbered figure marker in its own paragraph.",
+				);
+			const index = Number(match[1]) - 1;
+			const image = figures[index];
+			if (!image) throw new Refused(`No figure ${match[1]} was supplied.`);
+			placed.add(index);
+			return image;
+		})
+		.join("");
+	return [rendered, ...figures.filter((_, i) => !placed.has(i))].join("\n\n");
+}
+
 export async function publish(
 	tx: Tx,
 	id: WorkId,
@@ -400,8 +451,11 @@ export async function publish(
 		throw new Refused(
 			`Unread principles: ${unread.map((name) => JSON.stringify(name)).join(", ")}. Read them with \`principle\` before proposing again.`,
 		);
+	if (resolution?.includes(figureMarker))
+		throw new Refused("Use figure markers in the document or edits only.");
+	const figures = await captureFigures(tx, from, command.figures ?? []);
 	const proposal: Proposal = {
-		text,
+		text: placeFigures(text, figures),
 		...(details !== undefined && { details }),
 	};
 	const route = work.design.route?.route;
@@ -411,7 +465,7 @@ export async function publish(
 			: edits
 					?.map(
 						({ before, after }) =>
-							`Before\n${before}\n\nAfter\n${after || "(removed)"}`,
+							`Before\n\n${before}\n\nAfter\n\n${after || "(removed)"}`,
 					)
 					.join("\n\n");
 	// Read prior decisions and any origin filing before the first transcript write.
@@ -427,7 +481,14 @@ export async function publish(
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(tx, id, work, proposal, resolution ?? null, delta);
+			: await reviewText(
+					tx,
+					id,
+					work,
+					proposal,
+					resolution ?? null,
+					delta && placeFigures(delta, figures),
+				);
 	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,

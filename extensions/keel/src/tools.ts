@@ -407,12 +407,24 @@ export const tools = [
 	),
 	keelTool(
 		"propose",
-		"Submit the brief or owner decision. Give a document or the revision number from design as base and optional exact edits. Details replace private guidance. challenge:true requests independent feedback first. Then give a resolution explaining what changed or why not.",
+		"Submit the brief or owner decision. Give a document or the revision number from design as base and optional exact edits. Supply figures as workspace-relative PNG paths with alt text. Put {{figure:1}} in its own paragraph in the document or edit replacement to place the first figure. Unused figures are appended. Details replace private guidance. challenge:true requests independent feedback first. Then give a resolution explaining what changed or why not.",
 		obj({
 			document: opt(words),
 			details: opt(words),
 			base: opt(int({ minimum: 1 })),
 			edits: opt(arr(obj({ before: words, after: str() }), { minItems: 1 })),
+			figures: opt(
+				arr(
+					obj({
+						path: words,
+						alt: str({
+							pattern:
+								"^(?!.*\\{\\{figure:)(?=.*\\S)[^\\[\\]\\\\\\r\\n\\u2028\\u2029]+$",
+						}),
+					}),
+					{ maxItems: 128 },
+				),
+			),
 			challenge: opt(oneOf([true, false])),
 			resolution: opt(words),
 		}),
