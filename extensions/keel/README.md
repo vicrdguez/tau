@@ -46,6 +46,28 @@ To revise, the designer reads `design` and uses the current revision as `base`. 
 
 For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
 
+### Visual reviews
+
+For a UI decision, put the screenshot or mockup beside the choice it explains. Label what exists and what is proposed. For example:
+
+```ts
+propose({
+    document: "Current sidebar at 720 px\n\n{{figure:1}}\n\nMockup at 720 px. The project name now fits.\n\n{{figure:2}}",
+    figures: [
+        { path: "design/current.png", alt: "Current sidebar with a clipped project name" },
+        { path: "design/proposed.png", alt: "Mockup with the full project name" }
+    ]
+})
+```
+
+Use a separate paragraph for each numbered marker. Unplaced figures appear at the end. Keel captures static PNG files from the designer's workspace and stores ordinary `![alt](attachment:<id>)` Markdown. Do not use absolute paths, symlinks or remote URLs. A proposal can supply up to 128 figures totaling 16 MiB. If a capture fails, Keel leaves the previous review intact.
+
+When revising, read `design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
+
+### Module design
+
+Use [Design deep modules](src/prose/principles/design-deep-modules.md) to judge what callers must know. [Deepen](src/prose/playbooks/deepen.md) walks through moving repeated work behind an interface. [Component decisions](src/prose/playbooks/component-decisions.md) explains when to follow an existing rule, ask to change it or update the owning module's documentation. These are guidance, not additional approval stages.
+
 ## Arena
 
 Sketch alternatives locally first. Use an arena for a large or contested choice, or when requested. No route requires one. If the brief changes, `replace: true` stops that lead's active comparisons of the same kind. An unsuccessful seat gets one retry with its failure reason. Keel gives shell commands a five-minute timeout unless the caller sets one explicitly.

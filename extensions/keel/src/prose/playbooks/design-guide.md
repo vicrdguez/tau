@@ -24,7 +24,11 @@ Start with the owner's goal. Say what users or maintainers will notice. Give you
 
 ## How it works
 
-Trace one representative use. A small diagram can replace a paragraph. Mention failure and retry paths when they change what someone sees or who owns the result.
+Trace one representative use. Show a diagram when it explains the flow faster than prose. Mention failure and retry paths when they change what someone sees or who owns the result.
+
+For a visual decision, show the difference where the owner needs to judge it. Pair a current screenshot with a proposed mockup or a capture of the working prototype when the comparison helps. Label each one and point out what to compare. A mockup illustrates a proposal. Only a capture shows what ran.
+
+Supply workspace PNGs and alt text in the `figures` argument to `propose`. Put each numbered marker on its own line with a blank line on either side. Keel saves the image with the revision. A local path or web URL in Markdown will not display the image.
 
 ### Seams and modules
 
@@ -37,11 +41,11 @@ const sweep = checked.bind(requests);
 
 The caller checks definitions once and can bind many requests. A sweep keeps the checked program and its ordered results together. Callers cannot accidentally pair results with the wrong program. They do not need to know the order of validation passes.
 
-Name the few interfaces that change. What does each module hide from callers? Which invariant does it own? What may its neighbors depend on? Leave unchanged modules out.
+Use the `design-deep-modules` principle. Name only the interfaces that change, the invariants they protect and what they hide from callers.
 
 ## Alternatives
 
-Compare keeping the responsibility where it is with moving it behind a new interface. Explain which choice prevents accidental access to private state, what cost it hides from callers and which files would have to change together. Splitting a module can make callers coordinate more work. Keeping it together can expose facts a neighbor should never change. Say which cost matters here.
+Compare keeping the code together with splitting it. Say which accidental access a split would prevent, what coordination it would add and which parts would have to change together. Explain which cost matters here.
 
 ## Choices the owner may want to change
 

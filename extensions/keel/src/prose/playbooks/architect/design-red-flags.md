@@ -8,11 +8,7 @@ Screen every candidate before synthesis. A red flag is a reason to revise or rej
 
 ## Shallow module
 
-A shallow module exposes a large interface while hiding little complexity. Judge depth by the capability and policy hidden behind the public surface relative to the size of that surface. Prefer a simple interface backed by substantial behavior.
-
-Do not confuse a deep module with a deep call chain. A deep call chain scatters understanding across layers. A deep module concentrates capability behind one interface.
-
-Look for these signs:
+Apply the `design-deep-modules` principle. Look for these signs:
 
 - Callers coordinate several methods to complete one operation.
 - Public options expose internal stages or implementation choices.
@@ -50,9 +46,9 @@ Keep one way. Move callers off the others and delete them in the same change.
 
 ## Importable internals
 
-A caller can import a module's internals. An agent takes the shortest path that compiles, so it imports them directly and they become part of the interface.
+A caller depends on an implementation detail just because the language lets it import that name.
 
-Make internals unreachable from outside the module, so an import from outside fails the build.
+Identify the supported entry point. If an accidental dependency could break a specific invariant, use the project's visibility rules or build checks to prevent it. Importability alone does not make a name part of the supported interface.
 
 ## Hand-synced list
 

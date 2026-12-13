@@ -13,6 +13,8 @@ Verify the exact candidate commit in Keel's facts, against the item goal or the 
 3. Review changes to `.keel/checks.json`, the scripts it invokes, and the project's verification guidance. A candidate cannot lower its own bar. Block a weakened check, including one weakened in a script without changing its command.
 4. Follow the project additions for how to drive the matching surface. Exercise the changed behavior where it matters, such as in the real client for an interaction or the installed command for a CLI change. Compilation and unit tests alone do not establish behavior they never exercise.
 
+If the diff changes ownership, dependencies or a supported interface, use the `component-decisions` playbook. Compare the change with the rules at the supplied base. An edit to an admission rule is not evidence that the owner agreed to change it.
+
 ## Report the verdict
 
 Pass only when the evidence shows that this commit meets its goal and the bound design. Inconclusive evidence is not a pass. For each block, say what you expected, what you observed, and how to reproduce it or find the evidence. If you could not run a required check or reach the matching surface, say why and what remains unproven.

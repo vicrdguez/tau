@@ -1,5 +1,8 @@
 # Guidance failures
 
+- Missing descriptions or nested-only guidance can hide module design, deepening or component ownership from the roles that need them. Every guidance link must resolve. Keel must not turn a file count, a single caller or import visibility alone into a reason to change module structure.
+- The design and prototype guides must explain when visual evidence helps the owner choose and distinguish mockups from implemented results.
+
 - A successful tool load records the name, kind and role once on the calling seat's work. Replaying a tool call or loading the same guidance again cannot duplicate the record. Separate roles may read the same guidance independently. An unknown name or a caller with no Keel seat records nothing.
 
 - An unknown name returns success or fails to list the available names of the requested kind.

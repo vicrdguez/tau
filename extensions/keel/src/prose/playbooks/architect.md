@@ -4,9 +4,9 @@ description: Choose a module interface by comparing what callers can do and what
 
 # Architect
 
-Trace one real caller through the affected code. Read the owning module's contract. Name the state that must stay consistent and the code allowed to change it.
+Trace one real caller through the affected code. Read the owning module's contract. If ownership or dependencies could change, follow the `component-decisions` playbook. Name the state that must stay consistent and the code allowed to change it.
 
-Sketch two ways to meet the same need. Write the example call before the signatures. Compare keeping the code together with introducing a separate module. Which facts would callers have to learn, pass around or keep in sync? Which mistakes would each interface prevent?
+Sketch two ways to meet the same need. Write the example call before the signatures. Use the `design-deep-modules` principle to compare what callers must know and which mistakes each interface prevents. For repeated coordination in existing code, use the `deepen` playbook.
 
 If a runnable example would settle the difference, try it in a scratch directory. Compare the same use and failure in both sketches. Keep the simpler interface that preserves the contract.
 
