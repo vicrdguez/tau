@@ -1,5 +1,11 @@
 # Design path failure cases
 
+- A reasoned, reversible decision binds without an arena or an owner question. Neither a reference nor a discretionary choice can bypass an outstanding owner revision. A narrow question must keep existing requirements and notes.
+- Once the owner has approved a design, no subsequent autonomous proposal can replace it. In-scope choices use apply. An owner question adds to the standing requirements.
+- Patch only the current proposal with unambiguous edits. Keep builder details private. Reject stale bases, missing or repeated text, and incomplete resolutions before publishing.
+- Explain the active checks and branch setup early. A designer can extend the pinned manifest for new tooling before work starts. Never replace pinned checks with a candidate's commands. Preserve additions if trunk moves.
+- A build status read shows active work, queue age, current plan and blockers without changing ownership. A verifier reporting against an obsolete design cannot authorize publication and must explain why.
+
 - An ownerless Keel entry with a project directory may Ground. A fork, owned child, bare chat, missing directory, or v1 work must not adopt. Regrounding requires a known playbook and must preserve the owner's conversation name.
 - An unnamed designer desk should get its name from its first prompt before Ground. The next designer round must proceed even while the naming model is held. A plain reply with no tools must still allow a name.
 - A failed naming attempt must leave the name blank until Ground fills it. More rounds and reopening the store must not retry that attempt. Restarting during inference also must not call the model again. An owner rename while naming is in flight must win.

@@ -13,4 +13,4 @@ This is the one playbook where the Laziness Protocol's "smallest change" and the
 5. Verify on the matching surface. For a visual decision, screenshot each variant and drive the interaction. For a behavioral or timing decision, observe the thing you are deciding by logging the timing, printing the output or watching the render. The observation is the test here, not an assertion.
 6. Propose the decision with its alternatives, tradeoffs and evidence. The output is the decision plus the throwaway artifact, not shippable code.
 
-**Reply:** the design, proposed with `propose`. Name the variants explored, the evidence (screenshots for a visual decision, the observed output or timing for a behavioral one), the tradeoffs, your recommendation and the scratch path. Say plainly that the prototype is throwaway.
+**Reply:** the decision and the evidence. Do not call `propose` unless the owner requested the actual build. Name the variants explored, the evidence (screenshots for a visual decision, the observed output or timing for a behavioral one), the tradeoffs, your recommendation and the scratch path. Say plainly that the prototype is throwaway.

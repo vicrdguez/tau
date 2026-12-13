@@ -1,28 +1,28 @@
 # Keel development workflow
 
-Keel takes one request from the owner to a landed, verified change. A designer turns the request into a design. Keel builds, checks and verifies what the design binds, lands it on the project's trunk, and hands the result back to the owner. Agents choose how to investigate, design and build. Keel's state machine decides only what binds, what merges and what lands.
+Keel takes a request through implementation and independent verification. It lands the verified change on the project's local trunk. If the owner accepts the handover and the project has a GitHub origin, Keel opens a pull request from that commit. Only a human merges it.
 
 ```mermaid
 stateDiagram-v2
   [*] --> Design: owner's prompt
   Design --> Design: owner revises
-  Design --> Build: owner approves, or an approved reference settles it
+  Design --> Build: settled by evidence, agent judgment or owner approval
   Build --> Verify: coordinator finishes
   Verify --> Build: blocked
   Verify --> Land: passed
   Land --> Build: trunk moved or checks failed
   Land --> HandOver: trunk updated
-  HandOver --> [*]: owner accepts or rejects
+  HandOver --> [*]: accept and publish, or reject and follow up
 ```
 
 ## Roles
 
 | Role | Does | Keel tools |
 | --- | --- | --- |
-| Designer | Grounds the request, designs it and stays the owner's desk for the work until hand-over. Routes every finding. | `ground`, `checks`, `propose`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
-| Coordinator | Owns the build plan, splits the approved design into worker tasks, merges ready branches and finishes the build with a report for the owner. | `assign`, `merge`, `finish`, `arena`, `file`, `backlog` |
-| Worker | Does one task on its own branch and worktree from the build. | `file`, `backlog` |
-| Verifier | Checks one exact commit independently and passes or blocks it with evidence. | `verdict`, `file`, `backlog` |
+| Designer | Chooses the decision route and handles escalated findings. | `ground`, `checks`, `propose`, `design`, `status`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
+| Coordinator | Plans the build, briefs workers and integrates their branches. | `design`, `status`, `assign`, `steer`, `merge`, `finish`, `arena`, `route`, `file`, `backlog` |
+| Worker | Does one task on a private branch and worktree. | `design`, `file`, `backlog` |
+| Verifier | Passes or blocks one exact commit with evidence. | `design`, `verdict`, `file`, `backlog` |
 | Arena seat, judge, challenger | Answer one arena task. Leave files unchanged. The judge scores lettered candidates blind. The challenger objects to a design before the owner sees it. | `judge` (judge only) |
 
 Every role can load guidance with `playbook` and `principle`. The designer, coordinator, workers and verifiers also get the project's other extensions, such as `memory` and `webkit`. Arena seats, judges and challengers get only `webkit`'s web tools, never memory, so seats stay independent and the judge stays blind.
@@ -31,16 +31,24 @@ The work's name is its anchor. Keel names the work from the owner's first prompt
 
 ## Design
 
-The designer decides each open choice, builds the design on its recommendations and lists the alternatives without waiting for owner input. The owner can approve all recommendations, revise with annotations to pick another option or request changes, or decline. Builder details go to the build in a separate document, not into the review, and the coordinator may change them.
+Choose the playbook for the job and the route for the decision. The designer can answer an investigation or show a scratch prototype without starting a build. For implementation work, `ground` selects one of four routes.
 
-- **Review route.** The design sets precedent, so the owner reviews it. A `feature` design on this route needs an architecture arena first, and the challenger reports on it before the owner sees it.
-- **Reference route.** An approved design, decision or file at a commit already settles the work. The design binds without a review. An arena is optional. If it finds a better design, the designer files the improvement to the backlog and builds the reference, or grounds again on the review route.
+| Route | When to use it | What happens on `propose` |
+| --- | --- | --- |
+| `reference` | An approved decision, recorded instruction or file at a commit settles the request. Supply `reference` as `decision:<id>`, `entry:<conversation>/<entry>` or `git:<full-sha>:<path>`. | Build directly. Keel checks that the reference resolves. The designer must establish that it applies. |
+| `decide` | A reversible engineering choice fits the request. Supply a short `reason` at Ground. | Build directly and report the reason at handover. |
+| `question` | One product choice needs consent. State the recommendation and alternative. | Ask for approval of that choice. Keep earlier requirements and owner notes in force. |
+| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to approve, revise or decline the design. |
 
-Each review shows where the work came from, the playbook and principles the designer read, the arenas that ran and what changed since the last round.
+An open review, a requested revision or an approved design cannot become an autonomous replacement. To apply an existing decision during the build, use `apply`. Builder guidance belongs in `details`, separate from the decision. The [design guide](src/prose/playbooks/design-guide.md) suggests about 500 words for a feature, more when an important seam needs explanation. It keeps a separate index of principles and the choices they influenced.
+
+To revise, the designer reads `design` and uses the current revision as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+
+For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
 
 ## Arena
 
-The designer and the coordinator run arenas with `arena`, as many at once as they need. The caller writes the task and the rubric. Keel's templates add only the fixed frame.
+Sketch alternatives locally first. Use an arena for a large or contested choice, or when requested. No route requires one. If the brief changes, `replace: true` stops that lead's active comparisons of the same kind. An unsuccessful seat gets one retry with its failure reason. Keel gives shell commands a five-minute timeout unless the caller sets one explicitly.
 
 | Kind | Used for | Seats | Judge |
 | --- | --- | --- | --- |
@@ -51,19 +59,27 @@ The designer and the coordinator run arenas with `arena`, as many at once as the
 
 ## Build, verify and land
 
-Keel creates a build branch from trunk, or creates trunk from the base branch. Only Keel moves the build branch and trunk, by compare-and-swap, never the base branch. Each worker merge and the full build pass the project's checks and an independent verifier first. If trunk moved, landing takes it in, then runs the checks and the verifier again. The hand-over shows the coordinator's report and one line each for the landing, the design bindings, the checks, every verdict, the guidance used, the arenas and the filed items.
+Workers start from the current build head. The coordinator can merge a single worker or group compatible branches with `merge({worker: "w1", companions: ["w2"]})`. Keel combines the pinned heads in order, runs the checks once and asks one verifier to inspect the combined commit. A conflict or a block publishes none of the group. Retry the workers separately to isolate the failure.
+
+One merge runs at a time. `status` shows who is working, how long queued groups have waited, which checks ran and which decisions are pending. The full build needs a fresh verdict. If trunk moves, Keel incorporates the change, runs the checks and verifies the landing again.
 
 If trunk is checked out, Keel updates that folder when it lands. Keep tracked files clean and let the landing finish before editing files or running Git there. Keel keeps untracked files and refuses if an incoming change would overwrite one.
 
+## Acceptance and GitHub
+
+Acceptance publishes a changed landing to `keel/accepted/<full-sha>` on `origin`. The pull request targets the configured base, normally `main`. Later landings on `trunk` do not move that head. A PR includes all differences between its head and the base, including any earlier trunk changes that have not reached the base.
+
+The server needs Git push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. Keel leaves local and unsupported remotes alone. It never updates an occupied branch to a different commit. A replay reuses a matching PR. The close event and `status` report the URL, skip reason or error. A publication failure does not undo the local landing or acceptance. Rejecting a handover starts follow-up work without publishing.
+
 ## Backlog
 
-Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Use `design` only when the approved design must change. The designer gets the finding with the coordinator's note.
+Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Either desk can use `apply` for an in-scope choice worth recording. Keel puts the reason in the handover without reopening the design. Use `design` only for an unresolved conflict. The designer receives the note and must resolve the finding before the coordinator can finish.
 
-The designer can `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. Use `unpark` to ask the owner to start a parked item as a new work with a fresh designer.
+The designer can `apply`, `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. Use `unpark` to ask the owner to start a parked item as a new work with a fresh designer.
 
 ## Project setup
 
-Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it, runs the checks in a temporary detached checkout at the pin, and submits the file. The build waits for a valid submission and commits it on trunk before creating the build branch. You can also commit the file yourself on the branch Keel will pin. Keel runs the pinned commands for every merge and landing.
+Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it, runs the checks in a temporary detached checkout at the pin, and submits the file. The build waits for a valid submission and commits it on trunk before creating the build branch. You can also commit the file yourself on the branch Keel will pin. The designer can submit extra checks for this build with `checks({file, extend: true})` before proposing. Supply a JSON array of additions, not a replacement. For example, when adding Go to a Rust project, add a Go test command and make it runnable in the first task. A worker's change to the manifest cannot alter the running build's policy.
 
 ```json
 [
@@ -72,6 +88,10 @@ Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if tr
 ]
 ```
 
+By default every command runs on every candidate. An independent check can declare its complete `inputs`, for example `["Cargo.toml", "Cargo.lock", "crates/"]`. These are literal paths, not globs. Include all scripts, configuration and shared files that can affect the result. Omit `inputs` if the check depends on untracked state or another check's side effects.
+
+On an item merge, Keel can carry a passing check from the preceding head when the pin, policy and inputs are unchanged. The receipt names its source. Before full verification Keel runs every carried check on the final head.
+
 Keel reports a rejected submission to the designer. An invalid committed file, or a missing file on a newer trunk at landing, still opens a stuck decision. Keel does not accept new checks after the build starts; if they turn out wrong, the owner fixes the file by hand and retries. Projects can add guidance under `.keel/principles/` and `.keel/playbooks/`. A file with a bundled name extends that guidance, and a new name adds one. Each file starts with front matter holding one `description:` line.
 
 ## Options
@@ -79,11 +99,11 @@ Keel reports a rejected submission to the designer. An invalid committed file, o
 | Option | Requirement |
 | --- | --- |
 | `designer`, `coordinator`, `worker`, `verifier` | Set all four. |
-| `architecture_seat_1`, `architecture_seat_2`, `architecture_seat_3`, `architecture_judge` | Set at least two seats and the judge. A feature on the review route requires an architecture arena. |
+| `architecture_seat_1`, `architecture_seat_2`, `architecture_seat_3`, `architecture_judge` | Optional. If enabled, set at least two seats and a judge. |
 | `implementation_seat_1`, `implementation_seat_2`, `implementation_seat_3`, `implementation_judge` | Set the seats you want, and a judge if you set any seats. |
 | `interrogate_seat_1`, `interrogate_seat_2`, `interrogate_seat_3` | Optional seats for independent reviews. No judge. |
 | `explorer` | Optional model for exploration, shared by all explore tasks. No judge. |
-| `challenger` | Set it before proposing an architecture result for owner review. |
+| `challenger` | Optional. Required only for a requested private challenge. |
 | `base`, `trunk` | Default to `main` and `trunk`. They must differ. |
 | `max_workers` | Maximum concurrent unreported assignments. Integer of at least 1. Defaults to 10. |
 

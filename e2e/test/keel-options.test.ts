@@ -20,14 +20,11 @@ test("Keel saves same-provider roles and reports invalid combinations as option 
 		worker: "faux/a",
 		verifier: "faux/b",
 	};
-	const initial = await view();
-	const refused = await set(models);
+	assert.deepEqual((await set(models)).body, { result: { value: models } });
+	const refused = await set({ architecture_seat_1: "faux/a" });
 	assert.equal(refused.status, 409, JSON.stringify(refused.body));
 	assert.equal(refused.body.refused.code, "bad_options");
-	assert.deepEqual(
-		initial.errors.filter((e: { keyword: string }) => e.keyword !== "required"),
-		refused.body.refused.errors,
-	);
+	assert.deepEqual((await view()).value, models);
 	assert.deepEqual(
 		refused.body.refused.errors.map((e: { path: string }) => e.path),
 		["/architecture_seat_2", "/architecture_judge"],

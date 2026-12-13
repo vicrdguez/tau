@@ -10,7 +10,7 @@ type Target = {
 	sha: Sha;
 	base: Sha;
 	reports: readonly CheckReport[];
-	worker?: string;
+	workers?: string[];
 };
 export async function verifyCommit(j: Job, b: Build, t: Target) {
 	const { work, procedure: by } = j.input,
@@ -46,20 +46,21 @@ export async function verifyCommit(j: Job, b: Build, t: Target) {
 				)
 					.split("\0")
 					.filter(Boolean);
-				const worker = t.worker && b.workers[t.worker];
 				const text = await j.commit(async (tx) =>
 					[
 						`${t.scope} verification at ${t.sha}; diff base ${t.base}.`,
 						await authority(tx, work, j.w),
-						worker &&
-							(
-								await Promise.all(
+						...(await Promise.all(
+							(t.workers ?? []).map(async (label) => {
+								const worker = b.workers[label]!;
+								const tasks = await Promise.all(
 									worker.tasks.map(
 										async (id) => (await tx.entry(TaskEntry, id))!.data.text,
 									),
-								)
-							).join("\n"),
-						worker && worker.report,
+								);
+								return [label, ...tasks, worker.report].join("\n");
+							}),
+						)),
 						`Check receipts: ${JSON.stringify(t.reports)}`,
 						`Changed .keel paths: ${JSON.stringify(changed.filter((p) => p.toLowerCase().startsWith(".keel/")))}`,
 					]
@@ -70,7 +71,7 @@ export async function verifyCommit(j: Job, b: Build, t: Target) {
 			});
 			const to = await j.agent(
 				"verifier",
-				`verify ${t.worker ?? t.scope}`,
+				`verify ${t.workers?.join(", ") ?? t.scope}`,
 				target.path,
 				{ by, document: facts.document },
 			);

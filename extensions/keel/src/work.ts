@@ -21,8 +21,8 @@ export type WorkId = ConversationId & { readonly [brand]: "work" };
 export type ItemId = number;
 export type Origin = { item: ItemId; kind: "parked" | "filed" };
 export const routeActions = {
-	coordinator: ["build", "park", "drop", "design"],
-	designer: ["take", "park", "drop"],
+	coordinator: ["build", "apply", "park", "drop", "design"],
+	designer: ["take", "apply", "park", "drop"],
 } as const;
 export type Desk = keyof typeof routeActions;
 export type RouteAction = (typeof routeActions)[Desk][number];
@@ -60,7 +60,8 @@ export const toolRoles = {
 	steer: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	design: ["coordinator", "worker", "verifier"],
+	design: open,
+	status: desks,
 	file: open,
 	backlog: open,
 	verdict: ["verifier"],
@@ -100,6 +101,8 @@ export type Seat = {
 };
 export type Route =
 	| { route: "reference"; reference: string }
+	| { route: "decide"; reason: string }
+	| { route: "question" }
 	| { route: "precedent" };
 export type Binding = Route & {
 	document: EntryId;
@@ -108,16 +111,18 @@ export type Binding = Route & {
 };
 export type Pending =
 	| { at: "challenge"; proposal: EntryId; run: number }
+	| { at: "resolve"; proposal: EntryId; report: string }
 	| { at: "review"; proposal: EntryId };
 export type Design = {
 	reviewRequired?: true;
+	escalated?: ItemId[];
+	decisions?: { item: ItemId; note: string }[];
 	playbook: string | null;
 	route: Route | null;
 	bindings: Binding[];
 	pending: Pending | null;
 	rounds: { proposal: EntryId; decision: DecisionId }[];
 	arena: { result: EntryId; hasCandidates: boolean }[];
-	challenged: boolean;
 };
 export const bound = (d: Design) => d.bindings.at(-1) ?? null;
 export type WorkerRecord = {
@@ -139,6 +144,7 @@ export type WorkerRecord = {
 			report: string;
 	  }
 );
+export type MergeGroup = { worker: string; companions?: string[] };
 export type Build = {
 	proofs?: EntryId[];
 	report?: EntryId;
@@ -151,8 +157,9 @@ export type Build = {
 	receipts: { sha: Sha; reports: CheckReport[] } | null;
 	coordinator: ConversationId;
 	workers: Record<string, WorkerRecord>;
-	merging: { id: number; worker: string } | null;
-	queue: string[];
+	merging: ({ id: number } & MergeGroup) | null;
+	queue: (string | MergeGroup)[];
+	queuedAt?: Record<string, number>;
 	takeTrunk: Sha | null;
 };
 export type Landed = { sha: Sha; from: Sha; changed: boolean };
@@ -178,6 +185,7 @@ export type Delivery =
 	| {
 			at: "closed";
 			outcome: Outcome;
+			publication?: string;
 			build: Build | null;
 			landed: Landed | null;
 			cas: number | null;
@@ -197,12 +205,16 @@ export type Work = {
 	origin?: Origin;
 	lastReview?: DecisionId;
 	checksFile?: string;
+	extraChecks?: (Check & { argv: string[] })[];
 	checksAdded?: { ids: string[] };
 	guidance: { role: Role; kind: GuidanceKind; name: string }[];
 	seq: number;
 	started: number;
 	design: Design;
-	activeArenas: Record<number, { lead: Desk; kind: ArenaKind }>;
+	activeArenas: Record<
+		number,
+		{ lead: Desk; kind: ArenaKind; agents?: ConversationId[] }
+	>;
 	arenas?: EntryId[];
 	delivery: Delivery;
 	stuck: Record<string, Retry>;
@@ -217,7 +229,7 @@ const latest = {
 	checkpointWhen: () => true,
 } as const;
 type PreviousWork = Omit<Work, "design" | "activeArenas"> & {
-	design: Omit<Design, "arena" | "challenged" | "pending"> & {
+	design: Omit<Design, "arena" | "pending"> & {
 		arena?: { result: EntryId | null; challenged: boolean } | null;
 		pending:
 			| Exclude<Pending, { at: "challenge" }>
@@ -250,7 +262,6 @@ export const WorkDoc = defineDoc<Work>({
 			pending: null,
 			rounds: [],
 			arena: [],
-			challenged: false,
 		},
 		activeArenas: {},
 		arenas: [],
@@ -281,7 +292,6 @@ export const WorkDoc = defineDoc<Work>({
 				arena: arena?.result
 					? [{ result: arena.result, hasCandidates: true }]
 					: [],
-				challenged: arena?.challenged ?? false,
 				pending:
 					pending?.at === "challenge"
 						? {
@@ -319,6 +329,8 @@ export const ReceiptDoc = defineDoc<{
 	checkpointWhen: () => true,
 });
 export type Proposal = { text: string; details?: string };
+export const revision = (d: Design) =>
+	d.pending?.proposal ?? d.rounds.at(-1)?.proposal ?? bound(d)?.document;
 export const DocumentEntry = defineEntry<Proposal>("keel.document");
 export const TaskEntry = defineEntry<{ text: string }>("keel.task");
 export const ReportEntry = defineEntry<{ text: string }>("keel.report");

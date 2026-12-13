@@ -1,5 +1,8 @@
 # Build path failure cases
 
+- Handover must report the fresh final check results. A long build must not bury the decisions in successful item logs or repeat every closed finding. Preserve the parked work and verifier pointers.
+- The verifier might finish after a new binding. Preserve the failed attempt with the old and new revisions, never publish it, and let a fresh verifier inspect the evidence.
+
 - Coordinator, worker, and verifier names lead with their role. An owner rename after Ground must be used for new roles, new decision titles, and the landing commit, not the previous work document name. A long title must never cut off the role.
 
 - Start from the pinned trunk, or create a missing trunk with CAS. Two starts pinned before trunk exists can both start from the same Keel-created trunk; neither writes base or accepts a foreign creation. A divergent trunk, unavailable repository, or missing or invalid checks opens a stuck decision. Retry reads a new pin.
@@ -11,6 +14,7 @@
 - Refuse dirty, foreign, or non-descending worker heads. Report conflicting paths, failed receipts, or verifier evidence without advancing the build.
 - The verifier sees the exact candidate in a detached checkout, its previous head, bound design and authority, receipts, changed policy paths, and the worker's tasks and report.
 - A missing verdict or failed verifier run blocks. A stale turn cannot pass. Cancellation during review stops the verifier and cannot authorize an advance.
+- An explicit group checks and verifies only its final ordered candidate. Review includes every member's task and report. Publish that SHA once and record the separately pinned worker heads, even if a worker branch moves during review. A later member's conflict or a blocked verdict must not publish a prefix. Send one result naming the group.
 - Serialize queued merges against successive build heads. Advance only the checked candidate by CAS. Replay must reuse the pinned op, receipts, verifier and advance. Remove both disposable checkouts after all outcomes; leave worker checkouts for rework.
 - `finish` without a nonblank owner report fails even after a settled merge. The report is stored independently; a later `finish` after a block replaces the report used for hand-over.
 - Hand-over starts with the work name and any provenance, then short landing SHAs, design bindings, landing check results, structured verification outcomes with conversation numbers, guidance read, and the latest report. Long designs and verdicts must not appear or inflate the basis. Recovery must not duplicate proofs.

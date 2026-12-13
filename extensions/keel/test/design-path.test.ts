@@ -764,8 +764,26 @@ test("Ground resolves exact immutable references before adopting", async (t) => 
 	);
 	const review = await s.ask("design");
 	await s.answer("design", "approve");
-	await s.run(ground(`decision:${review.id}`), idle);
-	assert.deepEqual((await s.work())?.design.route, {
+	const reuse = ground(`decision:${review.id}`);
+	await s.run(reuse, idle);
+	assert.equal((await s.work())?.design.route, null);
+	assert.equal((await s.work())?.design.bindings.at(-1)?.decision, review.id);
+	const next = await s.h.createConversation(
+		{
+			ownership: { kind: "ownerless" },
+			agent: { ...(await s.commit(entry)), cwd: root },
+		},
+		ctx,
+	);
+	namingScript(s.provider, undefined, ground(`decision:${review.id}`), idle);
+	await (
+		await next.submit(
+			{ type: "input", content: "Use the approved design." },
+			ctx,
+		)
+	).wait(ctx);
+	await s.settle();
+	assert.deepEqual((await s.h.snapshot(WorkDoc, next.id, ctx))?.design.route, {
 		route: "reference",
 		reference: `decision:${review.id}`,
 	});
@@ -940,7 +958,7 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	assert.ok(extension.tools?.some((tool) => tool.name === "design"));
 	assert.ok(extension.tools?.some((tool) => tool.name === "steer"));
 	for (const [role, allowed, model] of [
-		["designer", false],
+		["designer", true],
 		["coordinator", true],
 		["worker", true],
 		["verifier", true],
@@ -971,7 +989,7 @@ test("open roles retain project extensions while closed seats cannot gain projec
 	);
 });
 
-test("design rejects a designer who is offered it and an authorized seat without a binding", async (t) => {
+test("design rejects a closed role and needs a proposal or binding", async (t) => {
 	const s = await setup(t);
 	await s.run(call("ground", grounded), idle);
 	await s.commit((tx) => configure(tx, s.root.id, { tools: { remove: [] } }));
@@ -987,7 +1005,7 @@ test("design rejects a designer who is offered it and an authorized seat without
 	);
 	assert.match(steerError ?? "", /role cannot call steer/i);
 	for (const [role, expected] of [
-		["designer", /role cannot call design/i],
+		["judge", /role cannot call design/i],
 		["coordinator", /no bound design/i],
 	] as const) {
 		await s.commit(async (tx) => {
@@ -1018,7 +1036,7 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 		/one task through `assign`, `merge` and verification before you fan out/,
 		/The goal, and the part of the design the task builds/,
 		/paths the worker may change, and the paths it must not/,
-		/commit and report the task depends on, pasted in full/,
+		/relevant evidence/i,
 		/evidence that proves the task done/,
 		/actions the worker must not take/,
 		/Name no other worker by its label/,
@@ -1032,7 +1050,7 @@ test("the coordinator's instructions leave build planning to the coordinator", a
 	const assign = extension.tools!.find((tool) => tool.name === "assign");
 	assert.match(
 		assign!.description,
-		/whole brief.*goal.*paths.*pasted in full.*evidence.*must not do/s,
+		/whole brief.*goal.*paths.*relevant evidence.*must not do/s,
 	);
 	await t.test("shows the default worker cap", () => {
 		assert.match(instructions, /keep at most 10 workers running at once/);
@@ -1055,6 +1073,45 @@ test("the designer's instructions leave slice planning and estimates to the coor
 	assert.match(
 		instructions ?? "",
 		/The coordinator owns the build plan, so do not plan slices or estimate size\./,
+	);
+});
+
+test("an amendment uses the current revision, shows the change and retains private details", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", grounded),
+		call("propose", {
+			document: "Keep the old title.\n\nUnrelated background.",
+			details: "Private steps.",
+		}),
+	);
+	const base = (await s.work())!.design.pending!.proposal;
+	await s.answer("design", "revise", [{ text: "Use the new title." }], idle);
+	await s.run(call("design", {}), idle);
+	assert.match(
+		JSON.stringify(await s.entries()),
+		new RegExp("Revision " + base),
+	);
+	const edits = [{ before: "old title", after: "new title" }];
+	await s.run(
+		call("propose", { base: base + 1, edits }),
+		call("propose", { base, edits: [{ before: "titleX", after: "titleY" }] }),
+		idle,
+	);
+	assert.equal((await s.work())!.asked.design, undefined);
+	await s.run(call("propose", { base, edits }));
+	const revised = await s.ask("design");
+	assert.match(revised.text, /new title/);
+	assert.doesNotMatch(revised.text, /Unrelated background|Private steps/);
+	const docs = (await s.entries()).filter((e) => e.kind === "keel.document");
+	assert.equal(docs.length, 2);
+	assert.equal(
+		(docs[0]!.data as { text: string }).text,
+		"Keep the new title.\n\nUnrelated background.",
+	);
+	assert.equal(
+		(docs[0]!.data as { details: string }).details,
+		"Private steps.",
 	);
 });
 

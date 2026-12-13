@@ -188,6 +188,11 @@ test("only the current owner round binds, including after revise or supersession
 	for (const e of [ground, arena]) refused(w, e);
 	const revised = answer(w, "design", "revise").work;
 	refused(revised, reference);
+	refused(revised, {
+		...ground,
+		route: "decide",
+		reason: "Avoid an owner decision",
+	});
 	const decline = answer(w, "design", "decline");
 	assert.deepEqual(decline.work.delivery.at, "closed");
 	if (decline.work.delivery.at === "closed")
@@ -217,12 +222,12 @@ test("only the current owner round binds, including after revise or supersession
 	const declined = answer(change, "design", "decline");
 	assert.deepEqual(bound(declined.work.design), bound(withBuild().design));
 	assert.equal(declined.work.delivery.at, "build");
-	accepted(declined.work, reference);
+	refused(declined.work, reference);
 });
 test("the first proposal after an arena waits for its own challenge", () => {
 	refused(fresh(), arena);
 	const feature = { ...ground, playbook: "feature" };
-	refused(after(fresh(), feature), propose);
+	ask(accepted(after(fresh(), feature), propose).actions, "design");
 	const started = accepted(after(withBuild(), feature), arena);
 	const job = started.actions.find((a) => a.do === "start")?.procedure;
 	assert.ok(job?.kind === "arena");
@@ -280,7 +285,9 @@ test("the first proposal after an arena waits for its own challenge", () => {
 			conversations: [verifier],
 		});
 	}
-	const challenge = accepted(after(additional.work, done, empty), propose);
+	const compared = after(additional.work, done, empty);
+	ask(accepted(compared, propose).actions, "design");
+	const challenge = accepted(compared, { ...propose, challenge: true });
 	assert.deepEqual(starts(challenge.actions), ["challenge"]);
 	const challenger = challenge.actions.find((a) => a.do === "start")?.procedure;
 	assert.ok(challenger?.kind === "challenge");
@@ -291,9 +298,14 @@ test("the first proposal after an arena waits for its own challenge", () => {
 		report: "Check X",
 	} as const;
 	ignored(challenge.work, { ...report, n: report.n + 1 });
-	const reviewed = accepted(challenge.work, report);
-	const basis = ask(reviewed.actions, "design").basis;
-	assert.ok(basis.kind === "design" && basis.report === report.report);
+	const privateDraft = accepted(challenge.work, report);
+	assert.ok(!privateDraft.actions.some((a) => a.do === "ask"));
+	refused(privateDraft.work, propose);
+	const reviewed = accepted(privateDraft.work, {
+		...propose,
+		resolution: "Fixed X",
+	});
+	ask(reviewed.actions, "design");
 	const revised = answer(
 		{ ...reviewed.work, asked: { design: "desk#2" } },
 		"design",
@@ -306,7 +318,7 @@ test("the first proposal after an arena waits for its own challenge", () => {
 		"design",
 		"decline",
 	).work;
-	refused(after(declined, feature), propose);
+	ask(accepted(after(declined, feature), propose).actions, "design");
 });
 test("v2 work keeps its candidate and running arena numbers when loaded", () => {
 	const old = withBuild();
@@ -326,7 +338,10 @@ test("v2 work keeps its candidate and running arena numbers when loaded", () => 
 	};
 	const idle = load({});
 	assert.deepEqual(idle.activeArenas, {});
-	assert.deepEqual(starts(accepted(idle, propose).actions), ["challenge"]);
+	assert.deepEqual(
+		starts(accepted(idle, { ...propose, challenge: true }).actions),
+		["challenge"],
+	);
 	const running = load({ designer: { n: 13, kind: "architecture" } });
 	refused(running, propose);
 	accepted(running, {
@@ -668,6 +683,58 @@ test("a running previously merged worker can be steered but not merged", () => {
 		refused: "This worker is busy. Use steer for its current task.",
 	});
 });
+test("a group reserves one FIFO slot and releases every member together", () => {
+	const w = after(pool(), merge);
+	const group = { ...merge, worker: "w2", companions: ["w3"] };
+	for (const companions of [
+		["w2"],
+		["w3", "w3"],
+		["w1"],
+		["unknown"],
+		["__proto__"],
+	])
+		refused(w, { ...group, companions });
+	assert.ok(
+		"refused" in step(w, group, { ...facts, running: workers.w3.conversation }),
+	);
+	const busy = after(w, { ...rework, worker: "w3" });
+	refused(busy, group);
+	const queued = after(w, group);
+	assert.ok(queued.delivery.at === "build");
+	assert.equal(queued.delivery.build.queue.length, 1);
+	const active = after(queued, {
+		kind: "merged",
+		id: queued.delivery.build.merging!.id,
+		result: merged,
+	});
+	assert.ok(active.delivery.at === "build");
+	assert.equal(active.delivery.build.queue.length, 0);
+	for (const state of [queued, active])
+		for (const worker of ["w2", "w3"]) {
+			refused(state, { ...assign, worker });
+			refused(state, { ...merge, worker });
+			assert.ok(
+				"refused" in
+					step(
+						state,
+						{ ...steer, worker },
+						{ ...facts, running: workers.w3.conversation },
+					),
+			);
+		}
+	const result = { kind: "blocked", text: "Fix the combination." } as const;
+	const retry = after(active, {
+		kind: "merged",
+		id: active.delivery.build.merging!.id,
+		result,
+	});
+	assert.ok(retry.delivery.at === "build");
+	for (const worker of ["w2", "w3"]) {
+		assert.deepEqual(retry.delivery.build.workers[worker]!.lastReturn, result);
+		assert.equal(retry.delivery.build.workers[worker]!.merged, null);
+		accepted(retry, { ...merge, worker });
+	}
+});
 test("merge outcomes release one FIFO position, and only success changes the head", () => {
 	const w = after(
 		pool(),
@@ -762,6 +829,19 @@ test("finish requires a settled build with a merge and an empty queue", () => {
 	);
 	assert.deepEqual(starts(land.actions), ["land"]);
 });
+test("an escalated choice must be settled before finish, without re-binding for an applied rule", () => {
+	const before = withBuild({
+		at: "build",
+		build: { ...build, receipts: { sha: build.head, reports: [] } },
+	});
+	const open = after(before, { ...routed, action: "design" });
+	refused(open, finish);
+	const resolved = after(open, { ...routed, action: "apply", designer: true });
+	assert.deepEqual(bound(resolved.design), bound(before.design));
+	assert.deepEqual(starts(accepted(resolved, finish).actions), ["verify"]);
+	refused(fresh(), { ...ground, route: "decide" });
+});
+
 test("taking a finding on a grounded reference needs owner review", () => {
 	const grounded = after(fresh(), reference);
 	const taken = after(grounded, { ...routed, action: "take" });
@@ -787,7 +867,18 @@ test("taking a finding while a proposal waits supersedes that proposal", () => {
 test("scope changes revoke full verification and its old pass", () => {
 	for (const e of [propose, routed, { ...propose, document: next }]) {
 		let w = withBuild(atVerify());
-		if ("document" in e && e.document === next) w = after(w, reference);
+		if ("document" in e && e.document === next) {
+			w.design.bindings = [
+				{
+					route: "reference",
+					reference: reference.reference,
+					document: doc,
+					decision: null,
+					at: 1,
+				},
+			];
+			w = after(w, reference);
+		}
 		const changed = accepted(w, e);
 		if ("document" in e && e.document === next) {
 			assert.equal(changed.work.design.bindings.length, 2);

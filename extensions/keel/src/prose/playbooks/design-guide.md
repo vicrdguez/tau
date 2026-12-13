@@ -1,54 +1,60 @@
 ---
-description: Write an owner-facing design for review at the level of seams and modules.
+description: Write a brief the coordinator can build from and the owner can decide on in one read.
 ---
 
 # Design guide
 
-Write a design the owner can decide from and the coordinator can build from. Use the following shape as a guide, not a required format. Prefer a diagram to prose where it explains faster. Use a Mermaid flowchart for dependencies, a sequence diagram for a flow or a state diagram for a lifecycle. Name a principle where it explains a choice, and list it under "Principles that shaped this".
-
-The review stands alone. Name other work by its title and #conversation, never by an internal ID.
-
-A feature on the review route needs an architecture arena before you propose. You can also run one on the reference route. If it finds a better design than the reference, use `file` to record the improvement and build what the reference settles, or Ground again on the review route.
+Write for the person who needs to act. A bug fix needs the cause, the fix and the failing example. A product choice needs the consequence of each option. Neither needs a tour of the repository.
 
 ## Write it
 
-These rules apply to the whole document and to the builder details. The owner decides from what you write, so write it to be read once. Read the `unslop` playbook and apply it before you propose. The `technical-writing` playbook holds the full rules.
+These are soft targets. Spend a few extra words on a boundary that would be easy to get wrong.
 
-- Open with the owner's goal and what changes for the people who use or maintain the system.
-- Back every claim about current code with `file:line`. Label every prediction as measured, inferred or a guess.
-- Write short declarative sentences, one thought each. Use no long dashes, and no colon as a connector in the middle of a sentence.
-- Use the real symbol, file and command names. Call each thing by one name throughout.
-- Make each heading state its point.
-- On a tradeoff, give your view and a recommendation, not a list of pros and cons.
+- Routine brief: 100 to 200 words.
+- One owner choice: 150 to 300 words.
+- Feature: about 500 words.
+- Major design: about 1,000 words.
+- Revision: 100 to 300 words on what changed and why.
 
-## What you get
+Use only the sections that help. Read the `unslop` playbook. See `technical-writing` for examples. Cite the source of constraints. Distinguish observations from estimates. Refer to other work by title and #conversation.
 
-Start with the owner's goal and what changes for the people who use or maintain the system. Say what stays the same when it bounds the proposal.
+## The decision
 
-## Seams
+Start with the owner's goal. Say what users or maintainers will notice. Give your recommendation and name anything important that stays unchanged.
 
-Draw a diagram of the components and what depends on what. Mark each boundary as new, changed or existing. Name what crosses each boundary, who owns it, and which invariant it protects. List the dependencies that must never exist, with the reason for each. These constraints are what an implementer would not reach by chance.
+## How it works
 
-## Modules
+Trace one representative use. A small diagram can replace a paragraph. Mention failure and retry paths when they change what someone sees or who owns the result.
 
-Name each affected module, its responsibility and what it may depend on. Show the core types and signatures a caller relies on, without bodies. In an existing codebase, show in full the modules that create or change a boundary or set a pattern others will copy, and summarize the rest in a line each. Use an example call when it explains how the pieces fit better than the signatures alone.
+### Seams and modules
 
-## How it fits
+For a change in structure, start with one example call. Show the outcome the caller needs, who owns it and how long it stays valid.
 
-Use a sequence or state diagram to show the main flow. Include the failure or retry paths that affect ownership or what the owner sees.
+```ts
+const checked = check(definitions);
+const sweep = checked.bind(requests);
+```
 
-## Tradeoffs and alternatives
+The caller checks definitions once and can bind many requests. A sweep keeps the checked program and its ordered results together. Callers cannot accidentally pair results with the wrong program. They do not need to know the order of validation passes.
 
-Compare the credible alternatives with your recommendation. Say what the chosen design costs, what it protects, and why the simpler alternative would not meet the goal if that is the case.
+Name the few interfaces that change. What does each module hide from callers? Which invariant does it own? What may its neighbors depend on? Leave unchanged modules out.
+
+## Alternatives
+
+Compare keeping the responsibility where it is with moving it behind a new interface. Explain which choice prevents accidental access to private state, what cost it hides from callers and which files would have to change together. Splitting a module can make callers coordinate more work. Keeping it together can expose facts a neighbor should never change. Say which cost matters here.
 
 ## Choices the owner may want to change
 
-Decide each open choice and build the design on your recommendation. List the options, consequences and recommendation for each choice the owner may want to change. Approval accepts all recommendations. The owner can annotate to pick another option.
+Ask only about choices the request and prior decisions leave open. Give a default, one credible alternative and the consequence of each. If a test can answer the question, run it instead.
 
 ## Principles that shaped this
 
-Give each principle that changed a decision its own line. Start the line with the principle's name in backticks, then name the choice it changed. List only principles you read with `principle` during this work. Keel refuses a proposal that lists a principle you did not read.
+Keep this list easy to scan. Give each principle one line, starting with its name in backticks, followed by the specific choice it changed. Include only principles you read with `principle` and used. For example:
+
+- `model-the-domain` kept the checked program and ordered results in one sweep.
 
 ## Builder details
 
-Put what a builder needs and the owner does not approve in the `details` field of `propose`. That covers migration steps, edge cases, hazards you found and how to verify the change. Do not split the work into slices, order it or estimate its size or time. The coordinator owns the build plan. If the owner asked for a size or time limit, it is a requirement, so write it in the document. Keep everything the owner needs to approve in the document.
+Use the private `details` field for evidence, hazards and verification instructions that the owner does not need to approve. Link to existing material instead of repeating it. Never hide a change of scope in builder details.
+
+Do not split the work into slices, order it or estimate its size or time. The coordinator owns the build plan. Include limits the owner explicitly requested.

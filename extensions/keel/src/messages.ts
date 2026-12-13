@@ -2,7 +2,7 @@ import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
 import { addedChecks, parseChecks } from "./checks.ts";
-import type { Action } from "./machine.ts";
+import { type Action, mergeMembers } from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
 	ArenaEntry,
@@ -15,6 +15,7 @@ import {
 	type Proposal,
 	ReportEntry,
 	type Role,
+	revision,
 	TaskEntry,
 	type Work,
 	type WorkId,
@@ -120,7 +121,7 @@ export async function feedback(tx: Tx, id: DecisionId) {
 const reviewNumber = (id: DecisionId | null | undefined) =>
 	id ? Number(id.slice(id.lastIndexOf("#") + 1)) : 0;
 const reviewTitle = (w: Work, name: string) =>
-	`${name} · review ${reviewNumber(w.lastReview) + 1}`;
+	`${name} · ${w.design.route?.route === "question" ? "decision" : "review"} ${reviewNumber(w.lastReview) + 1}`;
 const list = new Intl.ListFormat("en");
 function reviewGuidance(w: Work) {
 	const reads = w.guidance.filter((g) => g.role === "designer");
@@ -178,7 +179,8 @@ export async function reviewText(
 	work: WorkId,
 	w: Work,
 	proposal: Proposal,
-	report: string | null,
+	resolution: string | null,
+	delta?: string,
 ) {
 	const last = w.design.rounds.at(-1),
 		pending = w.design.pending;
@@ -189,8 +191,9 @@ export async function reviewText(
 	const binding = bound(w.design),
 		previous = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
-	const changes = await designChanges(tx, previous, proposal);
-	const notes = id && (await feedback(tx, id));
+	const question = w.design.route?.route === "question";
+	const changes = !question && (await designChanges(tx, previous, proposal));
+	const notes = (!question || prior) && id && (await feedback(tx, id));
 	const checks =
 		w.delivery.at === "unbuilt" && w.checksFile !== undefined
 			? parseChecks(w.checksFile)
@@ -203,12 +206,14 @@ export async function reviewText(
 				!("invalid" in checks) &&
 				`Keel will add .keel/checks.json: ${checks.map(({ id }) => id).join(", ")} if missing at build start.`,
 		await originText(tx, w.origin),
-		reviewGuidance(w),
-		await arenaSummary(tx, w),
+		w.extraChecks?.length &&
+			`Additional checks: ${w.extraChecks.map((c) => c.id).join(", ")}.`,
+		!question && reviewGuidance(w),
+		!question && (await arenaSummary(tx, w)),
 		changes,
 		notes && `Owner notes\n${notes}`,
-		report && `Challenger\n${report}`,
-		proposal.text,
+		resolution && `Challenge resolved\n${resolution}`,
+		delta ?? proposal.text,
 		proposal.details &&
 			`Builder details (${proposal.details.trim().split(/\s+/).length} words) go to the build with this design.`,
 	]
@@ -228,7 +233,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 						id,
 						w,
 						(await tx.entry(DocumentEntry, b.proposal))!.data,
-						b.report,
+						null,
 					)),
 			};
 		case "handover": {
@@ -241,29 +246,54 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 			const designs = await Promise.all(
 				w.design.bindings.map((binding) => designLine(tx, binding)),
 			);
+			const last = bound(w.design);
+			const principles =
+				last && !last.decision
+					? sections(
+							(await tx.entry(DocumentEntry, last.document))!.data.text,
+						).get("Principles that shaped this")
+					: undefined;
 			const proofs = await Promise.all(
-				(build.proofs ?? []).map(async (id) => {
-					const { subject, outcome, verifier } = (await tx.entry(
-						ProofEntry,
-						id,
-					))!.data;
-					return `- ${subject.slice(0, 1).toUpperCase()}${subject.slice(1)}: ${outcome} (#${verifier}).`;
-				}),
+				(build.proofs ?? []).map(
+					async (id) => (await tx.entry(ProofEntry, id))!.data,
+				),
 			);
+			const passes = new Set(
+				proofs.filter(
+					(p) => p.subject.startsWith("merge of ") && p.outcome === "pass",
+				),
+			);
+			const verification = ["Verification:"];
+			if (passes.size > 8)
+				verification.push(`- ${passes.size} item verifications passed.`);
+			for (const proof of proofs) {
+				if (passes.size > 8 && passes.has(proof)) continue;
+				const { subject, outcome, verifier } = proof;
+				verification.push(
+					`- ${subject.slice(0, 1).toUpperCase()}${subject.slice(1)}: ${outcome} (#${verifier}).`,
+				);
+			}
 			const text = [
 				`# ${title}`,
 				await originText(tx, w.origin),
 				landed.changed
 					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
 					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
+				"## Coordinator's report",
+				(await tx.entry(ReportEntry, build.report))!.data.text,
+				"## Decisions",
 				designs.join("\n"),
+				...(w.design.decisions ?? []).map(
+					({ item, note }) => `- Item ${item}. ${note}`,
+				),
+				principles?.join("\n").trim(),
+				landed.changed &&
+					`Accept to publish this exact commit on a dedicated branch and open a pull request to ${build.repo.base} if origin is on GitHub. Keel never merges the pull request.`,
 				w.checksAdded && addedChecks(w.checksAdded),
 				await arenaSummary(tx, w),
 				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
-				["Verification:", ...proofs].join("\n"),
+				verification.join("\n"),
 				handoverGuidance(w),
-				"## Coordinator's report",
-				(await tx.entry(ReportEntry, build.report))!.data.text,
 				await handoverItems(tx, id),
 			]
 				.filter(Boolean)
@@ -316,6 +346,10 @@ async function referenceText(tx: Tx, reference: string, ownerFacing: boolean) {
 	return "to a saved design";
 }
 async function designLine(tx: Tx, binding: Binding) {
+	if (binding.route === "decide")
+		return `Decided within scope: ${binding.reason}`;
+	if (binding.route === "question")
+		return `Owner decision: ${(await tx.entry(DocumentEntry, binding.document))!.data.text}\n${await feedback(tx, binding.decision!)}`.trimEnd();
 	if (binding.route === "reference")
 		return `Design: settled by reference ${await referenceText(tx, binding.reference, true)}.`;
 	const d = binding.decision && (await decision(tx, binding.decision));
@@ -325,6 +359,76 @@ async function designLine(tx: Tx, binding: Binding) {
 			: "";
 	return `Design: approved in review ${reviewNumber(binding.decision)}${notes}.`;
 }
+export async function designerDraft(tx: Tx, w: Work) {
+	const id = revision(w.design);
+	if (!id) return;
+	const data = (await tx.entry(DocumentEntry, id))!.data;
+	const decision =
+		w.design.rounds.at(-1)?.decision ?? bound(w.design)?.decision;
+	return [
+		`Revision ${id}`,
+		decision && (await feedback(tx, decision)),
+		buildDocument(data),
+		...(w.design.decisions ?? []).map(
+			({ item, note }) => `Applied choice for item ${item}: ${note}`,
+		),
+		w.design.pending?.at === "resolve" && w.design.pending.report,
+	]
+		.filter(Boolean)
+		.join("\n\n");
+}
+
+export function buildStatus(w: Work, now: number) {
+	const d = w.delivery,
+		b = "build" in d ? d.build : null;
+	const lines = [
+		`Delivery: ${d.at}. Design: ${w.design.pending?.at ?? (w.design.reviewRequired ? "review required" : bound(w.design) ? "bound" : "unbound")}.`,
+		...Object.entries(w.activeArenas).map(
+			([id, a]) => `Active ${a.kind} arena ${id} for the ${a.lead}.`,
+		),
+		...(w.design.decisions ?? []).map(
+			({ item, note }) => `Applied to item ${item}: ${note}`,
+		),
+	];
+	for (const item of w.design.escalated ?? [])
+		lines.push(`Awaiting design decision on item ${item}.`);
+	for (const key of Object.keys(w.asked)) lines.push(`Owner decision: ${key}.`);
+	if (d.at === "closed") {
+		lines.push(`Outcome: ${d.outcome}.`);
+		if (d.landed) lines.push(`Landed: ${d.landed.sha}.`);
+		if (d.publication) lines.push(d.publication);
+	}
+	if (!b) return lines.join("\n");
+	lines.push(
+		`Build ${b.head}. Checks: ${b.checks.map((c) => c.id).join(", ")}.`,
+	);
+	if (b.receipts?.sha === b.head)
+		lines.push(
+			...b.receipts.reports.map(
+				(r) =>
+					`${r.id}: ${r.code === 0 ? "pass" : "fail"}${r.reusedFrom ? ` from ${r.reusedFrom}` : ""}`,
+			),
+		);
+	if (b.merging) lines.push(`Verifying ${mergeMembers(b.merging).join(", ")}.`);
+	for (const slot of b.queue) {
+		const members = mergeMembers(slot),
+			label = members.join(", ");
+		const at = b.queuedAt?.[members[0]!];
+		lines.push(
+			`Queued: ${label}${at === undefined ? "" : ` for ${Math.max(0, Math.floor((now - at) / 1000))}s`}.`,
+		);
+	}
+	for (const [label, r] of Object.entries(b.workers)) {
+		const state = r.busy
+			? "running"
+			: r.merged
+				? `merged ${r.merged.slice(0, 7)}`
+				: (r.lastReturn?.kind ?? "reported");
+		lines.push(`${label} ${state} · task ${r.tasks.at(-1)}`);
+	}
+	return lines.join("\n");
+}
+
 export async function authority(tx: Tx, id: WorkId, w: Work) {
 	const document = (await tx.entry(DocumentEntry, bound(w.design)!.document))!;
 	return headed(tx, id, w, document.data.text);
@@ -335,9 +439,26 @@ async function headed(tx: Tx, id: WorkId, w: Work, document: string) {
 	const header =
 		binding.route === "reference"
 			? `Design for ${work} settled by reference ${await referenceText(tx, binding.reference, false)}`
-			: `Approved design for ${work}, review ${reviewNumber(binding.decision)}`;
+			: binding.route === "decide"
+				? `Design for ${work} decided within scope. ${binding.reason}`
+				: `Approved design for ${work}, review ${reviewNumber(binding.decision)}`;
+	const prior: string[] = [];
+	if (binding.route === "question") {
+		for (const prev of w.design.bindings.slice(0, -1).reverse()) {
+			const data = (await tx.entry(DocumentEntry, prev.document))!.data;
+			prior.unshift(
+				data.text,
+				prev.decision ? await feedback(tx, prev.decision) : "",
+			);
+			if (prev.route !== "question") break;
+		}
+	}
 	return [
 		`${header} · playbook ${w.design.playbook}`,
+		...prior,
+		...(w.design.decisions ?? []).map(
+			({ item, note }) => `Applied choice for item ${item}: ${note}`,
+		),
 		binding.decision && (await feedback(tx, binding.decision)),
 		document,
 	]
@@ -373,7 +494,7 @@ export async function renderMessage(
 				.join("\n\n");
 		}
 		case "routed":
-			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : "Routed to this build"}.\n${m.note}`;
+			return `${m.text}\n\n${m.action === "design" ? "Design change requested by the coordinator" : `Designer chose ${m.action}`}.\n${m.note}`;
 		case "filed":
 		case "checks_needed":
 			return m.text;
@@ -416,7 +537,7 @@ export async function renderMessage(
 				.join("\n\n");
 		}
 		case "merge_result":
-			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
+			return `Merge of ${m.members.join(", ")}: ${JSON.stringify(m.result)}`;
 		case "landed":
 			return `Landing returned: ${JSON.stringify(m.result)}`;
 		case "verified":
@@ -436,7 +557,7 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		case "challenged":
-			return `The owner's review is open.\n\nChallenger\n${m.report}`;
+			return `Private challenge. No review has opened. Read \`design\`, address each finding and include your response in \`resolution\` when you resubmit.\n\n${m.report}`;
 		case "answered": {
 			const d = await decision(tx, m.decision);
 			if (!d) throw Error("Missing decision");
