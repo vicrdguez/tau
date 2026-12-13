@@ -9,12 +9,17 @@ import type {
 	Desk,
 	ItemId,
 	Landed,
+	MergeGroup,
 	Outcome,
 	Retry,
 	Route,
 	RouteAction,
 	Work,
 } from "./work.ts";
+export const mergeMembers = (group: MergeGroup | string) =>
+	typeof group === "string"
+		? [group]
+		: [group.worker, ...(group.companions ?? [])];
 
 type Choices = readonly [string, ...string[]];
 export type Took = Pick<Build, "head" | "trunk" | "checks"> & {
@@ -31,6 +36,7 @@ export type MergeResult =
 			kind: "merged";
 			sha: Sha;
 			workerHead: Sha;
+			companionHeads?: readonly Sha[];
 			reports: readonly CheckReport[];
 			verdict: string;
 	  }
@@ -56,7 +62,7 @@ export type Procedure =
 			| { base: Sha }
 			| { reuse: Worker }
 	  ))
-	| { kind: "merge"; id: number; worker: string }
+	| ({ kind: "merge"; id: number } & MergeGroup)
 	| { kind: "arena"; n: number; lead: Desk; brief: ArenaBrief }
 	| ({ kind: "challenge"; n: number; proposal: EntryId } & (
 			| { results: EntryId[] }
@@ -85,7 +91,7 @@ type Command =
 	| { kind: "unpark"; item: ItemId; text: string }
 	| { kind: "assign"; task: EntryId; worker?: string }
 	| { kind: "steer"; worker: string; text: string }
-	| { kind: "merge"; worker: string }
+	| ({ kind: "merge" } & MergeGroup)
 	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
@@ -145,7 +151,7 @@ type DeskMessage =
 	| Extract<Command, { kind: "routed" }>
 	| { kind: "binding"; text?: string }
 	| { kind: "resend"; texts: readonly string[]; decision: DecisionId }
-	| { kind: "merge_result"; worker: string; result: MergeResult };
+	| { kind: "merge_result"; members: string[]; result: MergeResult };
 type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
 	| Of<"unpark" | "request_cancel">
@@ -181,7 +187,10 @@ const refuse = (refused: string) => ({ refused });
 function availability(b: Build, label: string, running: ConversationId | null) {
 	const r = Object.hasOwn(b.workers, label) && b.workers[label];
 	if (!r) return { at: "unknown" } as const;
-	if (b.merging?.worker === label || b.queue.includes(label))
+	if (
+		(b.merging && mergeMembers(b.merging).includes(label)) ||
+		b.queue.some((slot) => mergeMembers(slot).includes(label))
+	)
 		return { at: "merging" } as const;
 	if (r.conversation === null) return { at: "opening" } as const;
 	if (r.conversation === running) return { at: "running", r } as const;
@@ -264,9 +273,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 	}
 	const nextMerge = (b: Build) => {
 		if (b.merging) return;
-		const worker = b.queue.shift();
-		if (worker) {
-			b.merging = { id: ++w.seq, worker };
+		const slot = b.queue.shift();
+		if (slot) {
+			b.merging = {
+				id: ++w.seq,
+				...(typeof slot === "string" ? { worker: slot } : slot),
+			};
 			start({ kind: "merge", ...b.merging });
 		}
 	};
@@ -773,32 +785,50 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 		case "merge": {
 			if (d.at !== "build") return refuse("Merge requires Build.");
 			const b = d.build;
-			switch (availability(b, e.worker, facts.running).at) {
-				case "reported":
-				case "merged":
-					break;
-				case "running":
-					return refuse("Wait for this worker's run to end before merging.");
-				default:
-					return refuse("Worker is not ready to merge.");
-			}
-			b.queue.push(e.worker);
+			const members = mergeMembers(e);
+			if (new Set(members).size !== members.length)
+				return refuse("Duplicate worker in merge.");
+			for (const label of members)
+				switch (availability(b, label, facts.running).at) {
+					case "reported":
+					case "merged":
+						break;
+					case "running":
+						return refuse("Wait for this worker's run to end before merging.");
+					default:
+						return refuse("Worker is not ready to merge.");
+				}
+			b.queue.push(
+				e.companions?.length
+					? { worker: e.worker, companions: e.companions }
+					: e.worker,
+			);
 			nextMerge(b);
 			break;
 		}
 		case "merged": {
 			if (d.at !== "build" || d.build.merging?.id !== e.id) return ignored;
 			const b = d.build,
-				worker = b.merging!.worker,
+				members = mergeMembers(b.merging!),
 				r = e.result;
 			if (r.kind === "merged") {
 				b.head = r.sha;
 				b.receipts = { sha: r.sha, reports: [...r.reports] };
-				b.workers[worker]!.merged = r.workerHead;
-				delete b.workers[worker]!.lastReturn;
-			} else b.workers[worker]!.lastReturn = r;
+				const heads = [r.workerHead, ...(r.companionHeads ?? [])];
+				for (const [i, label] of members.entries()) {
+					const record = b.workers[label]!;
+					record.merged = heads[i]!;
+					delete record.lastReturn;
+				}
+			} else {
+				for (const label of members) b.workers[label]!.lastReturn = r;
+			}
 			b.merging = null;
-			desk("coordinator", { kind: "merge_result", worker, result: r });
+			desk("coordinator", {
+				kind: "merge_result",
+				members,
+				result: r,
+			});
 			nextMerge(b);
 			break;
 		}

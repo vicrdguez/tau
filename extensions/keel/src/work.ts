@@ -139,6 +139,7 @@ export type WorkerRecord = {
 			report: string;
 	  }
 );
+export type MergeGroup = { worker: string; companions?: string[] };
 export type Build = {
 	proofs?: EntryId[];
 	report?: EntryId;
@@ -151,8 +152,8 @@ export type Build = {
 	receipts: { sha: Sha; reports: CheckReport[] } | null;
 	coordinator: ConversationId;
 	workers: Record<string, WorkerRecord>;
-	merging: { id: number; worker: string } | null;
-	queue: string[];
+	merging: ({ id: number } & MergeGroup) | null;
+	queue: (string | MergeGroup)[];
 	takeTrunk: Sha | null;
 };
 export type Landed = { sha: Sha; from: Sha; changed: boolean };

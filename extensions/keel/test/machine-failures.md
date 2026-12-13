@@ -12,6 +12,7 @@
 - A notice about a missed steer, unanswered steer or late answer reaches the coordinator even after rework, without changing the current assignment. Closed work sends no notice. An old record with multiple tasks on one conversation can still steer and rework.
 - Only the latest unsuccessful merge for that worker belongs in rework. Success clears it. Other workers' results and full verification cannot overwrite it.
 - A worker that merged and then took and reported more work under the old assignment rules can merge again.
+- A group owns one FIFO slot. Duplicate, unknown, busy, or already reserved members refuse the entire request. No member can be reassigned, steered, or merged while queued or active. A failed group releases every member for an individual retry.
 - Only one merge writes at a time. Success advances the build and records the merged worker head. Conflict, failed checks, block, dirt, bad ancestry and obstruction report the result without advancing. Every result starts the next queued merge in order. Stale results do neither.
 - Finish needs a settled Build with a merged change and no queued or running merge. Full verification does not start landing on block or while a design change waits.
 - A new proposal, immediate reference binding or in-scope backlog addition stops full verification. A stale verifier cannot resume the old attempt.

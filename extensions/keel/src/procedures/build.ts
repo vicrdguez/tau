@@ -131,7 +131,7 @@ async function run(j: Job): Promise<Event | undefined> {
 	}
 	if (p.kind === "land") return land(j, b, p.run);
 	if (p.kind === "merge")
-		return { kind: "merged", id: p.id, result: await merge(j, b, p.worker) };
+		return { kind: "merged", id: p.id, result: await merge(j, b, p) };
 	if (p.kind === "verify") {
 		const receipts = b.receipts;
 		if (receipts?.sha !== b.head)

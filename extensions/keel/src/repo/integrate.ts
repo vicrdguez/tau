@@ -109,7 +109,7 @@ export async function integrate(
 ): Promise<RepoResult> {
 	const taking = op.kind === "take_trunk";
 	const into = taking ? op.build : op.into,
-		other = taking ? op.trunk : op.item;
+		heads = taking ? [op.trunk] : [op.item, ...(op.companions ?? [])];
 	const work = buildWork(into);
 	if (op.integration !== layout.integration(repo, work, op.key))
 		throw new TypeError("invalid integration path");
@@ -118,36 +118,39 @@ export async function integrate(
 	await ownedBranch(g, into);
 	if (taking && at === op.expected) {
 		const trunk = await g.head(repo.trunk);
-		if (trunk !== other) moved(trunk);
+		if (trunk !== op.trunk) moved(trunk);
 	}
 
 	if (at === op.expected) await freeBranch(g, into, op.integration);
 	// Construct the candidate without ever attaching to the build branch,
 	// or leaving a half-applied merge in an index. Conflict is ordinary data.
-	const merge = await g.run(
-		"merge-tree",
-		"--write-tree",
-		"--name-only",
-		"--no-messages",
-		"-z",
-		oid(op.expected),
-		oid(other),
-	);
-	if (merge.code === 1) {
-		if (at !== op.expected) moved(at);
-		return {
-			kind: "conflict",
-			paths: zlist(merge.stdout).slice(1),
-			against: other,
-		};
+	let candidate = op.expected;
+	for (const other of heads) {
+		const merge = await g.run(
+			"merge-tree",
+			"--write-tree",
+			"--name-only",
+			"--no-messages",
+			"-z",
+			oid(candidate),
+			oid(other),
+		);
+		if (merge.code === 1) {
+			if (at !== op.expected) moved(at);
+			return {
+				kind: "conflict",
+				paths: zlist(merge.stdout).slice(1),
+				against: other,
+			};
+		}
+		const tree = zlist(success(merge))[0]!;
+		candidate = await g.commit(
+			tree,
+			[candidate, other],
+			op.key,
+			taking ? "Take trunk" : op.message,
+		);
 	}
-	const tree = zlist(success(merge))[0]!;
-	const candidate = await g.commit(
-		tree,
-		[op.expected, other],
-		op.key,
-		taking ? "Take trunk" : op.message,
-	);
 	if (at !== op.expected && at !== candidate) moved(at);
 	const published = at === candidate;
 	const pin = taking ? op.trunk : op.pin;
@@ -220,7 +223,12 @@ export async function integrate(
 	if (proof.kind !== "checked" || (!taking && op.hold)) return proof;
 	if (!published) await advance(g, into, op.expected, candidate, op.key);
 	return taking
-		? { kind: "combined", sha: candidate, trunk: other, checks: proof.checks }
+		? {
+				kind: "combined",
+				sha: candidate,
+				trunk: op.trunk,
+				checks: proof.checks,
+			}
 		: { kind: "merged", sha: candidate, checks: proof.checks };
 }
 

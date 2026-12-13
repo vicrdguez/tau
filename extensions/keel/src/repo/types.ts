@@ -63,6 +63,7 @@ export type Integrate =
 			into: BranchName;
 			expected: Sha;
 			item: Sha;
+			companions?: readonly Sha[];
 			checks: readonly Check[];
 			message: string;
 	  }>

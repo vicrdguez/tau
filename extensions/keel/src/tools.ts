@@ -306,9 +306,9 @@ export const tools = [
 	keelTool(
 		"merge",
 		"Check and verify the worker branch before merging it into the build.",
-		obj({ worker: words }),
+		obj({ worker: words, companions: opt(arr(words)) }),
 		"Merge queued.",
-		({ worker }) => ({ kind: "merge", worker }),
+		(args) => ({ kind: "merge", ...args }),
 	),
 	keelTool(
 		"finish",

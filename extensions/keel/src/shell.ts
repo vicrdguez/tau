@@ -25,7 +25,7 @@ import {
 } from "./backlog.ts";
 import { checksReady } from "./checks.ts";
 import { entry as designerSettings } from "./extension.ts";
-import { type Event, step } from "./machine.ts";
+import { type Event, mergeMembers, step } from "./machine.ts";
 import {
 	buildDocument,
 	designChanges,
@@ -193,7 +193,7 @@ export async function publish(
 			data: {
 				subject:
 					by.kind === "merge"
-						? `merge of ${by.worker}`
+						? `merge of ${mergeMembers(by).join(", ")}`
 						: by.kind === "verify"
 							? "full build"
 							: "landing",
@@ -392,11 +392,16 @@ export async function transition(
 	let running: ConversationId | null = null;
 	if ("worker" in event && event.worker !== undefined) {
 		const b = "build" in doc.delivery && doc.delivery.build;
-		const to =
-			b &&
-			Object.hasOwn(b.workers, event.worker) &&
-			b.workers[event.worker]?.conversation;
-		if (to && (await tx.doc(LiveDoc, to)).run) running = to;
+		for (const label of event.kind === "merge"
+			? mergeMembers(event)
+			: [event.worker]) {
+			const to =
+				b && Object.hasOwn(b.workers, label) && b.workers[label]?.conversation;
+			if (to && (await tx.doc(LiveDoc, to)).run) {
+				running = to;
+				break;
+			}
+		}
 	}
 	const result = step(before, event, {
 		now,

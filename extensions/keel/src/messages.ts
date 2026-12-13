@@ -416,7 +416,7 @@ export async function renderMessage(
 				.join("\n\n");
 		}
 		case "merge_result":
-			return `Merge of ${m.worker}: ${JSON.stringify(m.result)}`;
+			return `Merge of ${m.members.join(", ")}: ${JSON.stringify(m.result)}`;
 		case "landed":
 			return `Landing returned: ${JSON.stringify(m.result)}`;
 		case "verified":

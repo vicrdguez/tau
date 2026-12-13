@@ -668,6 +668,58 @@ test("a running previously merged worker can be steered but not merged", () => {
 		refused: "This worker is busy. Use steer for its current task.",
 	});
 });
+test("a group reserves one FIFO slot and releases every member together", () => {
+	const w = after(pool(), merge);
+	const group = { ...merge, worker: "w2", companions: ["w3"] };
+	for (const companions of [
+		["w2"],
+		["w3", "w3"],
+		["w1"],
+		["unknown"],
+		["__proto__"],
+	])
+		refused(w, { ...group, companions });
+	assert.ok(
+		"refused" in step(w, group, { ...facts, running: workers.w3.conversation }),
+	);
+	const busy = after(w, { ...rework, worker: "w3" });
+	refused(busy, group);
+	const queued = after(w, group);
+	assert.ok(queued.delivery.at === "build");
+	assert.equal(queued.delivery.build.queue.length, 1);
+	const active = after(queued, {
+		kind: "merged",
+		id: queued.delivery.build.merging!.id,
+		result: merged,
+	});
+	assert.ok(active.delivery.at === "build");
+	assert.equal(active.delivery.build.queue.length, 0);
+	for (const state of [queued, active])
+		for (const worker of ["w2", "w3"]) {
+			refused(state, { ...assign, worker });
+			refused(state, { ...merge, worker });
+			assert.ok(
+				"refused" in
+					step(
+						state,
+						{ ...steer, worker },
+						{ ...facts, running: workers.w3.conversation },
+					),
+			);
+		}
+	const result = { kind: "blocked", text: "Fix the combination." } as const;
+	const retry = after(active, {
+		kind: "merged",
+		id: active.delivery.build.merging!.id,
+		result,
+	});
+	assert.ok(retry.delivery.at === "build");
+	for (const worker of ["w2", "w3"]) {
+		assert.deepEqual(retry.delivery.build.workers[worker]!.lastReturn, result);
+		assert.equal(retry.delivery.build.workers[worker]!.merged, null);
+		accepted(retry, { ...merge, worker });
+	}
+});
 test("merge outcomes release one FIFO position, and only success changes the head", () => {
 	const w = after(
 		pool(),
