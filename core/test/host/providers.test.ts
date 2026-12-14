@@ -564,7 +564,7 @@ test("failed startup releases the providers it installed", async (t) => {
 			models,
 			source: sourceWith(() => [provider("custom", "chat")]),
 		}),
-		/already running/,
+		/server[/\\]store\.lock is locked/,
 	);
 	assert.deepEqual(models.models.getProviders(), [models.faux.provider]);
 });

@@ -1,9 +1,11 @@
 import {
 	conversationName,
+	decision,
 	emit,
 	prose,
 	request,
 	role,
+	type StartFromReference,
 	saveWorkspaceSnapshot,
 	setConversationName,
 	withdraw,
@@ -17,11 +19,12 @@ import {
 } from "tau/durable";
 import { answer, done, inputKey, message, stop } from "./agent.ts";
 import {
-	browse,
 	describeItem,
 	fileItem,
 	filing,
 	itemAt,
+	itemKey,
+	itemNumber,
 	settleItems,
 } from "./backlog.ts";
 import { checksReady } from "./checks.ts";
@@ -54,6 +57,7 @@ import {
 	DocumentEntry,
 	type GuidanceKind,
 	InputEntry,
+	ItemEntry,
 	type ItemId,
 	KeelEvent,
 	type Origin,
@@ -96,7 +100,6 @@ export type Command =
 	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
-	| { kind: "backlog"; query?: string; before?: ItemId }
 	| { kind: "unpark"; item: ItemId }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
@@ -202,7 +205,6 @@ export async function publish(
 	stamp: number,
 	now: number,
 ) {
-	if (command.kind === "backlog") return browse(tx, command);
 	const work = await tx.doc(WorkDoc, id);
 	const seat = await tx.doc(SeatDoc, from);
 	if (command.kind === "file") {
@@ -333,7 +335,7 @@ export async function publish(
 		if (row?.routing.status === "parked") {
 			if (action !== "take" || work.design.bindings.length)
 				throw new Refused(
-					`Item #${item} is parked. A designer can take it before approval, or the owner can start it through unpark.`,
+					`Item #${item} is parked. A designer can take it before approval, or the owner can start it with send or through unpark.`,
 				);
 		} else if (row?.routing.status !== "open")
 			throw new Refused(`Item #${item} is not open.`);
@@ -552,11 +554,20 @@ export async function transition(
 	// Render first because transcript reads cannot follow a table write.
 	const effects = await Promise.all(
 		actions.map(async (a) => {
-			if (a.do === "tell")
-				return {
-					...a,
-					text: await renderMessage(tx, id, work, a),
-				};
+			if (a.do === "tell") {
+				const m = a.message;
+				const answered =
+					a.to === "designer" && m.kind === "answered" && m.key === "design"
+						? await decision(tx, m.decision)
+						: undefined;
+				const tauReplyTo =
+					answered?.status === "answered" &&
+					answered.conversation === id &&
+					answered.annotations.some(({ text }) => text.trim())
+						? answered.id
+						: undefined;
+				return { ...a, text: await renderMessage(tx, id, work, a), tauReplyTo };
+			}
 			if (a.do === "ask")
 				return {
 					...a,
@@ -655,6 +666,7 @@ export async function transition(
 						advisory: true as const,
 					}),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
+					...(a.tauReplyTo !== undefined && { tauReplyTo: a.tauReplyTo }),
 				};
 				await tx.createTask(message, input, place);
 				break;
@@ -811,6 +823,57 @@ export async function completeArena(
 		now,
 	);
 }
+export const startFromReference: StartFromReference = async (
+	tx,
+	{ reference, prompt },
+) => {
+	const item = itemNumber(reference.key);
+	if (item === undefined || reference.workflow !== "keel")
+		return { kind: "refused", message: "Invalid Keel filing reference." };
+	const row = await itemAt(tx, item);
+	if (!row || itemKey(item, row) !== reference.key)
+		return {
+			kind: "refused",
+			message: `The filing reference for item ${item} is missing or stale.`,
+		};
+	if (row.routing.status !== "parked")
+		return {
+			kind: "refused",
+			message: `Item ${item} is ${row.routing.status}, not parked.`,
+		};
+	const entry = await tx.entry(ItemEntry, row.entry);
+	if (!entry || entry.data.item !== item)
+		return {
+			kind: "refused",
+			message: `The filing for item ${item} is unavailable.`,
+		};
+	const text = await describeItem(tx, entry, { agent: true });
+	return {
+		kind: "ready",
+		prompt:
+			backlogInput({ item: text }) +
+			(prompt === undefined ? "" : `\nRequested context\n${prompt}`),
+		async claim(tx, { conversation, cwd, at }) {
+			const row = await itemAt(tx, item);
+			if (
+				!row ||
+				row.routing.status !== "parked" ||
+				itemKey(item, row) !== reference.key
+			)
+				throw new Refused(`Item ${item} is no longer available to claim.`);
+			const id = conversation as WorkId;
+			await adopt(tx, id, cwd, at);
+			(await tx.doc(WorkDoc, id)).origin = { item, kind: "parked" };
+			row.routing = { status: "taken", work: id };
+			await emit(tx, KeelEvent, {
+				conversation,
+				at,
+				text: `Claimed parked item ${item} for #${id} (filing entry ${entry.id} in #${entry.conversationId}).`,
+			});
+		},
+	};
+};
+
 export async function spawn(
 	tx: Tx,
 	cwd: string,

@@ -34,7 +34,7 @@ export function settings(
 	cwd: string | null,
 	extension: Extension,
 	arenaModel?: SeatModel | JudgeOption,
-	// Closed roles get the web tools of a bound `webkit`, never other project tools such as memory.
+	// Closed roles get the web tools of a bound `webkit`, never project defaults such as Memory.
 	web?: Extension,
 ): RoleSettings {
 	const model = arenaModel
@@ -62,7 +62,10 @@ export function settings(
 				],
 			}
 		: {
-				extensions: { add: [extension] },
+				extensions: {
+					add: [extension],
+					...(role !== "designer" && { remove: [{ name: "tau-dispatch" }] }),
+				},
 				tools: {
 					remove: [
 						...keel.filter((t) => !permitted(t.name)),

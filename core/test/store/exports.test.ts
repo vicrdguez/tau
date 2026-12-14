@@ -30,6 +30,7 @@ test("the root exports the extension functions and helpers", async () => {
 		"options",
 		"proposeConversationName",
 		"prose",
+		"qualifyWorkflowReference",
 		"readProjectSnapshot",
 		"request",
 		"role",

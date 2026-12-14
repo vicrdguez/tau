@@ -11,9 +11,6 @@
 			"path": "extensions/devshell"
 		},
 		{
-			"path": "extensions/memory"
-		},
-		{
 			"path": "extensions/w1"
 		},
 		{

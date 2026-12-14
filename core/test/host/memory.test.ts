@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { type DecisionInput, eventLog, request, withdraw } from "tau";
-import { BACKGROUND_CONTEXT as context } from "tau/chord";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
-	Codemode,
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+} from "@earendil-works/pi-ai";
+import {
 	type ConversationId,
 	createRegistry,
 	defineEntry,
@@ -14,16 +18,19 @@ import {
 	MemoryStorage,
 	type ToolExecutionApi,
 	type Tx,
-} from "tau/durable";
+} from "@earendil-works/pi-durable";
+import { builtInExtensions, Codemode } from "../../src/host/catalogue.js";
 import {
-	createModels,
-	fauxAnswer,
-	fauxAssistantMessage,
-	fauxProvider,
-	fauxToolCall,
-	openStore,
-} from "tau/testing";
-import { extension } from "../src/index.ts";
+	type DecisionInput,
+	eventLog,
+	request,
+	withdraw,
+} from "../../src/store/index.js";
+import { fauxAnswer, openStore } from "../../src/store/testing.js";
+
+const extension =
+	builtInExtensions.find(({ name }) => name === "memory") ??
+	assert.fail("Memory is not a built-in");
 
 const ownerless = { ownership: { kind: "ownerless" } } as const;
 const model = { provider: "faux", modelId: "memory-test" };
@@ -659,7 +666,8 @@ test("handoff leaves the same submission running, with the last note and a reada
 		const start = index === 0 ? rows[0] : resets[0];
 		assert.ok(start);
 		const pointer = pointers[index];
-		assert.ok(pointer && pointer.startsWith(`${note}\n\n`));
+		assert.ok(pointer);
+		assert.ok(pointer.startsWith(`${note}\n\n`));
 		assert.ok(
 			pointer.includes(
 				`memory_read({"conversation":${chat.id},"entry":${start.id}})`,

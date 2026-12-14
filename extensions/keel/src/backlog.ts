@@ -1,3 +1,4 @@
+import type { WorkflowView } from "tau";
 import {
 	type ConversationId,
 	defineDoc,
@@ -54,6 +55,20 @@ export async function filing(tx: Tx, row: Item) {
 	if (!entry) throw Error(`Missing backlog entry ${row.entry}.`);
 	return entry;
 }
+export const itemKey = (item: ItemId, row: Item) => `${item}:${row.entry}`;
+export function itemNumber(key: string) {
+	const prefix = key.split(":", 1)[0];
+	const item = Number(prefix);
+	return Number.isSafeInteger(item) && item > 0 && String(item) === prefix
+		? item
+		: undefined;
+}
+const active = ({ routing }: Item) =>
+	routing.status !== "done" && routing.status !== "dropped";
+const startKey = (item: ItemId, row: Item) =>
+	row.routing.status === "parked" ? itemKey(item, row) : undefined;
+const previewText = (text: string) =>
+	text.length > 400 ? `${text.slice(0, 400)}…` : text;
 async function filedBy(tx: Tx, { from, role }: { from: WorkId; role: Filer }) {
 	return `filed by the ${role} of ${await workRef(tx, from)}`;
 }
@@ -65,19 +80,24 @@ export async function describeItem(
 		preview = false,
 	}: { agent?: boolean; preview?: boolean | "sentence" } = {},
 ) {
-	const { conversationId: c, id, data } = entry;
-	const { item, text, evidence } = data;
+	const { data } = entry;
+	const { item, text } = data;
 	const excerpt =
 		preview === "sentence"
 			? firstSentence(text)
-			: preview && text.length > 400
-				? text.slice(0, 400) + "…"
+			: preview
+				? previewText(text)
 				: text;
-	const pointer = agent
-		? ` (entry ${id} in #${c}; filed at entry ${evidence} in #${c})`
-		: "";
+	const pointer = agent ? evidenceAddress(entry) : "";
 	const separator = preview === "sentence" ? ": " : "\n";
 	return `Item ${item}, ${await filedBy(tx, data)}${pointer}${separator}${excerpt}`;
+}
+function evidenceAddress({
+	id,
+	conversationId,
+	data,
+}: Awaited<ReturnType<typeof filing>>) {
+	return ` (entry ${id} in #${conversationId}; filed at entry ${data.evidence} in #${conversationId})`;
 }
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const firstSentence = (text: string) =>
@@ -101,26 +121,80 @@ export async function originText(tx: Tx, origin: Origin | undefined) {
 export async function browse(
 	tx: Tx,
 	{ query, before }: { query?: string; before?: ItemId },
+	references: boolean,
 ) {
 	const { items } = await tx.doc(Backlog);
 	const match = query?.trim().toLowerCase();
-	const rows: string[] = [];
+	const rows: { text: string; startKey?: string }[] = [];
 	for (let i = Math.min(items.length, (before ?? Infinity) - 1); i > 0; i--) {
 		const row = items[i - 1]!,
 			{ routing } = row;
-		if (routing.status === "done" || routing.status === "dropped") continue;
+		if (!active(row)) continue;
 		const entry = await filing(tx, row);
 		if (match && !entry.data.text.toLowerCase().includes(match)) continue;
 		if (rows.length === 20) {
-			rows.push(`Next page: before=${entry.data.item + 1}`);
+			rows.push({ text: `Next page: before=${entry.data.item + 1}` });
 			break;
 		}
-		rows.push(
-			`${routing.status === "taken" ? `taken by ${await workRef(tx, routing.work)}` : routing.status} · ${await describeItem(tx, entry, { agent: true, preview: true })}`,
-		);
+		const start = references ? startKey(i, row) : undefined;
+		rows.push({
+			text: `${routing.status === "taken" ? `taken by ${await workRef(tx, routing.work)}` : routing.status} · ${await describeItem(tx, entry, { agent: true, preview: true })}`,
+			...(start !== undefined && { startKey: start }),
+		});
 	}
-	return rows.join("\n\n") || "No matching backlog items.";
+	return rows;
 }
+
+const routingText = ({ routing }: Item) =>
+	"work" in routing ? `${routing.status} by #${routing.work}` : routing.status;
+const viewHeading = (
+	row: Item,
+	{ item, role, from }: Awaited<ReturnType<typeof filing>>["data"],
+) => `${routingText(row)} · Item ${item}, filed by the ${role} of #${from}`;
+
+export const workflowView: WorkflowView = {
+	description:
+		"Keel backlog: live open, parked and taken findings. Look up full filings and evidence by item number. Only parked findings can start a new design.",
+	async page(reader, { limit, cursor }, context) {
+		const { items = [] } = (await reader.snapshot(Backlog, context)) ?? {};
+		const before = cursor === undefined ? items.length + 1 : itemNumber(cursor);
+		if (
+			before === undefined ||
+			(cursor !== undefined && cursor !== String(before))
+		)
+			throw new Error("Invalid backlog cursor.");
+		const page: Awaited<ReturnType<WorkflowView["page"]>>["items"][number][] =
+			[];
+		for (let i = Math.min(items.length, before - 1); i > 0; i--) {
+			const row = items[i - 1]!;
+			if (!active(row)) continue;
+			if (page.length === limit) return { items: page, next: String(i + 1) };
+			const entry = await reader.entry(ItemEntry, row.entry, context);
+			if (!entry || entry.data.item !== i) continue;
+			const start = startKey(i, row);
+			page.push({
+				key: itemKey(i, row),
+				summary: `${viewHeading(row, entry.data)}\n${previewText(entry.data.text)}`,
+				...(start !== undefined && { startKey: start }),
+			});
+		}
+		return { items: page };
+	},
+	async detail(reader, key, context) {
+		const item = itemNumber(key);
+		if (item === undefined) return;
+		const row = (await reader.snapshot(Backlog, context))?.items[item - 1];
+		if (!row || (key !== String(item) && key !== itemKey(item, row))) return;
+		const entry = await reader.entry(ItemEntry, row.entry, context);
+		if (!entry || entry.data.item !== item) return;
+		const start = startKey(item, row);
+		return {
+			text: `${viewHeading(row, entry.data)}${evidenceAddress(entry)}\n${entry.data.text}`,
+			...(start !== undefined && { startKey: start }),
+		};
+	},
+};
+
 export async function handoverItems(tx: Tx, work: WorkId) {
 	const findings: {
 		entry: Awaited<ReturnType<typeof filing>>;

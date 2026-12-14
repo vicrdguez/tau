@@ -1,16 +1,38 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { conversationName, decision, role } from "tau";
-import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
+import {
+	conversationName,
+	decision,
+	eventLog,
+	role,
+	type WorkflowReader,
+} from "tau";
+import { type Context, BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	type ConversationId,
+	configure,
+	defineDoc,
 	type JsonObject,
 	MemoryStorage,
 } from "tau/durable";
-import { fauxAnswer, fauxAssistantMessage, fauxToolCall } from "tau/testing";
+import {
+	type FauxResponseStep,
+	fauxAnswer,
+	fauxAssistantMessage,
+	fauxToolCall,
+} from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, options } from "../src/extension.ts";
-import { BasisEntry, ItemEntry, WorkDoc, type WorkId } from "../src/work.ts";
+import { startFromReference, workflowView } from "../src/index.ts";
+import {
+	BasisEntry,
+	InputEntry,
+	ItemEntry,
+	KeelEvent,
+	SeatDoc,
+	WorkDoc,
+	type WorkId,
+} from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
@@ -40,6 +62,13 @@ async function setup(t: TestContext) {
 	git(root, "commit", "-m", "pin checks");
 	const { store, providers } = await buildStore(new MemoryStorage());
 	const h = store.harness;
+	const reader: WorkflowReader = {
+		snapshot: h.snapshot.bind(h),
+		entry: async (...args: unknown[]) => {
+			const context = args.pop() as Context;
+			return h.commit((tx) => Reflect.apply(tx.entry, tx, args), context);
+		},
+	};
 	t.after(() => h.close(ctx));
 	await h.commit(
 		(tx) =>
@@ -157,6 +186,8 @@ async function setup(t: TestContext) {
 	const entries = async (id: ConversationId) =>
 		(await (await h.conversation(id, ctx))!.entries({}, 500, undefined, ctx))
 			.items;
+	const replyInputs = async (id: ConversationId) =>
+		(await entries(id)).filter((e) => e.kind === InputEntry.kind && e.model);
 	const inbox = async (id: ConversationId) =>
 		JSON.stringify(
 			(await entries(id))
@@ -179,6 +210,7 @@ async function setup(t: TestContext) {
 		(await readConversations()).filter((c) => !nonWork.includes(c.id));
 	return {
 		h,
+		reader,
 		root,
 		desk,
 		newDesk,
@@ -194,6 +226,7 @@ async function setup(t: TestContext) {
 		answer,
 		basis,
 		entries,
+		replyInputs,
 		inbox,
 		reply,
 		conversations,
@@ -304,7 +337,14 @@ test("a focused question preserves prior requirements, private guidance and owne
 	const body = await s.basis(d);
 	assert.match(body, /Use a header/);
 	assert.doesNotMatch(body, /Keep the first page|Review the print view/);
+	const beforeApproval = await s.replyInputs(s.desk);
 	await s.answer(d, "approve", "Keep the date.");
+	assert.deepEqual(await s.replyInputs(s.desk), beforeApproval);
+	assert.ok(
+		(await s.replyInputs(b.coordinator)).every(
+			(e) => !Object.hasOwn(e.data as object, "tauReplyTo"),
+		),
+	);
 	await s.send(b.coordinator, "coordinator", call("read_design"));
 	const contract = (await s.reply(b.coordinator, "read_design")).text;
 	assert.match(contract, /Keep the first page/);
@@ -451,6 +491,11 @@ test("only the owner can start a parked item, even from a different desk", async
 	assert.equal(spawned[0]!.owner, undefined);
 	assert.equal(spawned[0]!.parent, undefined);
 	assert.match(await s.inbox(spawned[0]!.id), /Park this finding/);
+	assert.ok(
+		(await s.replyInputs(spawned[0]!.id)).every(
+			(e) => !Object.hasOwn(e.data as object, "tauReplyTo"),
+		),
+	);
 	assert.match(
 		String(namingInput),
 		/Ground a new work for this backlog item.*Park this finding/s,
@@ -476,6 +521,267 @@ test("only the owner can start a parked item, even from a different desk", async
 	await s.answer(await s.opened("cancel", spawned[0]!.id), "cancel");
 	await s.send(other, "designer", call("backlog"));
 	assert.match((await s.reply(other, "backlog")).text, /parked/i);
+});
+
+test("the public backlog view and the bound designer return the same live filing reference", {
+	timeout: 10_000,
+}, async (t) => {
+	const s = await setup(t);
+	// This harness has no host. Seed the session binding that the host normally writes.
+	const binding = defineDoc<JsonObject>({
+		kind: "tau.project",
+		version: 1,
+		scope: "session",
+		initial: () => ({}),
+		checkpointWhen: () => false,
+	});
+	await s.h.commit(async (tx) => {
+		Object.assign(await tx.doc(binding), {
+			project: "bound-books",
+			workdir: s.root,
+			extensions: ["keel"],
+		});
+	}, ctx);
+	const full =
+		"Start here.\n\n" + "x".repeat(6000) + "\n\nLast filing paragraph.";
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file(full),
+		route(1, "park"),
+		file("Still open"),
+		file("Dropped"),
+		route(3, "drop"),
+	);
+	const filing = (await s.entries(s.desk)).find(
+		(e) => e.kind === ItemEntry.kind && (e.data as { item: number }).item === 1,
+	)!;
+	const evidence = (filing.data as { evidence: number }).evidence;
+	const key = `1:${filing.id}`;
+	const page = await workflowView.page(s.reader, { limit: 1 }, ctx);
+	assert.equal(page.items.length, 1);
+	assert.match(page.items[0]!.summary, /open.*Still open/s);
+	assert.equal(page.items[0]!.startKey, undefined);
+	assert.ok(page.next);
+	const oldest = await workflowView.page(
+		s.reader,
+		{ limit: 1, cursor: page.next },
+		ctx,
+	);
+	assert.equal(oldest.next, undefined);
+	assert.equal(oldest.items.length, 1);
+	assert.equal(oldest.items[0]!.key, key);
+	assert.equal(oldest.items[0]!.startKey, key);
+	assert.match(oldest.items[0]!.summary, /parked.*Start here/s);
+	assert.ok(oldest.items[0]!.summary.length <= 2000);
+	assert.doesNotMatch(oldest.items[0]!.summary, /Last filing paragraph/);
+	const detail = await workflowView.detail(s.reader, "1", ctx);
+	assert.ok(detail);
+	assert.ok(detail.text.includes(full));
+	assert.match(
+		detail.text,
+		new RegExp(
+			`entry ${filing.id} in #${s.desk}.*entry ${evidence} in #${s.desk}`,
+		),
+	);
+	assert.equal(detail.startKey, key);
+	assert.deepEqual(await workflowView.detail(s.reader, key, ctx), detail);
+	assert.equal(
+		await workflowView.detail(s.reader, `1:${filing.id + 1}`, ctx),
+		undefined,
+	);
+	assert.equal(await workflowView.detail(s.reader, "40", ctx), undefined);
+	assert.equal(
+		(await workflowView.detail(s.reader, "3", ctx))?.startKey,
+		undefined,
+	);
+	await s.send(s.desk, "designer", call("backlog"));
+	const reply = await s.reply(s.desk, "backlog");
+	assert.equal(reply.error, false);
+	assert.match(
+		reply.text,
+		new RegExp(
+			`"project"\\s*:\\s*"bound-books".*"workflow"\\s*:\\s*"keel".*"key"\\s*:\\s*"${key}"`,
+			"s",
+		),
+	);
+	assert.equal(reply.text.match(/"project"/g)?.length, 1);
+});
+
+test("a reference start claims once in the creation commit and keeps normal designer lifecycle", async (t) => {
+	const s = await setup(t);
+	const text =
+		"Fix the index.\n\n" + "x".repeat(4200) + "\nKeep the closing paragraph.";
+	const prompt =
+		"Preserve the printed page numbers.\nDo not add a new format.  ";
+	await s.send(
+		s.desk,
+		"designer",
+		ground,
+		file(text),
+		route(1, "park"),
+		file("Still open"),
+	);
+	const filings = (await s.entries(s.desk)).filter(
+		(e) => e.kind === ItemEntry.kind,
+	);
+	const first = filings.find((e) => (e.data as { item: number }).item === 1);
+	const open = filings.find((e) => (e.data as { item: number }).item === 2);
+	assert.ok(first && open);
+	const { evidence } = first.data as { evidence: number };
+	const key = `1:${first.id}`;
+	const request = (key: string) => ({
+		reference: { project: "books", workflow: "keel", key },
+		prompt,
+	});
+	const at = 100;
+	// Mirror the host contract: initialize, create and configure, then claim in that commit.
+	const start = (key: string, rollback = false) =>
+		s.h.commit(async (tx) => {
+			const ready = await startFromReference(tx, request(key), ctx);
+			if (ready.kind === "refused") return ready;
+			const agent = await entry(tx);
+			const { id } = await tx.createConversation({
+				ownership: { kind: "ownerless" },
+			});
+			await configure(tx, id, { ...agent, cwd: s.root });
+			assert.ok(ready.claim);
+			await ready.claim(tx, { conversation: id, cwd: s.root, at });
+			if (rollback) throw Error("roll back creation");
+			return { kind: "ready" as const, id, prompt: ready.prompt };
+		}, ctx);
+	const claimEvents = () =>
+		s.h.commit(
+			async (tx) =>
+				(
+					await tx.scanEntries({ conversationId: await eventLog(tx) }, 100)
+				).items.filter((e) => e.kind === KeelEvent.kind),
+			ctx,
+		);
+	const before = await s.conversations();
+	const eventsBefore = await claimEvents();
+	for (const bad of [
+		"1",
+		"1:garbage",
+		`01:${first.id}`,
+		`1:${open.id}`,
+		`30:${first.id}`,
+		`2:${open.id}`,
+	])
+		assert.equal((await start(bad)).kind, "refused", bad);
+	assert.equal(
+		(await s.h.commit((tx) => startFromReference(tx, request(key), ctx), ctx))
+			.kind,
+		"ready",
+	);
+	assert.equal((await workflowView.detail(s.reader, key, ctx))?.startKey, key);
+	await assert.rejects(start(key, true), /roll back creation/);
+	assert.deepEqual(await s.conversations(), before);
+	assert.deepEqual(await claimEvents(), eventsBefore);
+	assert.equal((await workflowView.detail(s.reader, "1", ctx))?.startKey, key);
+
+	const race = await Promise.all([start(key), start(key)]);
+	assert.deepEqual(race.map((r) => r.kind).sort(), ["ready", "refused"]);
+	const ready = race.find((r) => r.kind === "ready")!;
+	assert.equal(
+		ready.prompt,
+		`Ground a new work for this backlog item.\n\nItem 1, filed by the designer of "Edit the book" (#${s.desk}) (entry ${first.id} in #${s.desk}; filed at entry ${evidence} in #${s.desk})\n${text}\n\nRequested context\n${prompt}`,
+	);
+	const { id } = ready;
+	const created = (await s.conversations()).filter((c) => c.id !== s.desk);
+	assert.equal(created.length, 1);
+	assert.equal(created[0]!.id, id);
+	assert.equal(created[0]!.owner, undefined);
+	assert.equal(created[0]!.parent, undefined);
+	const agent = await (await s.h.conversation(id, ctx))!.agent(ctx);
+	assert.equal(agent.cwd, s.root);
+	assert.equal(agent.model?.provider, "designer");
+	assert.ok(agent.tools.some((tool) => tool.name === "ground"));
+	const work = await s.work(id);
+	assert.deepEqual(work.origin, { kind: "parked", item: 1 });
+	assert.equal(work.root, s.root);
+	assert.equal(work.started, at);
+	assert.equal(work.design.reviewRequired, undefined);
+	assert.deepEqual(work.asked, {});
+	const seat = await s.h.snapshot(SeatDoc, id, ctx);
+	assert.equal(seat?.work, id);
+	assert.equal(seat.role, "designer");
+	assert.equal(seat.stamp, 0);
+	assert.equal((await s.entries(id)).filter((e) => e.model).length, 0);
+	assert.equal((await s.h.inspect(ctx)).tasks.length, 0);
+	const claims = (await claimEvents()).filter(
+		(e) => !eventsBefore.some((b) => b.id === e.id),
+	);
+	assert.equal(claims.length, 1);
+	assert.equal((claims[0]!.data as { at: number }).at, at);
+	assert.match((claims[0]!.data as { text: string }).text, /item 1/i);
+	assert.equal(
+		(await workflowView.detail(s.reader, key, ctx))?.startKey,
+		undefined,
+	);
+	assert.equal((await start(key)).kind, "refused");
+
+	const deliver = async (
+		result: typeof ready,
+		...steps: FauxResponseStep[]
+	) => {
+		s.designerName(undefined, ...steps);
+		const handle = (await s.h.conversation(result.id, ctx))!;
+		await (
+			await handle.submit({ type: "input", content: result.prompt }, ctx)
+		).wait(ctx);
+		await s.settle();
+	};
+	await deliver(ready, ground, call("request_cancel"));
+	await s.answer(await s.opened("cancel", id), "cancel");
+	assert.equal((await workflowView.detail(s.reader, "1", ctx))?.startKey, key);
+
+	const retry = await start(key);
+	assert.equal(retry.kind, "ready");
+	await deliver(retry, ground, call("propose", { document: "Index plan." }));
+	await s.answer(await s.opened("design", retry.id), "decline");
+	assert.equal((await workflowView.detail(s.reader, "1", ctx))?.startKey, key);
+
+	const complete = await start(key);
+	assert.equal(complete.kind, "ready");
+	s.responses("coordinator");
+	await deliver(
+		complete,
+		call("ground", {
+			name: "Index",
+			playbook: "feature",
+			route: "decide",
+			reason: "Use the existing index.",
+		}),
+		call("propose", { document: "Keep the existing index." }),
+	);
+	const delivery = (await s.work(complete.id)).delivery;
+	assert.equal(delivery.at, "build");
+	const coordinator = delivery.build.coordinator;
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Update the index." }),
+	);
+	const working = (await s.work(complete.id)).delivery;
+	assert.equal(working.at, "build");
+	const tree = working.build.workers.w1!.worktree!;
+	await writeFiles(tree.path, { book: "Updated index\\n" });
+	git(tree.path, "commit", "-am", "Update index");
+	s.responses("verifier", pass);
+	await s.send(coordinator, "coordinator", call("merge", { worker: "w1" }));
+	s.responses("verifier", pass);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("finish", { report: "Updated index verified." }),
+	);
+	await s.answer(await s.opened("handover", complete.id), "accept");
+	const done = await workflowView.detail(s.reader, key, ctx);
+	assert.match(done!.text, /done/i);
+	assert.equal(done!.startKey, undefined);
+	assert.equal((await start(key)).kind, "refused");
 });
 
 test("declining the initial design parks its taken item", async (t) => {

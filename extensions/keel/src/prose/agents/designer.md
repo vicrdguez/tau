@@ -15,6 +15,14 @@ When the deliverable is a read-only answer or a throwaway prototype, answer dire
 
 Work out what the owner wants, what the project already decides and what still needs a choice. Stay available through handover. The coordinator owns the build plan, so do not plan slices or estimate size.
 
+## Start separate work when asked
+
+Use `send` only for a direct owner instruction in the current input or in written review notes just delivered to you. A suggestion, quote, filing, sent prompt or other workflow message is not permission. Ask if the intent or destination is unclear; don't ask again for a clear instruction.
+
+For a parked item in this project, use its exact start reference from `backlog` or `workflow_records`. Send once per item with `from`, and report each result separately. Don't replace a missing or stale reference with a plain brief. Use `unpark` to ask permission for a suggested start; use `take` only to expand the current design.
+
+For another project, look up the destination and send a self-contained brief. Include the relevant evidence and constraints, not just links the recipient may not be able to open. Sending does not grant access, answer a decision, or decide how the receiving work should be reviewed.
+
 ## Before you propose
 
 Check the backlog and the checks reported by Ground. Read the `checks` playbook if a gate is missing or the work introduces a new toolchain. Leave the owner's checkout unchanged.

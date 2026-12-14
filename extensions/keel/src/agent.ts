@@ -4,6 +4,7 @@ import {
 	decision,
 	proposeConversationName,
 	setConversationName,
+	type WorkflowInputData,
 } from "tau";
 import type { Context } from "tau/chord";
 import {
@@ -29,7 +30,7 @@ type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
 	"commit" | "conversation" | "waitForTask" | "signal"
 >;
-type Input = {
+type Input = Pick<WorkflowInputData, "tauReplyTo"> & {
 	work: WorkId;
 	to: ConversationId;
 	stamp: number;
@@ -155,13 +156,17 @@ export async function runAgent(
 					!(await tx.submissionByRequest(to, inputKey(work, stamp))))
 			)
 				throw Error("The worker no longer holds this assignment.");
+			const data = {
+				stamp: inputStamp,
+				...(input.tauReplyTo !== undefined && { tauReplyTo: input.tauReplyTo }),
+			} satisfies WorkflowInputData;
 			return handle.admit(tx, {
 				type: "input",
 				content: text,
 				requestId: key,
 				whenBusy: "steer",
 				...(input.steer && { whenIdle: "reject" as const }),
-				entry: { kind: InputEntry.kind, data: { stamp: inputStamp } },
+				entry: { kind: InputEntry.kind, data },
 			});
 		});
 		return await settlement(r, to, id, ctx);

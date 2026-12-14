@@ -14,7 +14,6 @@ let
     "claude-code"
     "devshell"
     "keel"
-    "memory"
     "w1"
     "w2"
     "webkit"

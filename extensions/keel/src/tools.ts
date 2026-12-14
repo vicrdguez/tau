@@ -1,4 +1,4 @@
-import { type DecisionId, decision } from "tau";
+import { type DecisionId, decision, qualifyWorkflowReference } from "tau";
 import {
 	AgentDoc,
 	type ConversationId,
@@ -10,6 +10,7 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
+import { browse } from "./backlog.ts";
 import {
 	buildChecks,
 	parseChecks,
@@ -22,7 +23,7 @@ import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
-import { adopt, type Command, publish, Refused } from "./shell.ts";
+import { adopt, type Command, publish, Refused, workIsOpen } from "./shell.ts";
 import { toolPrompts } from "./tool-prompts.ts";
 import {
 	arenaKinds,
@@ -189,8 +190,7 @@ function keelTool<P extends object, O>(
 					)
 						throw new Refused("Situation changed during observation.");
 					const seat = await tx.doc(SeatDoc, api.conversationId);
-					const first = !seat.work && name !== "backlog";
-					if (first) await adopt(tx, c.id, c.cwd, api.now());
+					if (!seat.work) await adopt(tx, c.id, c.cwd, api.now());
 					const published = await publish(
 						tx,
 						c.id,
@@ -506,16 +506,55 @@ export const tools = [
 		"Item routed.",
 		(a) => ({ kind: "route", ...a }),
 	),
-	keelTool(
-		"backlog",
-		"List open, parked, and taken items newest first. Search their text or pass before to read the next page.",
-		obj({
+	defineTool({
+		name: "backlog",
+		description:
+			"List open, parked, and taken items newest first. Search their text or pass before to read the next page. An open designer in a bound project gets start references for parked items.",
+		...toolPrompts.backlog,
+		parameters: obj({
 			query: opt(str({ maxLength: 400 })),
 			before: opt(int({ minimum: 1 })),
 		}),
-		"No matching backlog items.",
-		(a) => ({ kind: "backlog", ...a }),
-	),
+		callers: ["model"],
+		executionMode: "sequential",
+		replay: "safe",
+		async execute(args, api, ctx) {
+			try {
+				const rows = await api.commit(async (tx) => {
+					const { id } = await caller(tx, api, "backlog");
+					const designer =
+						id === api.conversationId && (await workIsOpen(tx, id));
+					return browse(tx, args, designer);
+				}, ctx);
+				// Qualify against the committed binding, outside the tool's commit.
+				const key = rows.find((row) => row.startKey)?.startKey;
+				const ref =
+					key === undefined
+						? undefined
+						: await qualifyWorkflowReference(api, "keel", key, ctx).catch(
+								() => undefined,
+							); // Unbound harnesses can still browse.
+				const text = rows
+					.map(({ text, startKey }) =>
+						ref && startKey
+							? `${text}\nStart reference: ${JSON.stringify({ ...ref, key: startKey })}`
+							: text,
+					)
+					.join("\n\n");
+				return {
+					output: [
+						{ type: "text", text: text || "No matching backlog items." },
+					],
+				};
+			} catch (error) {
+				if (!(error instanceof Refused)) throw error;
+				return {
+					output: [{ type: "text", text: error.message }],
+					isError: true,
+				};
+			}
+		},
+	}),
 	keelTool(
 		"unpark",
 		"Ask the owner to start a parked item.",

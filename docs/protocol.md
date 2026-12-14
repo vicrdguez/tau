@@ -29,7 +29,7 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `unauthorized` | 401 | The Host, Origin, token, or pairing code is not accepted. |
 | `unknown_call` | 404 | No call matches. `calls: string[]` lists the host calls. |
 | `unknown_project` | 404 | The project is not open. |
-| `unknown_conversation` | 404 | The conversation does not exist in the project. |
+| `unknown_conversation` | 404 | The conversation does not exist at the given project or server chat address. |
 | `unknown_decision` | 404 | The decision does not exist in the project. |
 | `unknown_trace` | 404 | The trace does not exist in the project. |
 | `conflict` | 409 | A binding conflict carries `project: ProjectView`. An answer conflict carries `decision: Decision` with status `answered`. |
@@ -41,7 +41,7 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 | `bad_options` | 409 | The options patch is invalid or the extension has no options. `errors` gives validation details. |
 | `options_invalid` | 409 | Workflow options are incomplete or invalid. `errors` gives validation details. |
 | `not_a_workflow` | 409 | The project has no extension by that name, or the extension is not a workflow. |
-| `unknown_model` | 409 | The server has no such model. |
+| `unknown_model` | 409 | The server has no such model, or new work in `@tau` needs a model set or restored. |
 | `image_unsupported` | 409 | The conversation's current model does not accept image input or is not in the server's catalog. |
 | `busy` | 409 | The conversation is busy or the server is stopping. |
 | `idle` | 409 | Input requiring a running conversation found none. |
@@ -52,14 +52,14 @@ Every refusal has string `code` and `message` fields. The table lists all additi
 
 ## Transcript
 
-The following exchange binds a project with `websearch` and `w1` installed. The token is a placeholder for a paired device's token.
+The following exchange binds a project with `webkit` and `w1` installed. The token is a placeholder for a paired device's token.
 
 ```http
 POST /v1/bind HTTP/1.1
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"project":"p","workdir":"/home/owner/src/export","extensions":["websearch","w1"]}
+{"project":"p","workdir":"/home/owner/src/export","extensions":["webkit","w1"]}
 ```
 
 ```http
@@ -68,10 +68,37 @@ Content-Type: application/json
 Cache-Control: no-store
 Tau-Protocol: 1
 
-{"result":{"project":{"project":"p","workdir":"/home/owner/src/export","extensions":["websearch","w1"],"missing":[]},"repeated":false}}
+{"result":{"project":{"project":"p","workdir":"/home/owner/src/export","extensions":["webkit","w1"],"missing":[]},"repeated":false}}
 ```
 
 Repeating that request returns the same project with `repeated` set to `true`. A later `POST /v1/projects` with body `{}` returns the open projects under `result.items`.
+
+## Server chat
+
+Call `serverChat {}` with a paired-device token to get the permanent `@tau` address and summary without opening a stream. There is no project, workflow, or model prerequisite for looking up the chat.
+
+```ts
+type ServerChat = {
+	project: "@tau";
+	conversation: number;
+	modelStatus: "unset" | "ready" | "unavailable";
+	model?: string; // provider/modelId
+	thinkingLevel?: string;
+	state: "idle" | "running" | "failed";
+	runFailureReason?: string;
+	contextUsage?: {
+		windowTokens: number;
+		usedTokens?: number;
+		estimated?: boolean;
+	};
+};
+```
+
+Use the returned `{project, conversation}` with `open`, `history`, text-only `input`, `continue`, `stop`, and `setModel`. These calls use the same streams, windows, history pages, and request-ID rules as project conversations. `input` at this address does not accept an `image` or `attachments` field. All other calls with a project field reject `"@tau"` as `bad_request`; a different conversation ID at `"@tau"` returns `unknown_conversation`. `projects` and `inbox` do not include the chat.
+
+The model setting belongs to this conversation and is shared by all paired devices. Use the regular model catalogue and `setModel`; a change takes effect on the next model request. The fields follow the [conversation summary rules](host.md#conversation-summaries). Use the returned settings for this address, not the client's defaults for new project conversations. `unset` means no model has been assigned. `ready` means the assigned model exists in the current registry, not that the provider has been contacted. `unavailable` keeps the saved assignment visible when it is no longer in the registry. Both states keep the chat readable and refuse new `input` and `continue` requests with `unknown_model`. Retries of already admitted requests still return the original submission. Tau does not choose a replacement model.
+
+The ID and transcript survive compaction and restart. Earlier entries remain accessible through `history`. See [server chat permissions](host.md#server-chat) and [backup](host.md#data-and-backup).
 
 ## Request IDs and cursors
 
@@ -212,7 +239,7 @@ sequenceDiagram
 
 The path and reply header identify protocol version 1. Clients ignore fields they do not know and display unknown refusal codes as refusals. The server rejects unknown request fields with `bad_request`.
 
-Tau uses pi-durable 1.10.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
+Tau uses pi-durable 1.10.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to their store: the addressed project or the separate server chat store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
 
 The following shapes are the JSON records sent by the host. JSON values can be objects, arrays, strings, numbers, booleans, or null.
 
@@ -335,6 +362,34 @@ type TaskState =
 ```
 
 A sleeping task waits for a deadline, a signal, or whichever arrives first if it has both. A signal-only sleep has no `until`.
+
+### Dispatch records
+
+The [`send` tool](host.md#send-work-to-a-project) writes these `EntryRecord.kind` and `data` pairs in the destination project. The `data.conversation` field identifies the destination conversation. On the timeline, the entry's own `conversationId` identifies the log instead.
+
+```ts
+type ChatAddress = { project: string; conversation: number };
+type DispatchEventData = { text: string; at: number; conversation: number };
+
+type DispatchEntry =
+	| {
+		kind: "tau.dispatch.created";
+		data: DispatchEventData & {
+			source: ChatAddress;
+			destination: ChatAddress;
+			from?: { project: string; workflow: string; key: string };
+		};
+	}
+	| {
+		kind: "tau.dispatch.admitted";
+		data: DispatchEventData & { submission: number };
+	}
+	| { kind: "tau.dispatch.failed"; data: DispatchEventData };
+```
+
+- `tau.dispatch.created` appears in the destination transcript and timeline. Its origin is separate from the prompt. `source.project` may be `"@tau"`, and `from` appears only for a workflow reference. A link grants no access. Use the paired [server chat route](#server-chat) for an `@tau` source.
+- `tau.dispatch.admitted` appears once on the timeline when the destination admits the brief. It identifies the submission, not the outcome of the run. The brief appears as ordinary input in the conversation.
+- `tau.dispatch.failed` is a timeline event with safe text when the delivery task records a fault. The project's [`faults` page](host.md#decisions-events-and-faults) includes terminal `tau.deliver` faults even if the workflow is no longer available. Check it as well as the timeline. A creation event alone does not confirm admission or failure.
 
 ### Telemetry
 

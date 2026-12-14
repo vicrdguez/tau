@@ -19,23 +19,21 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const [command, ...outputs] = process.argv.slice(2);
-const names = [
-	"claude-code",
-	"devshell",
-	"keel",
-	"memory",
-	"w1",
-	"w2",
-	"webkit",
-];
+const names = ["claude-code", "devshell", "keel", "w1", "w2", "webkit"];
 assert.ok(command, "Pass the installed tau executable.");
 assert.equal(
 	outputs.length,
 	names.length,
 	"Pass the extension source outputs in name order.",
 );
-const [, , keelSource, memorySource, w1Source, w2Source, webkitSource] =
-	outputs as [string, string, string, string, string, string, string];
+const [, , keelSource, w1Source, w2Source, webkitSource] = outputs as [
+	string,
+	string,
+	string,
+	string,
+	string,
+	string,
+];
 const root = await mkdtemp(join(tmpdir(), "tau-installed-"));
 const home = join(root, ".tau");
 const env = {
@@ -151,11 +149,7 @@ async function check(
 			(await post(url, "extensions", {}, token)).items.map(
 				(item: { name: string }) => item.name,
 			),
-			initial === "writable"
-				? ["w2"]
-				: initial === "codemode"
-					? ["memory"]
-					: [],
+			initial === "writable" ? ["w2"] : [],
 			stderr,
 		);
 		if (initial === "codemode") {
@@ -163,7 +157,7 @@ async function check(
 			await post(
 				url,
 				"bind",
-				{ project, workdir: root, extensions: ["memory"] },
+				{ project, workdir: root, extensions: [] },
 				token,
 			);
 			const model = "faux/smoke";
@@ -216,7 +210,15 @@ async function check(
 				) {
 					const result = memory.content?.[0]?.text;
 					assert.ok(result);
-					assert.equal(JSON.parse(result).current, conversation);
+					const list = JSON.parse(result);
+					assert.equal(list.current, conversation);
+					assert.deepEqual(
+						list.rows.find(
+							(row: { conversation: number }) =>
+								row.conversation === conversation,
+						),
+						{ conversation, preview: "Run the smoke script" },
+					);
 					assert.ok(final.usage && final.usage.totalTokens > 0);
 					usedTokens = final.usage.totalTokens;
 					latest = items[0].id;
@@ -230,7 +232,7 @@ async function check(
 				await new Promise((done) => setTimeout(done, 25));
 			}
 			process.stdout.write(
-				"default conversation ran memory_list and codemode: codemode-smoke=42\n",
+				"default conversation with no installed extensions ran built-in memory_list and codemode: codemode-smoke=42\n",
 			);
 			await checkLiveOpen(url, target, token, latest);
 			const { items } = await post(url, "conversations", { project }, token);
@@ -286,7 +288,7 @@ async function check(
 		);
 		process.stdout.write(added.stdout);
 		const {
-			items: [claudeCode, devshell, ...loaded],
+			items: [claudeCode, devshell, ...items],
 		} = await post(url, "extensions", {}, token);
 		assert.equal(claudeCode.name, "claude-code");
 		assert.equal(devshell.name, "devshell");
@@ -295,15 +297,6 @@ async function check(
 		assert.equal(devshell.schema.additionalProperties, false);
 		assert.equal(devshell.schema.properties.shell.type, "string");
 		assert.ok(!devshell.schema.required?.includes("shell"));
-		const memory = loaded.find(
-			(item: { name: string }) => item.name === "memory",
-		);
-		assert.ok(memory);
-		assert.equal(memory.workflow, false);
-		assert.ok(!Object.hasOwn(memory, "schema"));
-		const items = loaded.filter(
-			(item: { name: string }) => item.name !== "memory",
-		);
 		{
 			assert.deepEqual(
 				items.map((item: any) => [item.name, item.workflow]),
@@ -500,8 +493,6 @@ try {
 		join(root, "node_modules/@earendil-works"),
 	);
 	const directory = join(home, "extensions");
-	await mkdir(directory, { recursive: true });
-	await symlink(memorySource, join(directory, "memory"));
 	await check("codemode");
 	await rm(home, { recursive: true });
 	await mkdir(directory, { recursive: true });

@@ -28,6 +28,14 @@ import { faux, newHome, type Running, start, until } from "./helpers.js";
 
 type Seen = { model: string; tools: string[]; text: string; prompt: string };
 const seen: Seen[] = [];
+const memoryTools = [
+	"memory_decision",
+	"memory_handoff",
+	"memory_list",
+	"memory_read",
+	"memory_search",
+];
+const dispatchTools = ["destinations", "send", "workflow_records"];
 const currentPrompt = () => seen.at(-1)?.prompt ?? "";
 const preamble =
 	"You are a coding assistant running inside Tau, an agent host. Help users inspect files, run commands, and modify code.";
@@ -216,8 +224,16 @@ test("conversations use project extensions as they are added, removed, and added
 			await idle(s, conversation);
 			return seen.at(-1)?.tools;
 		};
-		const coding = ["bash", "codemode", "edit", "read", "write"];
-		assert.deepEqual(await ask(bare), [...coding, "web_search"].sort());
+		const defaults = [
+			"bash",
+			"codemode",
+			"edit",
+			"read",
+			"write",
+			...memoryTools,
+			...dispatchTools,
+		];
+		assert.deepEqual(await ask(bare), [...defaults, "web_search"].sort());
 		const prompt = currentPrompt();
 		assert.ok(prompt.startsWith(preamble), prompt);
 		assert.deepEqual(block(prompt, "tools"), [
@@ -226,17 +242,29 @@ test("conversations use project extensions as they are added, removed, and added
 			"- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
 			"- bash: Execute bash commands (ls, grep, find, etc.)",
 			"- codemode: Run JavaScript that calls other tools",
+			"- send: Start one independent conversation with a self-contained brief or an exact workflow record reference",
 			"Additional tools may be available.",
 		]);
-		assert.deepEqual(block(prompt, "rules"), [
-			"- Use bash for file operations like ls, rg, find",
-			"- Use read to examine files instead of cat or sed.",
-			"- Use write only for new files or complete rewrites.",
-			"- Use edit for targeted changes. Batch changes to one file in a single call.",
-			"- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
-			"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
-			...generalRules,
-		]);
+		const rules = block(prompt, "rules") ?? [];
+		assert.match(rules.join("\n"), /direct request from the owner/);
+		assert.match(rules.join("\n"), /Never retry a whole group/);
+		assert.deepEqual(
+			rules.filter(
+				(rule) =>
+					!/^- (Use send only|Use destinations|For filed work|Report each outcome separately)/.test(
+						rule,
+					),
+			),
+			[
+				"- Use bash for file operations like ls, rg, find",
+				"- Use read to examine files instead of cat or sed.",
+				"- Use write only for new files or complete rewrites.",
+				"- Use edit for targeted changes. Batch changes to one file in a single call.",
+				"- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+				"- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+				...generalRules,
+			],
+		);
 		assert.match(
 			prompt,
 			/<tools>[\s\S]*<rules>[\s\S]*<codemode>[\s\S]*<agents-md>[\s\S]*Keep reports short\./,
@@ -244,7 +272,7 @@ test("conversations use project extensions as they are added, removed, and added
 		const flowTools = ["ask", "explode", "flood", "hold", "schedule"];
 		assert.deepEqual(
 			await ask(designer),
-			[...coding, ...flowTools, "web_search"].sort(),
+			[...defaults, ...flowTools, "web_search"].sort(),
 		);
 		assert.match(currentPrompt(), /Keep reports short\./);
 		assert.deepEqual(await ask(reviewer), ["codemode", "show_diff"]);
@@ -254,7 +282,7 @@ test("conversations use project extensions as they are added, removed, and added
 			"Additional tools may be available.",
 		]);
 		await s.call("addExtensions", { project: "p", extensions: ["notes"] });
-		const withNotes = [...coding, "note", "web_search"].sort();
+		const withNotes = [...defaults, "note", "web_search"].sort();
 		assert.deepEqual(await ask(bare), withNotes);
 		assert.deepEqual(await ask(reviewer), ["codemode", "show_diff"]);
 
@@ -271,7 +299,10 @@ test("conversations use project extensions as they are added, removed, and added
 		});
 		assert.equal(removed.status, 200);
 		const afterRemoval = await create(s, { model: "faux/a" });
-		assert.deepEqual(await ask(afterRemoval), [...coding, "web_search"].sort());
+		assert.deepEqual(
+			await ask(afterRemoval),
+			[...defaults, "web_search"].sort(),
+		);
 		assert.ok(currentPrompt().startsWith(preamble), currentPrompt());
 		assert.match(currentPrompt(), /Keep reports short\./);
 		assert.deepEqual(await ask(reviewer), ["codemode"]);
@@ -317,9 +348,12 @@ test("relative workflow selection keeps the prompt built-ins and describes only 
 						model: { provider: "faux", modelId: "a" },
 						extensions: {
 							add: [extension],
-							remove: ["system-prompt", "agents-md", "codemode"].map((name) =>
-								defineExtension({ name }),
-							),
+							remove: [
+								"system-prompt",
+								"agents-md",
+								"codemode",
+								"tau-dispatch",
+							].map((name) => defineExtension({ name })),
 						},
 						tools: { remove: codemodeTools },
 						modelTools:
@@ -349,7 +383,15 @@ test("relative workflow selection keeps the prompt built-ins and describes only 
 			assert.equal((await send(s, conversation, name)).status, 200);
 			await idle(s, conversation);
 			assert.equal(seen.length, count + 1);
-			assert.deepEqual(seen.at(-1)?.tools, ["bash", "codemode", name].sort());
+			assert.deepEqual(
+				seen.at(-1)?.tools,
+				[
+					"bash",
+					"codemode",
+					name,
+					...(name === "ls" ? memoryTools : []),
+				].sort(),
+			);
 			const prompt = currentPrompt();
 			assert.ok(prompt.startsWith(preamble), prompt);
 			assert.deepEqual(block(prompt, "tools"), [

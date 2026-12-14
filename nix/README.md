@@ -16,7 +16,7 @@ Tau has two execution modes. Checkout commands validate files as you edit them. 
 
 Packages do not depend on checks. Check derivations do not call checkout wrappers or invoke another Nix build. Workspace acceptance and local lint share the lint action, without sharing checkout preparation.
 
-The extension list comes from workspace records in the lockfile. Packages, extension checks, and named test commands use that list. The installed verifier explicitly covers claude-code, devshell, keel, memory, W1, W2, and webkit. Adding another extension must also account for installed verification.
+The extension list comes from workspace records in the lockfile. Packages, extension checks, and named test commands use that list. The installed verifier explicitly covers claude-code, devshell, keel, W1, W2, and webkit. Adding another extension must also account for installed verification. The same verifier runs built-in [Memory](../docs/memory.md) and codemode in a default chat with no installed extensions.
 
 ## Artifact builds
 
@@ -64,7 +64,7 @@ nix run .#tau -- device pair phone
 nix run .#tau -- device list
 ```
 
-Extensions are optional and are not installed by `nix run`. An empty extension directory starts an empty server. Use the existing extension installation workflow when needed. The CLI prints usage and exits 2 for `--help`.
+Extensions are optional and are not installed by `nix run`. Built-in tools, including Memory, are available without installing anything. Use the existing extension installation workflow when needed. The CLI prints usage and exits 2 for `--help`.
 
 On Apple Silicon macOS, `nix run .#install-launchagent` puts a service-specific `bin/tau` in the dedicated `tau-launchagent` Nix profile. The wrapper appends the flake's pinned GitHub CLI (`gh`) to Tau's PATH for subprocesses and agent shells, preserving the precedence of commands already on PATH. The profile retains `gh` in its Nix store closure. The installer does not configure GitHub authentication; Keel still needs existing `gh` authentication available to the service user. Other deployments that use Keel's GitHub publication must supply `gh` on the server's PATH themselves.
 
@@ -121,7 +121,7 @@ Help and package listing do not link dependencies into the checkout or compile s
 | --- | --- |
 | `workspace` | Lock consistency, import boundaries, Biome, Nix formatting, and development-tool tests. |
 | `core` | Core compilation, emitted assets, and core tests. |
-| `extension-claude-code`, `extension-devshell`, `extension-keel`, `extension-memory`, `extension-w1`, `extension-w2`, `extension-webkit` | Core dependency compilation and the selected extension's typechecking and tests. |
+| `extension-claude-code`, `extension-devshell`, `extension-keel`, `extension-w1`, `extension-w2`, `extension-webkit` | Core dependency compilation and the selected extension's typechecking and tests. |
 | `e2e` | Typechecking and real-server tests, including restart and extension-loading behavior. |
 | `verify-build` | Actual public installed executable and extension artifact verification. |
 | `verify-runtime` | The same real-server verifier against the private runtime and all extension artifacts. |

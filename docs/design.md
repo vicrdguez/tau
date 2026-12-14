@@ -11,7 +11,7 @@ Each core layer has a distinct job. The table also shows which of the other name
 | Layer | Responsibility | Permitted core imports |
 | --- | --- | --- |
 | `core/src/store` | Opens a harness and adds [decisions, events, and conversation names](primitives.md). | None of the other named layers. |
-| `core/src/host` | Manages projects, devices, client calls, and extensions. See the [host reference](host.md). | Store. |
+| `core/src/host` | Manages project and server chat stores, devices, client calls, extensions, and starts between stores. See the [host reference](host.md). | Store. |
 | `core/src/command` | Starts and administers the server. | Store and host. |
 | `core/src/extension` | Exports the extension author API, including functions, helpers, and pi types. See the [extension guide](extensions.md). | Store, host, and command. |
 
@@ -54,6 +54,14 @@ A large tool result in a bare conversation can delay the first live frame. A cli
 
 Stock pi-durable 1.10.0 lacks a separate initial limit and a persisted model-context sample. It can load entry payloads that the watch discards. The [guarded patches](../nix/README.md#pi-durable-patches) keep window selection and history reads in Pi's storage path. Pi records context at model calls and invalidates the sample when context is rewritten. Tau adds no separate transcript reader, extra watches, cache, or schema migration.
 
+### Permanent chat and durable starts
+
+A client that knows no workflow needs one stable [server chat address](protocol.md#server-chat) and a separate model setting. Pi supplies a durable root, tasks, and request IDs within a store. It does not resolve Tau projects or workflow entries. An extension tried against two projects created work in its own store instead of the named destination. Only the host can use another live store without giving the model a paired device's credentials.
+
+The host owns routing, [Memory visibility](memory.md#what-is-visible), and the admission of a first input in the destination. A workflow owns what a filing means, whether it can start work, and what to claim. The host discovers [workflow contracts](extensions.md#expose-workflow-records-and-starts) at runtime from loaded, selected extensions. The views are read-only and cannot bind projects, change options, answer decisions, or invoke arbitrary tools. These limits apply to the views, not to trusted code or the server account's file and shell tools. Core has no knowledge of a named workflow, role, or filing format.
+
+Design #16593 admits the complete built-in Memory set and the workflow view, reference start, and input-origin contracts for this feature. This is a specific approval where the two-unlike-users test is not established, not a change to the general rule or admission for a named workflow. The approval also covers core's first stored task kind, `tau.deliver`. The destination uses Pi's existing task runner to close the gap between creation with a claim and first-input admission. Tau keeps the kind installed across restart and reload and includes it in project fault scans. This adds no scheduler, polling loop, background service, or storage engine and does not relax the admission rule for other tasks.
+
 ## Admission of a helper
 
 A proposal for a helper exported to extension authors must name its call sites and meet four checks:
@@ -75,7 +83,7 @@ The [answer interface](primitives.md#who-can-answer) prevents accidental answers
 
 ### Recovery and upgrades
 
-To upgrade from pi-durable 1.5.2, stop Tau. If you want a rollback copy, back up `~/.tau/projects/` now. Update the server and its installed extensions, then restart. On first open, pi-durable migrates each `store.sqlite` from schema 2 to schema 3. There is no migration command. The old binary cannot open schema 3. To roll back, restore the pre-upgrade copy.
+To upgrade from pi-durable 1.5.2, stop Tau. If you want a rollback copy, make a [stopped-server backup](host.md#data-and-backup) now. Update the server and its installed extensions, then restart. On first open, pi-durable migrates each `store.sqlite` from schema 2 to schema 3. There is no migration command. The old binary cannot open schema 3. To roll back, restore the pre-upgrade copy.
 
 A legacy indexed value containing NUL or an unpaired UTF-16 surrogate prevents that project from migrating. For a disposable project, move its directory out of `~/.tau/projects/` while Tau is stopped, then restart and bind the project again to start with an empty store.
 
@@ -85,6 +93,6 @@ On restart, Tau has no old task definitions to compare with the installed code. 
 
 ### Clients and extensions
 
-When selected extensions provide tools with the same name, the last selected definition wins without a warning. Use distinct names to avoid running the wrong tool. Annotations travel with an answer, while an unsent review stays on the device where it was written.
+For tool names that are not [reserved](extensions.md#reserved-names), the last selected definition wins without a warning. Use distinct names to avoid running the wrong tool. Annotations travel with an answer, while an unsent review stays on the device where it was written.
 
-A repeated request to create a conversation can create another conversation. Tau has no call to delete a conversation or unbind a project. See the [host reference](host.md) for client calls.
+Repeating client `create` can create another conversation. A replay of the same [`send`](host.md#send-work-to-a-project) call reuses the destination receipt instead. Tau has no call to delete a conversation or unbind a project.

@@ -141,7 +141,7 @@ An extension defines an entry kind and calls `emit(tx, kind, data)`. The data in
 
 `emit` appends the event in the caller's commit, together with the change it describes. Each store has an ownerless conversation for its event log, created when the store opens. `eventLog(tx)` returns the conversation ID. Extensions use pi-durable entry reads to read that conversation.
 
-The core does not emit events for decisions. An extension can emit its own event in the same commit.
+The core does not emit events for decisions. An extension can emit its own event in the same commit. For host-owned dispatch events, see [dispatch records](protocol.md#dispatch-records).
 
 ## Conversation names
 

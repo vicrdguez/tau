@@ -1,4 +1,14 @@
-export type { ExtensionModule, ModelCatalog, Provider } from "../host/index.js";
+export {
+	type ExtensionModule,
+	type ModelCatalog,
+	type Provider,
+	qualifyWorkflowReference,
+	type StartFromReference,
+	type WorkflowInputData,
+	type WorkflowReader,
+	type WorkflowReference,
+	type WorkflowView,
+} from "../host/index.js";
 export type { DecisionInput, RequestDraft } from "../store/decisions.js";
 export { decision, request, withdraw } from "../store/decisions.js";
 export { emit, eventLog } from "../store/events.js";

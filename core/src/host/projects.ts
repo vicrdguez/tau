@@ -4,9 +4,8 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
 	type ConversationId,
 	createRegistry,
-	defineDoc,
+	defineExtension,
 	type Extension,
-	type JsonObject,
 	type Registry,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -14,14 +13,23 @@ import { arr, compile, obj, str } from "@earendil-works/pi-schema";
 import { openStore, type Store } from "../store/host.js";
 import { eventLog } from "../store/index.js";
 import { SnapshotLocation } from "../store/project-snapshots.js";
-import { builtInExtensions, type Catalogue } from "./catalogue.js";
+import {
+	builtInExtensions,
+	type Catalogue,
+	isBuiltInExtension,
+} from "./catalogue.js";
+import { deliveryTask } from "./delivery.js";
+import { type DestinationHost, destinationsTool } from "./destinations.js";
+import { sendTool } from "./dispatch.js";
+import { Dispatch } from "./dispatch-names.js";
 import type { ServerOptions } from "./index.js";
 import { acquireLock } from "./lock.js";
+import { PROJECT, ProjectDoc } from "./project-binding.js";
 import { type Outcome, refuse } from "./refusals.js";
 import { safeMessage } from "./task-reports.js";
 import { openTelemetry, type Telemetry } from "./telemetry.js";
+import { workflowRecordsTool } from "./workflow-records.js";
 
-export const PROJECT = "^[a-z0-9][a-z0-9-]{0,62}$";
 const NAME = new RegExp(PROJECT);
 
 export type Project = {
@@ -36,6 +44,7 @@ export type OpenProject = {
 	readonly store: Store;
 	readonly registry: Registry;
 	readonly log: ConversationId;
+	readonly delivery: ReturnType<typeof deliveryTask>;
 	readonly telemetry: Telemetry | undefined;
 	record: Project;
 };
@@ -49,16 +58,11 @@ type Opened = {
 	readonly lock: { release(): void };
 };
 
-const ProjectDoc = defineDoc<JsonObject>({
-	kind: "tau.project",
-	version: 1,
-	scope: "session",
-	initial: () => ({}),
-	checkpointWhen: () => false,
-});
 const checkProject = compile(
 	obj({ project: str(), workdir: str(), extensions: arr(str()) }),
 );
+const withoutBuiltIns = (names: readonly string[]) =>
+	names.filter((name) => !isBuiltInExtension(name));
 const same = (a: Project, b: Project) =>
 	a.project === b.project &&
 	a.workdir === b.workdir &&
@@ -67,7 +71,9 @@ const same = (a: Project, b: Project) =>
 
 async function readProject(store: Store): Promise<Project | undefined> {
 	const stored = await store.harness.snapshot(ProjectDoc, context);
-	return checkProject.check(stored) ? stored : undefined;
+	return checkProject.check(stored)
+		? { ...stored, extensions: withoutBuiltIns(stored.extensions) }
+		: undefined;
 }
 async function shut(opened: Opened) {
 	try {
@@ -83,6 +89,7 @@ export class Projects {
 	readonly skipped: { project: string; reason: string }[] = [];
 	readonly #root: string;
 	readonly #options: ServerOptions;
+	readonly #dispatchHost: DestinationHost;
 	catalogue: Catalogue;
 	readonly #open = new Map<
 		string,
@@ -91,9 +98,18 @@ export class Projects {
 	readonly #queues = new Map<string, Promise<unknown>>();
 	readonly #joined = new Set<(project: OpenProject) => void>();
 
-	constructor(options: ServerOptions, catalogue: Catalogue) {
+	constructor(
+		options: ServerOptions,
+		catalogue: Catalogue,
+		host: Pick<DestinationHost, "structural" | "excludesModel">,
+	) {
 		this.#root = path.join(options.home, "projects");
 		this.#options = options;
+		this.#dispatchHost = {
+			...host,
+			models: () => options.models,
+			projects: this,
+		};
 		this.catalogue = catalogue;
 	}
 
@@ -124,8 +140,16 @@ export class Projects {
 				});
 				continue;
 			}
-			await this.#finish(opened, found, catalogue);
+			await this.#finish(opened, found, catalogue).catch(async (error) => {
+				await shut(opened);
+				throw error;
+			});
 		}
+	}
+
+	/** Start recovered work only after all stored projects have been registered. */
+	resume(): void {
+		for (const { store } of this.#open.values()) store.harness.resume();
 	}
 
 	get(name: string): OpenProject | undefined {
@@ -152,9 +176,13 @@ export class Projects {
 	}
 
 	bind(
-		input: Project,
+		binding: Project,
 		catalogue: Catalogue,
 	): Promise<Outcome<{ project: ProjectView; repeated: boolean }>> {
+		const input = {
+			...binding,
+			extensions: withoutBuiltIns(binding.extensions),
+		};
 		return this.#serial(input.project, async () => {
 			const known = this.#open.get(input.project);
 			if (known !== undefined)
@@ -176,6 +204,7 @@ export class Projects {
 					}, context);
 				}
 				const open = await this.#finish(opened, input, catalogue);
+				open.store.harness.resume();
 				for (const join of this.#joined) join(open);
 				return {
 					result: {
@@ -198,7 +227,7 @@ export class Projects {
 		return this.#serial(name, async () => {
 			const open = this.#open.get(name);
 			if (open === undefined) throw new Error(`${name} is not open`);
-			const added = [...new Set(names)].filter(
+			const added = [...new Set(withoutBuiltIns(names))].filter(
 				(n) => !open.record.extensions.includes(n),
 			);
 			if (added.length > 0) {
@@ -230,8 +259,7 @@ export class Projects {
 				}, context);
 				open.record = { ...open.record, extensions };
 				for (const n of previous) {
-					if (!requested.has(n) || builtInExtensions.some((e) => e.name === n))
-						continue;
+					if (!requested.has(n)) continue;
 					const extension = open.registry.snapshot().extension(n);
 					if (extension !== undefined) open.registry.uninstall(extension);
 				}
@@ -348,11 +376,25 @@ export class Projects {
 				location.directory = opened.directory;
 			return eventLog(tx);
 		}, context);
-		const open = { ...opened, log, record };
+		const host = this.#dispatchHost;
+		const scope = { project: opened.name };
+		const delivery = deliveryTask(host, opened.name);
+		const open = { ...opened, log, record, delivery };
 		for (const extension of builtInExtensions)
-			opened.registry.install(extension);
+			opened.registry.install(
+				extension === Dispatch
+					? defineExtension({
+							name: Dispatch.name,
+							tasks: [delivery],
+							tools: [
+								sendTool(host, scope),
+								destinationsTool(host),
+								workflowRecordsTool(host, scope),
+							],
+						})
+					: extension,
+			);
 		this.#install(open, catalogue);
-		opened.store.harness.resume();
 		this.#open.set(opened.name, open);
 		return open;
 	}

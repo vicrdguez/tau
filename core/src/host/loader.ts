@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
+import { isBuiltInExtension } from "./catalogue.js";
 import type { ExtensionFailure, ExtensionSource } from "./extensions.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -12,7 +13,14 @@ export function fromDirectory(directory: string): ExtensionSource {
 	return async () => {
 		let names: string[];
 		try {
-			names = await list(directory);
+			names = (await list(directory)).filter((name) => {
+				if (!isBuiltInExtension(name)) return true;
+				const entry = path.join(directory, name);
+				process.stderr.write(
+					`tau: skipping extension ${JSON.stringify(entry)}: ${name} is a reserved built-in name\n`,
+				);
+				return false;
+			});
 		} catch (error) {
 			return {
 				modules: {},

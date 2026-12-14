@@ -5,10 +5,14 @@ import {
 	Codemode,
 	CodingTools,
 	createRegistry,
+	defineExtension,
+	defineTool,
 	MemoryStorage,
 	NodeExecutionEnv,
 } from "tau/durable";
+import { obj } from "tau/schema";
 import {
+	builtInExtensions,
 	createModels,
 	fauxAssistantMessage,
 	fauxProvider,
@@ -16,6 +20,7 @@ import {
 	openStore,
 } from "tau/testing";
 import { entry, extension, options } from "../src/index.ts";
+import { settings } from "../src/roles.ts";
 
 test("the public workflow entry starts a v2 designer with its own model and coding tools", async (t) => {
 	const registry = createRegistry();
@@ -85,6 +90,86 @@ test("the public workflow entry starts a v2 designer with its own model and codi
 	await setDesigner("designer/chosen");
 	const plain = await create();
 	assert.equal((await plain.agent(ctx)).thinkingLevel, "off");
+});
+
+test("only the open designer selects the optional dispatch extension", async (t) => {
+	// The host owns the real tools; resolve selection against a stand-in default extension.
+	const dispatch = defineExtension({
+		name: "tau-dispatch",
+		tools: [
+			defineTool({
+				name: "send",
+				description: "Dispatch tool selection probe",
+				parameters: obj({}),
+				execute: async () => ({ output: [] }),
+			}),
+		],
+	});
+	const registry = createRegistry();
+	for (const ext of [...builtInExtensions, dispatch, extension])
+		registry.install(ext);
+	const { harness } = await openStore(
+		new MemoryStorage(),
+		{
+			registry,
+			models: createModels(),
+			settings: { extensions: [...builtInExtensions, dispatch] },
+		},
+		ctx,
+	);
+	t.after(() => harness.close(ctx));
+	const o = {
+		designer: "designer/chosen",
+		coordinator: "lane/coordinator",
+		worker: "lane/worker",
+		verifier: "lane/verifier",
+		architecture_seat_1: "seat/one",
+		architecture_seat_2: "seat/two",
+		architecture_judge: "judge/one",
+		challenger: "challenge/one",
+	};
+	const opts = await harness.commit(async (tx) => {
+		await options.set(tx, o);
+		return options.read(tx);
+	}, ctx);
+	for (const [role, model] of [
+		["designer"],
+		["coordinator"],
+		["worker"],
+		["verifier"],
+		["seat", "architecture_seat_1"],
+		["judge", "architecture_judge"],
+		["challenger"],
+	] as const) {
+		const chat = await harness.createConversation(
+			{
+				ownership: { kind: "ownerless" },
+				agent: settings(role, opts, process.cwd(), extension, model),
+			},
+			ctx,
+		);
+		const agent = await chat.agent(ctx);
+		assert.equal(
+			agent.extensions.some((e) => e.name === "tau-dispatch"),
+			role === "designer",
+			role,
+		);
+		assert.equal(
+			agent.tools.some((tool) => tool.name === "send"),
+			role === "designer",
+			role,
+		);
+		assert.equal(
+			agent.tools.some((tool) => tool.name === "memory_read"),
+			["designer", "coordinator", "worker", "verifier"].includes(role),
+			role,
+		);
+		if (["seat", "judge", "challenger"].includes(role))
+			assert.deepEqual(agent.extensions.map((e) => e.name).sort(), [
+				"coding-tools",
+				"keel",
+			]);
+	}
 });
 
 test("Keel bounds direct and nested bash without capping explicit timeouts or changing other agents", async (t) => {

@@ -182,6 +182,16 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 		[{ text: "Use tabs", range: { start, end: start + 3 } }],
 		call("propose", { document: second }),
 	);
+	const tagged = (await s.entries()).filter(
+		(e) =>
+			e.data &&
+			typeof e.data === "object" &&
+			Object.hasOwn(e.data, "tauReplyTo"),
+	);
+	assert.equal(tagged.length, 1);
+	assert.equal(tagged[0]!.kind, InputEntry.kind);
+	assert.equal((tagged[0]!.data as { tauReplyTo: string }).tauReplyTo, d.id);
+	assert.match(JSON.stringify(tagged[0]!.model), /Use tabs/);
 	const revised = await s.ask("design");
 	assert.equal(revised.title, "Export books · review 2");
 	const reviewStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
@@ -207,6 +217,29 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.equal(w?.design.bindings[0]?.document, docs[0]?.id);
 	assert.notEqual(w?.design.bindings[0]?.document, revised.basis);
 	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
+});
+
+test("a review reply quoting the basis without written notes has no authority marker", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "keel-quoted-review-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const s = await setup(t, cwd);
+	const document = "Use CSV for the export.";
+	await s.run(call("ground", grounded), call("propose", { document }));
+	const old = await s.ask("design");
+	const start = old.text.indexOf(document);
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "  ", range: { start, end: start + document.length } }],
+		idle,
+	);
+	const delivered = (await s.entries()).find(
+		(e) =>
+			e.kind === InputEntry.kind &&
+			JSON.stringify(e.model)?.includes("Owner chose revise"),
+	);
+	assert.ok(delivered);
+	assert.ok(!Object.hasOwn(delivered.data as object, "tauReplyTo"));
 });
 
 test("reviews describe builder details without exposing them, including details-only revisions", async (t) => {

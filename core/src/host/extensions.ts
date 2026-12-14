@@ -1,9 +1,11 @@
 import type { Models, Provider as PiProvider } from "@earendil-works/pi-ai";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { builtInExtensions, Catalogue, type Loaded } from "./catalogue.js";
+import { DELIVERY_KIND, dispatchToolNames } from "./dispatch-names.js";
 import type { ExtensionModule, Provider } from "./index.js";
 import { Options } from "./options.js";
-import { PROJECT } from "./projects.js";
+import { PROJECT } from "./project-binding.js";
+import { checkViewDescription } from "./workflow-contract.js";
 
 export type ExtensionFailure = {
 	readonly name: string;
@@ -57,6 +59,26 @@ function check(name: string, value: unknown): ExtensionModule {
 		typeof value.entry !== "function"
 	)
 		throw new Error("The entry export must be an object or function");
+	const view = value.workflowView;
+	if (
+		view !== undefined &&
+		(value.entry === undefined ||
+			!object(view) ||
+			typeof view.description !== "string" ||
+			!checkViewDescription.check(view.description) ||
+			view.description.trim() === "" ||
+			typeof view.page !== "function" ||
+			typeof view.detail !== "function")
+	)
+		throw new Error(
+			"workflowView requires a workflow, a description, and callable page and detail",
+		);
+	if (
+		value.startFromReference !== undefined &&
+		(value.entry === undefined ||
+			typeof value.startFromReference !== "function")
+	)
+		throw new Error("startFromReference must be a function on a workflow");
 	const telemetry = value.telemetry;
 	if (
 		telemetry !== undefined &&
@@ -176,6 +198,13 @@ export async function loadExtensions(
 			const tasks = (module.extension.tasks ?? []).map(
 				(task) => task.definition.name,
 			);
+			if (tasks.includes(DELIVERY_KIND))
+				throw new Error(`Task ${DELIVERY_KIND} is reserved by the host.`);
+			const shadowed = module.extension.tools?.find(({ name }) =>
+				dispatchToolNames.has(name),
+			);
+			if (shadowed !== undefined)
+				throw new Error(`Tool ${shadowed.name} is reserved by the host.`);
 			const shared = tasks.find((task) => taskOwners.has(task));
 			if (shared !== undefined)
 				throw new Error(

@@ -10,7 +10,9 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { Dispatch } from "./dispatch-names.js";
 import type { ExtensionModule } from "./index.js";
+import { Memory } from "./memory.js";
 import type { Options } from "./options.js";
 
 export type ToolPrompt = {
@@ -136,7 +138,13 @@ export const builtInExtensions: readonly Extension[] = [
 	CodingTools,
 	Codemode,
 	AgentsMd,
+	Memory,
+	Dispatch,
 ];
+
+export function isBuiltInExtension(name: string): boolean {
+	return builtInExtensions.some((extension) => extension.name === name);
+}
 
 const requiredExtensions = [SystemPrompt, Codemode, AgentsMd];
 const requiredTools = Codemode.tools ?? [];

@@ -68,7 +68,7 @@ docker compose up -d
 docker compose exec tau tau device pair phone
 ```
 
-Connect your client to `http://127.0.0.1:6283`. Compose keeps project stores and devices in a named Docker volume. It does not share your host's `~/.tau`. Create a local `tau.env` next to `compose.yaml` to supply provider API keys, then start or recreate Tau. If a project needs access to a host checkout, mount it separately and use its container-side path. Use an encrypted tunnel or TLS proxy for access from another machine.
+Connect your client to `http://127.0.0.1:6283`. Compose keeps Tau's data, including project stores, the server chat, and devices, in a named Docker volume. It does not share your host's `~/.tau`. Create a local `tau.env` next to `compose.yaml` to supply provider API keys, then start or recreate Tau. If a project needs access to a host checkout, mount it separately and use its container-side path. Use an encrypted tunnel or TLS proxy for access from another machine.
 
 ### With Nix
 
@@ -116,11 +116,19 @@ node core/dist/src/command/main.js --port 6283
 
 Use a separate checkout for npm-managed dependencies if you also use the Nix development shell, which manages the checkout's `node_modules`.
 
+## Work across projects with @tau
+
+`@tau` is one permanent chat shared by all devices paired to the server. It works before you bind a project and has its own model setting. A compatible client opens it with [`serverChat`](docs/protocol.md#server-chat), not **New conversation**. Ask it to compare decisions across projects, find an earlier agreement, or start separate work in a project. Treat access to `@tau` as access to a terminal under the server account. See [server chat and permissions](docs/host.md#server-chat).
+
+Ask `@tau` or a project agent with [`send`](docs/host.md#send-work-to-a-project) to start an independent conversation. For example: "Send the reconnect bug to the Tau project for a design. Include the reproduction and keep the current client protocol." Open the result in the destination project's usual conversation list. The brief carries context, not access to the source.
+
+[Memory](docs/memory.md) is built in. Bare chats and open roles can search local history and hand off to a fresh context without installing an extension. Upgrading? See [how to remove the obsolete Memory link](docs/extensions.md#reserved-names).
+
 ## Extensions
 
 [Devshell](extensions/devshell/README.md) lets agents run commands in the project's Nix development shell when you opt in.
 
-[Memory](extensions/memory/README.md) lets agents search project history and hand off to a fresh context. [W1](extensions/w1/README.md) coordinates work using agent roles and human decisions. [W2](extensions/w2/README.md) runs a forecasting workflow. [Webkit](extensions/webkit/README.md) provides zero-config search, page extraction, and durable source retrieval. It is a trimmed, Tau-native derivative of pi-web-access 0.46.0.
+[W1](extensions/w1/README.md) coordinates work using agent roles and human decisions. [W2](extensions/w2/README.md) runs a forecasting workflow. [Webkit](extensions/webkit/README.md) provides zero-config search, page extraction, and durable source retrieval. It is a trimmed, Tau-native derivative of pi-web-access 0.46.0.
 
 Extensions are trusted code and are not sandboxed. Read the [design limits](docs/design.md#limits) before installing them. The same section describes recovery and upgrade limitations.
 

@@ -1,4 +1,4 @@
-import type { DecisionId, EventData } from "tau";
+import type { DecisionId, EventData, WorkflowInputData } from "tau";
 import {
 	type ConversationId,
 	defineDoc,
@@ -371,5 +371,7 @@ export const BasisEntry = defineEntry<{
 	resumeDesigner?: true;
 }>("keel.basis");
 export const ArenaEntry = defineEntry<ArenaResult>("keel.arena");
-export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
+export const InputEntry = defineEntry<WorkflowInputData & { stamp: number }>(
+	"keel.input",
+);
 export const KeelEvent = defineEntry<EventData>("keel.event");

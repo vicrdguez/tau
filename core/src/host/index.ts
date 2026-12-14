@@ -26,8 +26,10 @@ import { handler } from "./http.js";
 import { Projects } from "./projects.js";
 import type { Outcome } from "./refusals.js";
 import { type ReloadReport, reload } from "./reload.js";
+import { openServerChat, type ServerChat } from "./server-chat.js";
 import { StructuralQueue } from "./structural.js";
 import { inspectTasks, taskLine } from "./task-reports.js";
+import type { StartFromReference, WorkflowView } from "./workflow-contract.js";
 
 export type { AdminRequest, AdminResult } from "./admin.js";
 export { requestAdmin } from "./admin.js";
@@ -40,6 +42,14 @@ export type {
 export { fromDirectory } from "./loader.js";
 export type { ReloadReport } from "./reload.js";
 export { taskLine } from "./task-reports.js";
+export {
+	qualifyWorkflowReference,
+	type StartFromReference,
+	type WorkflowInputData,
+	type WorkflowReader,
+	type WorkflowReference,
+	type WorkflowView,
+} from "./workflow-contract.js";
 
 export type Provider<TApi extends Api = Api> = Pick<
 	PiProvider<TApi>,
@@ -60,6 +70,8 @@ export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
 	readonly entry?: AgentChange | ((tx: Tx) => Promise<AgentChange>);
+	readonly workflowView?: WorkflowView;
+	readonly startFromReference?: StartFromReference;
 	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
@@ -70,14 +82,14 @@ export type ExtensionModule = {
 };
 
 export type ServerOptions = {
-	/** `~/.tau` in production: `devices.json`, `admin.sock`, and `projects/`. */
+	/** `~/.tau` in production: `devices.json`, `admin.sock`, `server/`, and `projects/`. */
 	readonly home: string;
 	/** Finds extension modules and any failures before projects open. */
 	readonly source: ExtensionSource;
 	readonly models: MutableModels;
 	readonly env?: HarnessOptions["env"];
 	readonly now?: () => number;
-	/** Opens each project's storage. Defaults to Node SQLite at the given file. */
+	/** Opens the server chat and project stores. Defaults to Node SQLite at the given file. */
 	readonly storage?: (file: string) => Promise<Storage>;
 	/** Default 6283. 0 asks the system for a free port. */
 	readonly port?: number;
@@ -122,24 +134,45 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	await mkdir(options.home, { recursive: true, mode: 0o700 });
 	await chmod(options.home, 0o700);
 	const socket = adminSocket(options.home);
-	const projects = new Projects(options, catalogue);
 	const structural = new StructuralQueue();
+	const projects = new Projects(options, catalogue, {
+		structural,
+		excludesModel,
+	});
 	const devices = await Devices.load(options.home, options.now ?? Date.now);
 	let admin: NetServer | undefined;
+	let chat: ServerChat | undefined;
+	const closeStores = async () => {
+		try {
+			await projects.close();
+		} finally {
+			await chat?.close();
+		}
+	};
 	try {
 		reconcileProviders(models, [], providers);
+		chat = await openServerChat(options, {
+			projects,
+			structural,
+			models: () => models,
+			excludesModel,
+		});
 		await projects.start();
 		for (const task of await inspectTasks(projects))
 			process.stderr.write(`tau: ${taskLine(task)}\n`);
 		await refuseRunning(socket);
 		admin = await listenAdmin(socket, devices, () => server.reload());
 		const host = {
+			chat,
 			projects,
 			devices,
 			models: () => models,
 			excludesModel,
 			structural,
 		};
+		// All identities and the host are now available, including to recovered runs.
+		projects.resume();
+		chat.store.harness.resume();
 		const http = createServer(handler(host, options.allowedHosts ?? []));
 		await new Promise<void>((resolve, reject) => {
 			http.once("error", reject);
@@ -179,7 +212,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 						http.closeAllConnections();
 					});
 					await new Promise((resolve) => adminServer.close(resolve));
-					await projects.close().finally(() => {
+					await closeStores().finally(() => {
 						reconcileProviders(models, projects.catalogue.providers(), []);
 					});
 					if (failure !== undefined) throw failure;
@@ -192,7 +225,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		await new Promise((resolve) =>
 			admin ? admin.close(resolve) : resolve(undefined),
 		);
-		await projects.close().finally(() => {
+		await closeStores().finally(() => {
 			reconcileProviders(models, providers, []);
 		});
 		throw error;

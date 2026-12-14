@@ -20,6 +20,11 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Provider` | type | `../host/index.js` |
 | `RequestDraft` | type | `../store/decisions.js` |
 | `RoleSettings` | type | `./helpers.js` |
+| `StartFromReference` | type | `../host/index.js` |
+| `WorkflowInputData` | type | `../host/index.js` |
+| `WorkflowReader` | type | `../host/index.js` |
+| `WorkflowReference` | type | `../host/index.js` |
+| `WorkflowView` | type | `../host/index.js` |
 | `conversationName` | value | `../store/names.js` |
 | `decision` | value | `../store/decisions.js` |
 | `emit` | value | `../store/events.js` |
@@ -28,6 +33,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `options` | value | `./helpers.js` |
 | `proposeConversationName` | value | `./helpers.js` |
 | `prose` | value | `./helpers.js` |
+| `qualifyWorkflowReference` | value | `../host/index.js` |
 | `readProjectSnapshot` | value | `../store/project-snapshots.js` |
 | `request` | value | `../store/decisions.js` |
 | `role` | value | `./helpers.js` |
@@ -38,6 +44,22 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `withdraw` | value | `../store/decisions.js` |
 
 `options(name, schema, check?)` accepts an optional whole-value check returning field errors (`{ path, message }`). See [the extension guide](../docs/extensions.md#imports-and-helpers).
+
+### Workflow records and starts
+
+A workflow (an extension module with `entry`) may export `workflowView: WorkflowView`. Tau advertises a view only where the workflow is loaded and selected. `description` is a nonblank summary (up to 512 characters). `page(reader, { limit, cursor? }, context)` returns `{ items, next? }`; return no more than the requested limit (at most 50), using your own opaque continuation (1–1,024 characters). Return a new continuation or omit it at the end. Each item has an opaque `key` (1–512 characters), `summary` (up to 2,000 characters), and optional `startKey`. `detail(reader, key, context)` returns `{ text, startKey? }` or `undefined` for no match. It can accept an alias such as a user-facing item number. Return the full text: the host serves it in chunks of up to 4,096 UTF-16 code units, and callers use `next` as `offset` on the same record. If the record changes between reads, restart at offset 0. The host refuses a reply over 48 KiB rather than truncating it. Request a smaller page if needed.
+
+`WorkflowReader` has only `snapshot` and exact `entry` reads, scoped to the selected project. Use `reader.entry(id, context)` or `reader.entry(EntryKind, id, context)`; the typed form returns `undefined` for a missing entry or a different kind. Neither requires a conversation ID. These are detached committed reads, not a transaction or a consistent multi-read snapshot. Use snapshots and entries to render only text intended for an agent and its model provider. Do not return private documents, credentials, raw entries, or errors. The host does not expose thrown error details or malformed results. View callbacks must not mutate state or perform external effects.
+
+For example, `workflow_records({ query: { kind: "detail", project: "news", workflow: "bulletin", key: "7" } })` can return `ref: { project: "news", workflow: "bulletin", key: "7:422" }`. Use `kind: "views"` with a project to discover views, `kind: "list"` with a project and workflow to page through records, and `kind: "detail"` with a key to read one. A page with `next` is not exhausted, even if it has no matches.
+
+A `WorkflowReference` is `{ project, workflow, key }`. Only a workflow knows what its opaque start key means. If a workflow also exports `startFromReference`, the host qualifies each returned `startKey` using the actual project and workflow, never a lookup alias. The reference identifies an exact filing, not a number whose meaning can change. It grants no access and does not reserve a filing. Inside a local tool, `await qualifyWorkflowReference(api, "bulletin", key, context)` uses the caller's stored project binding. The helper rejects a missing or invalid binding, workflow name, or key. It does not look up the workflow or test the record's eligibility.
+
+`startFromReference: StartFromReference` receives `(tx, { reference, prompt? }, context)` in the destination creation commit, after the host checks options and before creation writes. Recheck the exact filing and its current eligibility. Refuse a stale reference or a filing that another start has already claimed. Do table reads here, not in the later claim. Do not write during validation. Return `{ kind: "refused", message }` with text safe for the operator and sender's model, or `{ kind: "ready", prompt, claim? }` with nonblank first user text and any supplied context. The [send text limit](../docs/host.md#send-work-to-a-project) also applies to this generated prompt.
+
+Tau runs the workflow's normal `entry` for creation, then calls `claim(tx, { conversation, cwd, at })` if supplied. Use the claim to update the filing and record its destination in the same commit as creation, dispatch records, receipt, and delivery task. A refusal or exception rolls back that commit, including lazy option or record document writes. Do not perform external effects or admit input in the claim. The first input is admitted in a separate commit. Follow the [commit order](../docs/primitives.md#commit-order). Reading a view never calls `startFromReference`.
+
+Use `WorkflowInputData` for a workflow-delivered input's `entry.data`. Set `tauReplyTo?: DecisionId` only when delivering new written owner notes from an answered decision to that decision's own conversation. Leave it unset for filings, sent prompts, unattended messages, and quoted or historical notes. It does not answer the decision or grant authority on its own. The host requires the linked answer to have nonblank notes and this input to be the last placed submission of an otherwise eligible [live send call](../docs/host.md#who-can-send).
 
 ## `tau/ai`
 
