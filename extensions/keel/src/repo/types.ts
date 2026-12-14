@@ -11,6 +11,7 @@ export type RepoInfo = Readonly<{
 	trunk: BranchName;
 	baseHead: Sha;
 	trunkHead: Sha | null;
+	github?: string;
 }>;
 
 /** Designer-written, replay-safe commands stored in the Mandate, never merge-time tool arguments. */

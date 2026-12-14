@@ -1,6 +1,6 @@
 # Keel development workflow
 
-Keel takes a request through implementation and independent verification. It lands the verified change on the project's local trunk. If the owner accepts the handover and the project has a GitHub origin, Keel opens a pull request from that commit. Only a human merges it.
+Keel takes a request through implementation and independent verification. For a GitHub project, Keel publishes each accepted change to the shared trunk and updates one promotion pull request. Only a human merges it.
 
 ```mermaid
 stateDiagram-v2
@@ -11,7 +11,8 @@ stateDiagram-v2
   Verify --> Build: blocked
   Verify --> Land: passed
   Land --> Build: trunk moved or checks failed
-  Land --> HandOver: trunk updated
+  Land --> HandOver: candidate verified
+  HandOver --> Land: upstream changed
   HandOver --> [*]: accept and publish, or reject and follow up
 ```
 
@@ -85,13 +86,17 @@ Workers start from the current build head. The coordinator can merge a single wo
 
 One merge runs at a time. `status` shows who is working, how long queued groups have waited, which checks ran and which decisions are pending. The full build needs a fresh verdict. If trunk moves, Keel incorporates the change, runs the checks and verifies the landing again.
 
-If trunk is checked out, Keel updates that folder when it lands. Keep tracked files clean and let the landing finish before editing files or running Git there. Keel keeps untracked files and refuses if an incoming change would overwrite one.
+Without a matching GitHub origin, Keel lands on local trunk before handover. If trunk is checked out, keep tracked files clean. Keel refuses to overwrite untracked files.
 
 ## Acceptance and GitHub
 
-Acceptance publishes a changed landing to `keel/accepted/<full-sha>` on `origin`. The pull request targets the configured base, normally `main`. Later landings on `trunk` do not move that head. A PR includes all differences between its head and the base, including any earlier trunk changes that have not reached the base.
+Keel reads the configured branches from GitHub before the build and again at landing. It starts from `origin/trunk`, or `origin/main` if the remote trunk does not exist. It keeps the verified commit private until you accept. A conflict with the remote base goes back to the coordinator. Rejection starts follow-up work without advancing trunk.
 
-The server needs Git push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. Keel leaves local and unsupported remotes alone. It never updates an occupied branch to a different commit. A replay reuses a matching PR. The close event and `status` report the URL, skip reason or error. A publication failure does not undo the local landing or acceptance. Rejecting a handover starts follow-up work without publishing.
+Acceptance authorizes one commit. If another change reaches trunk first, Keel incorporates it, verifies the result and asks you to accept the new commit. Keel checks for merge conflicts against the current base before the push. It fast-forwards your local trunk when safe. It reports a dirty or divergent checkout without overwriting it.
+
+Keel opens or updates one pull request from `trunk` into `main`. Each acceptance replaces the PR body with a table of pending first-parent commits, links to their diffs and line counts. Merge when you want to promote all pending changes. Use a merge commit and keep the trunk branch so Git can identify which handoffs reached main. The next acceptance starts a new PR. Keel does not monitor the PR or merge it.
+
+The server needs Git read and push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. A failed PR update does not undo a successful push. The close event and `status` report the PR URL or error.
 
 ## Backlog
 
@@ -101,7 +106,7 @@ The designer can `apply`, `take`, `park` or `drop` its own or escalated findings
 
 ## Project setup
 
-Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it, runs the checks in a temporary detached checkout at the pin, and submits the file. The build waits for a valid submission and commits it on trunk before creating the build branch. You can also commit the file yourself on the branch Keel will pin. The designer can submit extra checks for this build with `checks({file, extend: true})` before proposing. Supply a JSON array of additions, not a replacement. For example, when adding Go to a Rust project, add a Go test command and make it runnable in the first task. A worker's change to the manifest cannot alter the running build's policy.
+Keel reads `.keel/checks.json` at the pinned trunk tip, or at the base tip if trunk does not exist yet. If the file is missing before the build, the designer writes it, runs the checks in a temporary detached checkout at the pin, and submits the file. The build waits for a valid submission. GitHub builds include it in the private candidate. Local builds commit it on trunk before creating the build branch. You can also commit the file yourself on the branch Keel will pin. The designer can submit extra checks for this build with `checks({file, extend: true})` before proposing. Supply a JSON array of additions, not a replacement. For example, when adding Go to a Rust project, add a Go test command and make it runnable in the first task. A worker's change to the manifest cannot alter the running build's policy.
 
 ```json
 [

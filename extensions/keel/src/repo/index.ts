@@ -13,6 +13,7 @@ import {
 	success,
 } from "./git.ts";
 import { integrate, landingCommit } from "./integrate.ts";
+import { origin } from "./origin.ts";
 import { manifestCommit } from "./project-checks.ts";
 import type {
 	PublishResult,
@@ -88,6 +89,17 @@ export async function readRepo(
 			await g.output("rev-parse", "--path-format=absolute", "--git-common-dir")
 		).replace(/\n$/, ""),
 	);
+	if (forBuild) {
+		const remote = await origin(exec, { root, ...names });
+		if (remote)
+			return {
+				root,
+				commonDir,
+				...names,
+				github: remote.github,
+				...(await remote.heads()),
+			};
+	}
 	const baseHead = await g.head(names.base);
 	if (baseHead === null)
 		throw Error(
@@ -122,17 +134,19 @@ export function converge(
 				const base = repo.trunkHead ?? repo.baseHead;
 				if (await creation(g, op.branch, base, op.key))
 					return { kind: "started", base };
-				const at = await g.head(repo.trunk);
-				if (
-					(at !== null && at !== base) ||
-					(at === null && repo.trunkHead !== null)
-				) {
-					if (at && (await landedSince(g, repo.trunk, base, at)))
-						return { kind: "moved", actual: at, keelMoved: true };
-					moved(at);
+				if (!repo.github) {
+					const at = await g.head(repo.trunk);
+					if (
+						(at !== null && at !== base) ||
+						(at === null && repo.trunkHead !== null)
+					) {
+						if (at && (await landedSince(g, repo.trunk, base, at)))
+							return { kind: "moved", actual: at, keelMoved: true };
+						moved(at);
+					}
+					if (repo.trunkHead === null && !(await creation(g, repo.trunk, base)))
+						await advance(g, repo.trunk, null, base, op.key, true);
 				}
-				if (repo.trunkHead === null && !(await creation(g, repo.trunk, base)))
-					await advance(g, repo.trunk, null, base, op.key, true);
 				await advance(g, op.branch, null, base, op.key);
 				return { kind: "started", base };
 			}
@@ -157,6 +171,7 @@ export function converge(
 					op.key,
 					op.file,
 				);
+				if (repo.github) return { kind: "landed", sha: target };
 				const at = await g.head(repo.trunk);
 				const published = at === target;
 				if (!published && at !== repo.trunkHead) moved(at);
@@ -178,13 +193,15 @@ export function converge(
 			case "prepare_landing": {
 				const sha = await landingCommit(g, op.landing);
 				if (sha !== op.landing.expectedTrunk) return { kind: "prepared", sha };
-				const at = await g.head(repo.trunk);
-				if (at !== sha) moved(at);
+				if (!repo.github) {
+					const at = await g.head(repo.trunk);
+					if (at !== sha) moved(at);
+				}
 				return { kind: "unchanged", sha };
 			}
 			case "land": {
-				const at = await g.head(repo.trunk);
 				const { expectedTrunk, target } = op;
+				const at = repo.github ? expectedTrunk : await g.head(repo.trunk);
 				const published = at === target && at !== expectedTrunk;
 				if (!published) {
 					if (at !== expectedTrunk) moved(at);
@@ -192,6 +209,15 @@ export function converge(
 						throw new TypeError("stored target does not match landing plan");
 					if (target === expectedTrunk)
 						return { kind: "unchanged", sha: target };
+				}
+				if (repo.github) {
+					await g.output(
+						"update-ref",
+						"--no-deref",
+						`refs/keel/candidates/${target}`,
+						target,
+					);
+					return { kind: "landed", sha: target };
 				}
 				const reason = await advanceTrunk(
 					g,

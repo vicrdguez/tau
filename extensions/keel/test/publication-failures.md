@@ -1,10 +1,9 @@
-# Accepted publication failure cases
+# Promotion failure cases
 
-- The close event and subsequent status must report the publication result, including its failure reason.
-
-- Trunk moves before publication. The remote head must still contain exactly the accepted commit, and the PR must target the configured base.
-- The process restarts after creating the branch or PR, or GitHub creates the PR but the response is lost. Reuse the same head and PR, including a previously closed PR.
-- The head exists at another commit, even an ancestor. Do not advance or replace it. Do not adopt a PR with a different head commit, base, or source repository.
-- Origin is absent, local, not on github.com, or pushes elsewhere. Do not publish to an alternative destination.
-- Git or gh fails. Report the failing operation alongside the acceptance and cleanup result. Never merge the PR.
-- A handover is unchanged or is not accepted. Do not invoke publication.
+- Local `trunk` can contain later work or an earlier unaccepted landing. Publish exactly one accepted change on the verified upstream parent. Never push the checkout or rewrite upstream history.
+- A remote change can arrive before build, before landing or after verification. Use the remote heads, not stale local copies. Do not publish a conflict or silently change the reviewed tree.
+- Two handoffs can share a parent. The second must not overwrite the first. A rejected or unchanged handover does not publish.
+- A response can disappear after a push or creation. Recover the open promotion for this repository and branch pair. Never adopt a fork, wrong base or stale head. Do not roll back trunk on a replay.
+- Rebuild the changelog from pending commits, including individual diff links and counts. Exclude promoted work and do not reuse a merged PR. An old replay must not start an empty promotion.
+- Origin can be absent, local, unsupported or configured to push elsewhere. Never publish to an alternative destination.
+- Report Git and GitHub failures at close and in status. Preserve acceptance and cleanup when publication fails. Never merge or poll.

@@ -1,17 +1,16 @@
-import { oid } from "../repo/git.ts";
-import type { Exec, RepoInfo } from "../repo/index.ts";
+import { type Exec, Git, oid, success } from "../repo/git.ts";
+import { conflicts, origin } from "../repo/origin.ts";
+import type { RepoInfo, Sha } from "../repo/types.ts";
+import { advanceTrunk } from "../repo/worktrees.ts";
 import type { Landed, Outcome } from "../work.ts";
+import { promotion } from "./promotion.ts";
 
-function github(url: string) {
-	const match =
-		/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9._-]+?)\/?$/i.exec(
-			url,
-		);
-	if (!match) return null;
-	const repo = match[2]!.replace(/\.git$/i, "");
-	return repo && repo !== "." && repo !== ".."
-		? `${match[1]}/${repo}`.toLowerCase()
-		: null;
+async function mirror(g: Git, repo: RepoInfo, head: Sha) {
+	const old = await g.head(repo.trunk);
+	if (old === head) return;
+	if (old && !(await g.ancestor(old, head)))
+		return `Local ${repo.trunk} has separate commits and was not updated.`;
+	return advanceTrunk(g, repo.trunk, old, head, `accepted:${head}`, false);
 }
 
 export async function publishHandover(
@@ -25,132 +24,65 @@ export async function publishHandover(
 		landed: Landed | null;
 		build: { repo: RepoInfo } | null;
 	},
-	title: string,
-): Promise<string | undefined> {
+) {
 	if (outcome !== "accepted" || !landed?.changed || !build) return;
-	const { root, base } = build.repo;
-	const head = `keel/accepted/${landed.sha}`;
-	const ref = `refs/heads/${head}`;
-	const run = (...args: string[]) =>
-		exec(args, root, {
-			env: {
-				...Object.fromEntries(
-					Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")),
-				),
-				GIT_TERMINAL_PROMPT: "0",
-				GH_PROMPT_DISABLED: "1",
-			},
-			timeoutMs: 30_000,
-		});
-	function output(result: Awaited<ReturnType<Exec>>, operation: string) {
-		if (result.code !== 0)
+	const { repo } = build;
+	const remote = await origin(exec, repo);
+	if (!remote || !repo.github) throw Error("No matching GitHub destination.");
+	const g = new Git(exec, repo.commonDir);
+	const { sha, from } = landed;
+	const { baseHead, trunkHead } = await remote.heads();
+	let head = trunkHead;
+	const replay = head && (await g.ancestor(sha, head));
+	if (!head || !replay) {
+		if (
+			(head ?? baseHead) !== from ||
+			(await conflicts(g, baseHead, sha)) !== null
+		)
+			return null;
+		if ((await g.output("show", "-s", "--format=%P", oid(sha))).trim() !== from)
 			throw Error(
-				`${operation}: ${result.stderr.trim() || `exit ${result.code}`}`,
+				"The accepted commit is not a single child of upstream trunk.",
 			);
-		return result.stdout.trimEnd();
+		const pushed = await remote.run(
+			"git",
+			"-c",
+			"remote.origin.mirror=false",
+			"push",
+			"--no-follow-tags",
+			"--recurse-submodules=no",
+			`--force-with-lease=${remote.ref}:${head ?? ""}`,
+			"origin",
+			`${sha}:${remote.ref}`,
+		);
+		head = sha;
+		if (pushed.code !== 0) {
+			const current = (await remote.heads()).trunkHead;
+			if (current === trunkHead) success(pushed);
+			if (!current || !(await g.ancestor(sha, current))) return null;
+			head = current;
+		}
 	}
+	const warning = await mirror(g, repo, head).catch(String);
+	const published = `Published ${sha} to origin/${repo.trunk}.${warning ? ` ${warning}` : ""}`;
 	try {
-		const sha = oid(landed.sha);
-		const origin = await run("git", "remote", "get-url", "--all", "origin");
-		if (origin.code === 2) return "PR skipped. No origin remote.";
-		const repo = github(output(origin, "Read origin"));
-		if (!repo)
-			return "PR skipped. Origin is not a single github.com repository.";
-		const destination = output(
-			await run("git", "remote", "get-url", "--push", "--all", "origin"),
-			"Read origin push destination",
-		);
-		if (github(destination) !== repo)
-			return "PR skipped. Origin pushes to a different destination.";
-		const gh = (...args: string[]) =>
-			run("gh", "pr", ...args, "--repo", `github.com/${repo}`);
-		const remoteHead = async () => {
-			const found = output(
-				await run("git", "ls-remote", "--refs", "origin", ref),
-				"Read accepted branch",
-			);
-			if (found && found !== `${sha}\t${ref}`)
-				throw Error(`${head} already points to a different commit.`);
-			return Boolean(found);
-		};
-		function prUrl(value: string) {
-			const prefix = `https://github.com/${repo}/pull/`;
-			if (
-				!value.toLowerCase().startsWith(prefix) ||
-				!/^\d+$/.test(value.slice(prefix.length))
-			)
-				throw Error("gh returned an unexpected pull request URL.");
-			return value;
-		}
-		async function existing() {
-			const prs = JSON.parse(
-				output(
-					await gh(
-						"list",
-						"--head",
-						head,
-						"--state",
-						"all",
-						"--limit",
-						"2",
-						"--json",
-						"headRefName,headRefOid,baseRefName,isCrossRepository,url",
-					),
-					"Find accepted PR",
-				),
-			);
-			if (!Array.isArray(prs))
-				throw Error("gh returned an unexpected PR list.");
-			if (!prs.length) return null;
-			const [pr] = prs;
-			if (
-				prs.length !== 1 ||
-				pr.isCrossRepository !== false ||
-				pr.headRefName !== head ||
-				pr.headRefOid !== sha ||
-				pr.baseRefName !== base
-			)
-				throw Error(
-					`Conflicting PR for ${head}; expected ${sha} into ${base}.`,
-				);
-			return prUrl(pr.url);
-		}
-		const present = await remoteHead();
-		const prior = await existing();
-		if (prior) return `PR: ${prior}`;
-		if (!present) {
-			// The empty lease means create only. Even a racing fast-forward is refused.
-			const pushed = await run(
-				"git",
-				"-c",
-				"remote.origin.mirror=false",
-				"push",
-				"--no-follow-tags",
-				"--recurse-submodules=no",
-				`--force-with-lease=${ref}:`,
-				"origin",
-				`${sha}:${ref}`,
-			);
-			if (pushed.code !== 0 && !(await remoteHead()))
-				output(pushed, "Push accepted branch");
-		}
-		const created = await gh(
-			"create",
-			"--head",
+		if (await g.ancestor(head, baseHead))
+			return `${published} Already promoted.`;
+		if (
+			(replay || head !== sha) &&
+			(await conflicts(g, baseHead, head)) !== null
+		)
+			throw Error(`origin/${repo.trunk} conflicts with origin/${repo.base}.`);
+		const url = await promotion(
+			g,
+			remote.github,
+			repo,
+			baseHead,
 			head,
-			"--base",
-			base,
-			"--title",
-			title || `Accepted work ${sha.slice(0, 12)}`,
-			"--body",
-			`## Why\n\n${title || "The owner accepted this change."}\n\n## Accepted revision\n\n${sha}\n\nThis branch points to the accepted commit. Later work on the integration branch is not part of this pull request.`,
+			remote.run,
 		);
-		if (created.code !== 0) {
-			const recovered = await existing();
-			if (recovered) return `PR: ${recovered}`;
-		}
-		return `PR: ${prUrl(output(created, "Create accepted PR"))}`;
+		return `${published} PR: ${url}`;
 	} catch (error) {
-		return `PR publication failed for ${head} into ${base}. ${error instanceof Error ? error.message : String(error)}`;
+		return `${published} PR publication failed. ${error instanceof Error ? error.message : String(error)}`;
 	}
 }

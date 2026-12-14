@@ -47,7 +47,7 @@ export type MergeResult =
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
-	| { kind: "landed"; landed: Landed; took?: Took | null }
+	| { kind: "landed"; landed: Landed; took?: Took | null; publication?: string }
 	| {
 			kind: "returned";
 			reason: "conflict" | "checks_failed" | "blocked";
@@ -148,7 +148,7 @@ export type Event =
 	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
 	| { kind: "blocked"; procedure: Procedure; reason: string }
-	| { kind: "cleaned"; kept: readonly string[]; publication?: string };
+	| { kind: "cleaned"; kept: readonly string[] };
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type DeskMessage =
 	| Of<
@@ -280,10 +280,17 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 	};
 	const blocked = (procedure: Procedure, reason: string) =>
 		stuck(++w.seq, { procedure }, reason);
-	function begin(build: Build | null) {
+	function begin(build: Build | null, accepted?: Landed) {
 		const run = ++w.seq;
 		w.delivery = build
-			? { at: "land", build, step: "landing", run, verifier: null }
+			? {
+					at: "land",
+					build,
+					step: "landing",
+					run,
+					verifier: null,
+					...(accepted && { accepted }),
+				}
 			: { at: "starting", step: "starting", run };
 		start({ kind: build ? "land" : "start", run });
 	}
@@ -299,7 +306,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			start({ kind: "merge", ...b.merging });
 		}
 	};
-	function close(outcome: Outcome) {
+	function close(
+		outcome: Outcome,
+		published?: { landed: Landed; publication: string },
+	) {
 		for (const key of Object.keys(w.asked))
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
@@ -313,7 +323,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			outcome,
 			build: b,
 			landed: d.at === "handover" ? d.landed : null,
-			cas: d.at === "land" && d.step === "cas" ? d.run : null,
+			...published,
+			cas: !published && d.at === "land" && d.step === "cas" ? d.run : null,
 		};
 		actions.push({
 			do: "items",
@@ -383,10 +394,9 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				d.landed = e.result.landed;
 			d.cas = null;
 		} else if (e.kind === "cleaned") {
-			if (e.publication) d.publication = e.publication;
 			actions.push({
 				do: "emit",
-				text: `Closed ${d.outcome}. ${d.landed ? `Trunk held ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${e.publication ? ` ${e.publication}` : ""}`,
+				text: `Closed ${d.outcome}. ${d.landed ? `Revision ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${d.publication ? ` ${d.publication}` : ""}`,
 			});
 		} else if (
 			"stamp" in e ||
@@ -638,6 +648,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				else desk("designer", e);
 			} else if (key === "handover" && d.at === "handover") {
 				if (choice !== "accept" && choice !== "reject") return ignored;
+				if (choice === "accept" && d.build.repo.github && d.landed.changed) {
+					begin(d.build, d.landed);
+					break;
+				}
 				close(choice === "accept" ? "accepted" : "rejected");
 				if (choice === "reject") actions.push({ do: "follow_up", decision });
 			} else if (key.startsWith("unpark:")) {
@@ -661,7 +675,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 						(r.procedure.kind === "start" || r.procedure.kind === "land") &&
 						d.run === r.procedure.run
 					)
-						begin(b);
+						begin(b, d.at === "land" ? d.accepted : undefined);
 					else if (current(w, r.procedure)) start(r.procedure);
 				}
 			}
@@ -966,6 +980,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			)
 				return ignored;
 			applyTake(d.build, e.took);
+			delete d.accepted;
 			d.step = "landing";
 			d.verifier = null;
 			start({ kind: "land", run: d.run });
@@ -981,6 +996,10 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			applyTake(d.build, r.took);
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
+				if (d.accepted && r.publication && d.accepted.sha === r.landed.sha) {
+					close("accepted", { landed: d.accepted, publication: r.publication });
+					break;
+				}
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };
 				actions.push({ do: "items" });
 				ask("handover", { kind: "handover" }, ["accept", "reject"]);

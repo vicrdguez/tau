@@ -179,6 +179,7 @@ export type Delivery =
 			build: Build;
 			run: number;
 			step: "landing" | "cas" | "blocked";
+			accepted?: Landed;
 			verifier: ConversationId | null;
 	  }
 	| { at: "handover"; build: Build; landed: Landed }
