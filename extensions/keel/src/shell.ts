@@ -426,7 +426,9 @@ export async function publish(
 			throw new Refused("Supply either document or base, not both.");
 		const latest = revision(work.design);
 		if (!latest || latest !== base)
-			throw new Refused("Stale design revision. Read design again.");
+			throw new Refused(
+				"Stale design revision. Use `read_design` for the current revision.",
+			);
 		const previous = (await tx.entry(DocumentEntry, latest))!.data;
 		text = previous.text;
 		details ??= previous.details;
@@ -434,7 +436,7 @@ export async function publish(
 			const start = text.indexOf(before);
 			if (start < 0 || start !== text.lastIndexOf(before))
 				throw new Refused(
-					"Each edit must match exactly once. Read design for the current text.",
+					"Each edit must match exactly once. Use `read_design` for the current text.",
 				);
 			text = text.slice(0, start) + after + text.slice(start + before.length);
 		}
@@ -590,7 +592,11 @@ export async function transition(
 		switch (a.do) {
 			case "ask": {
 				const basis = await tx.appendEntry(BasisEntry, id, {
-					data: { text: a.text },
+					data: {
+						text: a.text,
+						...(a.basis.kind === "request_cancel" &&
+							a.basis.resumeDesigner && { resumeDesigner: true }),
+					},
 				});
 				const { id: asked } = await request(tx, {
 					subject: `keel:${id}:${a.key}`,

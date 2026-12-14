@@ -151,6 +151,13 @@ async function setup(
 	};
 }
 
+async function toolResults(s: Awaited<ReturnType<typeof setup>>, name: string) {
+	return (await s.entries())
+		.flatMap((e) => e.model ?? [])
+		.filter((m) => m.role === "toolResult")
+		.filter((m) => m.toolName === name);
+}
+
 test("the owner reviews changes and notes on the old basis, but binds the new proposal", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "keel-review-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
@@ -694,11 +701,117 @@ test("a decision before Ground uses the conversation name if available", async (
 		call("file", { text: "Keep the page numbers" }),
 		call("request_cancel", {}),
 	);
-	assert.equal((await s.ask("cancel")).title, "Work · cancel?");
-	await s.answer("cancel", "continue");
+	const cancel = await s.ask("cancel");
+	assert.equal(cancel.title, "Work · cancel?");
+	assert.equal(cancel.text, "Cancel this work, or continue it unchanged.");
+	let resumed = false;
+	await s.answer("cancel", "continue", [{ text: "Keep looking." }], () => {
+		resumed = true;
+		return idle;
+	});
+	assert.equal(resumed, false);
 	await s.commit((tx) => setConversationName(tx, s.root.id, "Read the book"));
 	await s.run(call("request_cancel", {}));
 	assert.equal((await s.ask("cancel")).title, "Read the book · cancel?");
+});
+
+test("request_cancel refuses blank reasons without opening a decision", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", grounded),
+		call("request_cancel", { reason: " \n\t" }),
+		idle,
+	);
+	assert.ok((await toolResults(s, "request_cancel")).some((r) => r.isError));
+	assert.deepEqual((await s.work())?.asked, {});
+});
+
+for (const annotated of [false, true]) {
+	test(`Continue returns a no-work recommendation to the designer ${annotated ? "with annotations" : "without annotations"}`, async (t) => {
+		const s = await setup(t, await checkedRepo(t));
+		const evidence = "The export fixture already has the requested header.";
+		const reason = `No change is needed.\n\n${evidence}`;
+		const recommend = call("request_cancel", { reason });
+		await s.run(call("ground", grounded), recommend);
+		const cancel = await s.ask("cancel");
+		assert.deepEqual(cancel.choices, ["cancel", "continue"]);
+		assert.ok(cancel.text.includes(reason), cancel.text);
+		const start = cancel.text.indexOf(evidence);
+		const annotations = annotated
+			? [
+					{ text: "Check the TSV export too." },
+					{
+						text: "That fixture only covers CSV.",
+						range: { start, end: start + evidence.length },
+					},
+				]
+			: [];
+		const deliveries: string[][] = [];
+		const receive: NamingResponse = ({ messages }) => {
+			deliveries.push(
+				messages
+					.filter((m) => m.role === "user")
+					.map((m) =>
+						typeof m.content === "string"
+							? m.content
+							: m.content
+									.map((p) => (p.type === "text" ? p.text : ""))
+									.join(""),
+					),
+			);
+			return idle;
+		};
+		await s.answer("cancel", "continue", annotations, receive);
+		assert.equal(deliveries.length, 1, "Continue must run the designer");
+		assert.ok(deliveries[0]!.includes("Owner request"));
+		const continued = deliveries[0]!.at(-1)!;
+		assert.match(continued, /Owner chose continue/);
+		assert.ok(continued.includes(reason), continued);
+		if (annotated) {
+			assert.match(continued, /Check the TSV export too/);
+			assert.ok(
+				continued.includes(`"${evidence}": That fixture only covers CSV.`),
+				continued,
+			);
+		}
+		assert.equal((await s.work())?.delivery.at, "unbuilt");
+		assert.deepEqual((await s.work())?.asked, {});
+
+		if (!annotated) {
+			await s.run(recommend);
+			await s.answer("cancel", "cancel", [], receive);
+			assert.equal(deliveries.length, 1, "Cancel must not run the designer");
+			const d = (await s.work())?.delivery;
+			assert.ok(d?.at === "closed" && d.outcome === "cancelled");
+		}
+	});
+}
+
+test("reasoned cancellation does not resume a designer while or after a pending review", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Use TSV." }),
+	);
+	const review = await s.ask("design");
+	const reason = "The existing CSV already has headers.";
+	const recommend = call("request_cancel", { reason });
+	let resumed = false;
+	const receive = () => {
+		resumed = true;
+		return idle;
+	};
+	await s.run(recommend);
+	assert.ok((await s.ask("cancel")).text.includes(reason));
+	await s.answer("cancel", "continue", [], receive);
+	assert.equal(resumed, false);
+	assert.equal((await s.ask("design")).id, review.id);
+
+	await s.run(recommend);
+	await s.answer("design", "revise", [], idle);
+	await s.answer("cancel", "continue", [], receive);
+	assert.equal(resumed, false);
+	assert.deepEqual((await s.work())?.asked, {});
 });
 
 test("Ground refuses ambiguous and the designer reaches review without asking the owner first", async (t) => {
@@ -955,7 +1068,9 @@ test("open roles retain project extensions while closed seats cannot gain projec
 			settings("seat", o, null, extension, "architecture_seat_1").extensions,
 		),
 	);
-	assert.ok(extension.tools?.some((tool) => tool.name === "design"));
+	const reader = extension.tools?.find((tool) => tool.name === "read_design");
+	assert.match(reader?.description ?? "", /former `design` tool/);
+	assert.ok(!extension.tools?.some((tool) => tool.name === "design"));
 	assert.ok(extension.tools?.some((tool) => tool.name === "steer"));
 	for (const [role, allowed, model] of [
 		["designer", true],
@@ -977,19 +1092,19 @@ test("open roles retain project extensions while closed seats cannot gain projec
 		);
 		assert.equal(
 			"remove" in tools
-				? !tools.remove.some((tool) => tool.name === "design")
-				: tools.some((tool) => tool.name === "design"),
+				? !tools.remove.some((tool) => tool.name === "read_design")
+				: tools.some((tool) => tool.name === "read_design"),
 			allowed,
 			role,
 		);
 	}
 	assert.match(
 		settings("worker", o, null, extension).instructions!,
-		/^You do one task in a larger build\. Before you start, read the approved design with `design`\. Your task is one part of it\./,
+		/^You do one task in a larger build\. Before you start, read the approved design with `read_design`\. Your task is one part of it\./,
 	);
 });
 
-test("design rejects a closed role and needs a proposal or binding", async (t) => {
+test("read_design returns an empty draft only to a designer and rejects closed roles", async (t) => {
 	const s = await setup(t);
 	await s.run(call("ground", grounded), idle);
 	await s.commit((tx) => configure(tx, s.root.id, { tools: { remove: [] } }));
@@ -1004,22 +1119,30 @@ test("design rejects a closed role and needs a proposal or binding", async (t) =
 		},
 	);
 	assert.match(steerError ?? "", /role cannot call steer/i);
-	for (const [role, expected] of [
-		["judge", /role cannot call design/i],
-		["coordinator", /no bound design/i],
+	for (const [role, isError, text] of [
+		["designer", false, "No saved design yet."],
+		["judge", true, "This role cannot call read_design."],
+		["coordinator", true, "No bound design yet."],
 	] as const) {
 		await s.commit(async (tx) => {
 			(await tx.doc(SeatDoc, s.root.id)).role = role;
 		});
-		let error: string | undefined;
-		await s.run(call("design", {}), ({ messages }) => {
-			const result = messages.at(-1);
-			if (result?.role === "toolResult" && result.isError)
-				error = JSON.stringify(result.content);
-			return idle;
-		});
-		assert.match(error ?? "", expected);
+		await s.run(call("read_design", {}), idle);
+		const [result] = await toolResults(s, "read_design");
+		assert.ok(result);
+		assert.equal(result.isError, isError, JSON.stringify(result.content));
+		assert.deepEqual(result.content, [{ type: "text", text }]);
 	}
+});
+
+test("read_design refuses a fresh conversation without a project directory", async (t) => {
+	const s = await setup(t, null);
+	await s.run(call("read_design", {}), idle);
+	const [result] = await toolResults(s, "read_design");
+	assert.ok(result?.isError);
+	assert.deepEqual(result.content, [
+		{ type: "text", text: "This role cannot call read_design." },
+	]);
 });
 
 test("the coordinator's instructions leave build planning to the coordinator", async (t) => {
@@ -1087,16 +1210,34 @@ test("an amendment uses the current revision, shows the change and retains priva
 	);
 	const base = (await s.work())!.design.pending!.proposal;
 	await s.answer("design", "revise", [{ text: "Use the new title." }], idle);
-	await s.run(call("design", {}), idle);
-	assert.match(
-		JSON.stringify(await s.entries()),
-		new RegExp("Revision " + base),
+	await s.run(call("read_design", {}), idle);
+	const [read] = await toolResults(s, "read_design");
+	assert.ok(read && !read.isError);
+	const [block] = read.content;
+	assert.ok(block?.type === "text");
+	assert.ok(
+		block.text.startsWith(`Revision ${base}\n\nUse the new title.\n\n`),
 	);
+	assert.match(
+		block.text,
+		/Keep the old title\.[\s\S]*Unrelated background\.[\s\S]*Private steps\./,
+	);
+
 	const edits = [{ before: "old title", after: "new title" }];
 	await s.run(
 		call("propose", { base: base + 1, edits }),
 		call("propose", { base, edits: [{ before: "titleX", after: "titleY" }] }),
 		idle,
+	);
+	const [badEdit, stale] = await toolResults(s, "propose");
+	assert.ok(badEdit?.isError && stale?.isError);
+	assert.match(
+		JSON.stringify(stale.content),
+		/Stale design revision.*`read_design`/,
+	);
+	assert.match(
+		JSON.stringify(badEdit.content),
+		/must match exactly once.*`read_design`/,
 	);
 	assert.equal((await s.work())!.asked.design, undefined);
 	await s.run(call("propose", { base, edits }));

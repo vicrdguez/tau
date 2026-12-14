@@ -60,7 +60,7 @@ export const toolRoles = {
 	steer: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	design: open,
+	read_design: open,
 	status: desks,
 	file: open,
 	backlog: open,
@@ -366,7 +366,10 @@ export const ItemEntry = defineEntry<{
 	role: Filer;
 	evidence: EntryId;
 }>("keel.item");
-export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
+export const BasisEntry = defineEntry<{
+	text: string;
+	resumeDesigner?: true;
+}>("keel.basis");
 export const ArenaEntry = defineEntry<ArenaResult>("keel.arena");
 export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
 export const KeelEvent = defineEntry<EventData>("keel.event");

@@ -11,9 +11,7 @@ export const toolPrompts = {
 	},
 	ground: {
 		promptSnippet: "Choose the work's playbook and route before designing",
-		promptGuidelines: [
-			"Use ground before you propose. Follow settled evidence with reference. Use decide with a reason for reversible work, question for one owner choice, and precedent for design review.",
-		],
+		promptGuidelines: ["Use ground before you propose."],
 	},
 	checks: {
 		promptSnippet: "Submit the project's checks file before the build starts",
@@ -63,11 +61,8 @@ export const toolPrompts = {
 	finish: {
 		promptSnippet: "Verify the assembled build and hand it to the owner",
 	},
-	design: {
-		promptSnippet: "Read the approved design and the owner's notes",
-		promptGuidelines: [
-			"Use design before you start a task and again after the design changes.",
-		],
+	read_design: {
+		promptSnippet: "Read the saved design and the owner's notes",
 	},
 	file: {
 		promptSnippet: "File a finding outside your task",

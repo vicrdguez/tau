@@ -312,7 +312,14 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 		case "request_cancel":
 			return {
 				title: `${name} · cancel?`,
-				text: "Cancel this work, or continue it unchanged.",
+				text: [
+					b.resumeDesigner
+						? "Cancel this work, or return to the designer."
+						: "Cancel this work, or continue it unchanged.",
+					b.reason,
+				]
+					.filter(Boolean)
+					.join("\n\n"),
 			};
 		case "unpark":
 			return {
@@ -571,14 +578,15 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		case "challenged":
-			return `Private challenge. No review has opened. Read \`design\`, address each finding and include your response in \`resolution\` when you resubmit.\n\n${m.report}`;
+			return `Private challenge. No review has opened. Read \`read_design\`, address each finding and include your response in \`resolution\` when you resubmit.\n\n${m.report}`;
 		case "answered": {
 			const d = await decision(tx, m.decision);
 			if (!d) throw Error("Missing decision");
-			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
+			const basis = m.resumeDesigner
+				? (await tx.entry(BasisEntry, d.basis))!.data.text
+				: undefined;
 			const notes = await feedback(tx, d.id);
-			const context = d.title;
-			return [`Owner chose ${m.choice}: ${context}`, notes]
+			return [`Owner chose ${m.choice}: ${d.title}`, basis, notes]
 				.filter(Boolean)
 				.join("\n\n");
 		}

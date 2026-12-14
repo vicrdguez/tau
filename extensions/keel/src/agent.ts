@@ -23,7 +23,7 @@ import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { background, transition, workIsOpen } from "./shell.ts";
-import { InputEntry, SeatDoc, type WorkId } from "./work.ts";
+import { BasisEntry, InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
@@ -241,10 +241,20 @@ export const answer = once<DecisionInput<string>>(
 				d.subject.startsWith(prefix)
 			) {
 				const key = d.subject.slice(prefix.length);
+				const resumeDesigner =
+					key === "cancel" &&
+					d.choice === "continue" &&
+					(await tx.entry(BasisEntry, d.basis))?.data.resumeDesigner;
 				await transition(
 					tx,
 					id,
-					{ kind: "answered", decision: d.id, choice: d.choice, key },
+					{
+						kind: "answered",
+						decision: d.id,
+						choice: d.choice,
+						key,
+						...(resumeDesigner && { resumeDesigner }),
+					},
 					r.now(),
 				);
 			}

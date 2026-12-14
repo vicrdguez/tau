@@ -52,7 +52,7 @@ type ModelMessage = Parameters<
 >[0]["messages"][number];
 function designText(result: ModelMessage | undefined) {
 	assert.ok(result?.role === "toolResult");
-	assert.equal(result.toolName, "design");
+	assert.equal(result.toolName, "read_design");
 	const [block] = result.content;
 	assert.ok(result.content.length === 1 && block?.type === "text");
 	assert.equal(result.isError, false, block.text);
@@ -406,13 +406,13 @@ for (const [message, inbox, supersedes] of [
 			"coordinator",
 			supersedes
 				? fauxAssistantMessage(
-						[fauxToolCall("assign", assign), fauxToolCall("design", {})],
+						[fauxToolCall("assign", assign), fauxToolCall("read_design", {})],
 						{ stopReason: "toolUse" },
 					)
 				: call("assign", assign),
 			({ messages }) => {
 				read = messages.findLast(
-					(m) => m.role === "toolResult" && m.toolName === "design",
+					(m) => m.role === "toolResult" && m.toolName === "read_design",
 				);
 				return idle;
 			},
@@ -720,7 +720,7 @@ test("the worker and coordinator receive guidance for their offered tools", asyn
 - edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call
 - bash: Execute bash commands (ls, grep, find, etc.)
 - codemode: Run JavaScript that calls other tools
-- design: Read the approved design and the owner's notes
+- read_design: Read the saved design and the owner's notes
 - file: File a finding outside your task
 - backlog: Search open, parked and taken findings
 - principle: Read a principle by name
@@ -737,17 +737,30 @@ Additional tools may be available.
 - Use edit for targeted changes. Batch changes to one file in a single call.
 - Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
 - Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
-- Use design before you start a task and again after the design changes.
 - Use file for anything outside your task instead of building it.
 - Use playbook and principle to read guidance from the keel-guidance index before you apply it.
 - Be concise in your responses
 - Show file paths clearly when working with files
 </rules>`,
 		);
+		assert.match(
+			worker,
+			/Before you start, read the approved design with `read_design`/,
+		);
 	});
 	await t.test("coordinator", () => {
 		const snippets = coordinator.match(/<tools>[\s\S]*?<\/tools>/)?.[0] ?? "";
 		const rules = coordinator.match(/<rules>[\s\S]*?<\/rules>/)?.[0] ?? "";
+		assert.match(snippets, /\n- read_design:/);
+		assert.doesNotMatch(snippets, /\n- design:/);
+		assert.match(
+			coordinator,
+			/Use `read_design` to read the binding requirements and owner notes/,
+		);
+		assert.doesNotMatch(
+			rules,
+			/Use (?:design|read_design) before you start a task/,
+		);
 		assert.match(
 			snippets,
 			/\n- assign: Start a worker on a task in a fresh conversation\n/,
@@ -781,7 +794,7 @@ Additional tools may be available.
 	});
 });
 
-test("design follows a new binding without replacing the worker conversation", async (t) => {
+test("read_design follows a new binding without replacing the worker conversation", async (t) => {
 	const s = await setup(t);
 	const first = "Keep the first edition.";
 	const revised =
@@ -791,7 +804,7 @@ test("design follows a new binding without replacing the worker conversation", a
 	await s.begin(undefined, { document: first, details });
 	const worker = (await s.assign("Edit the book.")).id;
 	let firstRead: ModelMessage | undefined;
-	await s.send(worker, "worker", call("design"), ({ messages }) => {
+	await s.send(worker, "worker", call("read_design"), ({ messages }) => {
 		firstRead = messages.at(-1);
 		return idle;
 	});
@@ -817,7 +830,7 @@ test("design follows a new binding without replacing the worker conversation", a
 	s.providers.coordinator!.setResponses([idle]);
 	await s.choice("design", "approve", notes);
 	let secondRead: ModelMessage | undefined;
-	await s.send(worker, "worker", call("design"), ({ messages }) => {
+	await s.send(worker, "worker", call("read_design"), ({ messages }) => {
 		secondRead = messages.at(-1);
 		return idle;
 	});
@@ -902,6 +915,22 @@ test("background build roles outlive Stop and terminal creators, but cancellatio
 	} finally {
 		stopped.release();
 	}
+
+	const reason = "The requested index may already be complete.";
+	await s.send(s.desk.id, "designer", call("request_cancel", { reason }));
+	await s.settle();
+	assert.ok((await s.opened("cancel")).text.includes(reason));
+	let resumed = false;
+	s.providers.designer!.setResponses([
+		() => {
+			resumed = true;
+			return idle;
+		},
+	]);
+	const beforeContinue = (await s.work()).delivery;
+	await s.choice("cancel", "continue", "Keep the build going.");
+	assert.equal(resumed, false);
+	assert.deepEqual((await s.work()).delivery, beforeContinue);
 
 	const cancelling = await holdRoles(t, s, coordinator, worker);
 	try {
@@ -1437,7 +1466,21 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
 			assert.equal(tip(), b.head);
-			return call("design");
+			const prompt = context.messages
+				.flatMap((m) =>
+					m.role === "system" ? Object.values(m.sections ?? {}) : [],
+				)
+				.join("\n");
+			assert.match(prompt, /\n- read_design:/);
+			assert.doesNotMatch(
+				prompt,
+				/\n- design:|Use (?:design|read_design) before you start a task/,
+			);
+			assert.match(
+				prompt,
+				/Use `read_design` to consult the binding requirements and owner notes/,
+			);
+			return call("read_design");
 		},
 		({ messages }) => {
 			verifierRead = messages.at(-1);
@@ -1494,10 +1537,15 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.doesNotMatch(design, /Builder details|Preserve the index before/);
 	assert.ok(evidence.includes(JSON.stringify(design).slice(1, -1)));
 	let coordinatorRead: ModelMessage | undefined;
-	await s.send(b.coordinator, "coordinator", call("design"), ({ messages }) => {
-		coordinatorRead = messages.at(-1);
-		return idle;
-	});
+	await s.send(
+		b.coordinator,
+		"coordinator",
+		call("read_design"),
+		({ messages }) => {
+			coordinatorRead = messages.at(-1);
+			return idle;
+		},
+	);
 	await s.settle();
 	assert.equal(designText(coordinatorRead), design);
 	const beforeFinish = (await s.work()).agents;

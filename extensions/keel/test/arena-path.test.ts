@@ -198,6 +198,8 @@ function closed(call: ModelCall, judge = false) {
 		"memory_probe",
 		"arena",
 		"propose",
+		"design",
+		"read_design",
 		"edit",
 		"write",
 		judge ? "bash" : "judge",
@@ -216,6 +218,88 @@ const body = (call: ModelCall) =>
 					: m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])),
 		)
 		.join("\n");
+
+test("the fresh designer sees the rendered opening and can read without adopting work", async (t) => {
+	const s = await setup(t);
+	await s.commit((tx) => setConversationName(tx, s.root.id, "Export books"));
+	const workBefore = await s.work();
+	const seatBefore = await s.h.snapshot(SeatDoc, s.root.id, ctx);
+	let first: ModelCall | undefined;
+	let read: ModelCall["messages"][number] | undefined;
+	const run = await s.submit(
+		(c) => {
+			first = c;
+			return call("read_design", {});
+		},
+		(c) => {
+			read = c.messages.at(-1);
+			return idle;
+		},
+	);
+	const settled = await run.wait(ctx);
+	await s.settle();
+	const system = first?.messages.filter((m) => m.role === "system") ?? [];
+	const sections = system.flatMap((m) => Object.values(m.sections ?? {}));
+	const tools = system.flatMap((m) => m.toolsAdded ?? []);
+	await t.test("rendered role instructions and tool offer", () => {
+		const instructions = sections.find((s) =>
+			s?.includes("## Choose who decides"),
+		);
+		assert.ok(instructions);
+		assert.deepEqual(
+			instructions.replace(/^<instructions>\n/, "").split("\n\n", 2),
+			[
+				"Develop the owner's ideas, even when they're tentative. Carry the work through to the outcome the rules below call for without waiting for the owner to ask again.",
+				"## Choose who decides",
+			],
+		);
+		assert.match(instructions, /To revise, read `read_design`/);
+		assert.doesNotMatch(
+			sections.join("\n"),
+			/Use (?:design|read_design) before you start a task/,
+		);
+		assert.equal(tools.filter((tool) => tool.name === "read_design").length, 1);
+		assert.ok(!tools.some((tool) => tool.name === "design"));
+	});
+	await t.test(
+		"Ground guidance gives ordering and name behavior without routing rules",
+		() => {
+			const rules =
+				sections.join("\n").match(/<rules>[\s\S]*?<\/rules>/)?.[0] ?? "";
+			const guideline = rules
+				.split("\n")
+				.find((line) => line.includes("Use ground"));
+			assert.match(guideline ?? "", /Use ground before you propose/);
+			const ground = tools.find((tool) => tool.name === "ground");
+			assert.match(
+				ground?.description ?? "",
+				/Use the supplied name only if the conversation has none/,
+			);
+			for (const route of ["reference", "decide", "question", "precedent"])
+				assert.doesNotMatch(
+					`${guideline}\n${ground?.description}`,
+					new RegExp(`\\b${route}\\b`, "i"),
+				);
+		},
+	);
+	await t.test("empty read leaves the work and seat untouched", async () => {
+		assert.ok(read?.role === "toolResult");
+		assert.equal(read.toolName, "read_design");
+		assert.equal(read.isError, false, JSON.stringify(read.content));
+		assert.equal(settled.status, "done");
+		assert.deepEqual(read.content, [
+			{ type: "text", text: "No saved design yet." },
+		]);
+		assert.deepEqual(await s.work(), workBefore);
+		assert.deepEqual(await s.h.snapshot(SeatDoc, s.root.id, ctx), seatBefore);
+		const { items } = await s.root.entries({}, 200, undefined, ctx);
+		assert.ok(
+			!items.some((e) =>
+				["keel.document", "keel.basis", "tau.decision.open"].includes(e.kind),
+			),
+		);
+	});
+});
 
 test("closed seats run in parallel and only lettered candidates reach the judge and its scorecard", {
 	timeout: 5000,
@@ -550,24 +634,44 @@ test("the arena tool refuses unconfigured kinds and incompatible inputs", async 
 
 test("a designer can request a private challenge without an arena", async (t) => {
 	const s = await setup(t);
-	s.challenger.setResponses([fauxAssistantMessage("Explain the fallback.")]);
+	const details = "Private fallback setup.";
+	s.challenger.setResponses([
+		(c) => {
+			closed(c);
+			return fauxAssistantMessage("Explain the fallback.");
+		},
+	]);
 	await s.submit(
 		ground,
-		call("propose", { document: proposal, challenge: true }),
+		call("propose", { document: proposal, details, challenge: true }),
 		idle,
 	);
 	await s.settle();
 	assert.equal((await s.work())?.asked.design, undefined);
-	assert.match(await s.transcript(), /Explain the fallback/);
+	assert.match(
+		await s.transcript(),
+		/Private challenge\. No review has opened\. Read `read_design`/,
+	);
 	const base = (await s.work())!.design.pending!.proposal;
-	await s.submit(
-		call("propose", {
+	await s.submit(call("read_design", {}), ({ messages }) => {
+		const result = messages.at(-1);
+		assert.ok(result?.role === "toolResult" && !result.isError);
+		assert.equal(result.toolName, "read_design");
+		const [block] = result.content;
+		assert.ok(block?.type === "text");
+		assert.ok(block.text.startsWith(`Revision ${base}\n\n`));
+		for (const text of [proposal, details, "Explain the fallback."])
+			assert.ok(block.text.includes(text), block.text);
+		return call("propose", {
 			base,
 			resolution: "The existing action is the fallback.",
-		}),
-	);
+		});
+	});
 	await s.settle();
-	assert.ok((await s.review()).text.endsWith(proposal));
+	const review = (await s.review()).text;
+	assert.ok(review.includes(proposal.trim()));
+	assert.match(review, /The existing action is the fallback\./);
+	assert.doesNotMatch(review, /Private fallback setup|Explain the fallback/);
 	assert.equal((await s.review()).title, "Export books · review 1");
 });
 

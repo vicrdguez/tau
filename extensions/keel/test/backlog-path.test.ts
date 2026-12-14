@@ -235,9 +235,9 @@ test("a reasoned build and a resolved finding reach handover without a new desig
 	);
 	assert.match(await s.inbox(coordinator), /Use the native header/);
 	assert.equal((await s.work()).design.bindings.length, 1);
-	await s.send(coordinator, "coordinator", call("design"));
+	await s.send(coordinator, "coordinator", call("read_design"));
 	assert.match(
-		(await s.reply(coordinator, "design")).text,
+		(await s.reply(coordinator, "read_design")).text,
 		/Use the native header/,
 	);
 	await s.send(
@@ -305,8 +305,8 @@ test("a focused question preserves prior requirements, private guidance and owne
 	assert.match(body, /Use a header/);
 	assert.doesNotMatch(body, /Keep the first page|Review the print view/);
 	await s.answer(d, "approve", "Keep the date.");
-	await s.send(b.coordinator, "coordinator", call("design"));
-	const contract = (await s.reply(b.coordinator, "design")).text;
+	await s.send(b.coordinator, "coordinator", call("read_design"));
+	const contract = (await s.reply(b.coordinator, "read_design")).text;
 	assert.match(contract, /Keep the first page/);
 	assert.match(contract, /Keep the date/);
 	assert.match(contract, /Use a header/);

@@ -20,10 +20,10 @@ stateDiagram-v2
 
 | Role | Does | Keel tools |
 | --- | --- | --- |
-| Designer | Chooses the decision route and handles escalated findings. | `ground`, `checks`, `propose`, `design`, `status`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
-| Coordinator | Plans the build, briefs workers and integrates their branches. | `design`, `status`, `assign`, `steer`, `merge`, `finish`, `arena`, `route`, `file`, `backlog` |
-| Worker | Does one task on a private branch and worktree. | `design`, `file`, `backlog` |
-| Verifier | Passes or blocks one exact commit with evidence. | `design`, `verdict`, `file`, `backlog` |
+| Designer | Chooses the decision route and handles escalated findings. | `ground`, `checks`, `propose`, `read_design`, `status`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
+| Coordinator | Plans the build, briefs workers and integrates their branches. | `read_design`, `status`, `assign`, `steer`, `merge`, `finish`, `arena`, `route`, `file`, `backlog` |
+| Worker | Does one task on a private branch and worktree. | `read_design`, `file`, `backlog` |
+| Verifier | Passes or blocks one exact commit with evidence. | `read_design`, `verdict`, `file`, `backlog` |
 | Arena seat, judge, challenger | Answer one arena task. Leave files unchanged. The judge scores lettered candidates blind. The challenger objects to a design before the owner sees it. | `judge` (judge only) |
 
 Every role can load guidance with `playbook` and `principle`. The designer, coordinator, workers and verifiers also get the project's other extensions, such as `memory` and `webkit`. Arena seats, judges and challengers get only `webkit`'s web tools, never memory, so seats stay independent and the judge stays blind.
@@ -43,7 +43,11 @@ Choose the playbook for the job and the route for the decision. The designer can
 
 An open review, a requested revision or an approved design cannot become an autonomous replacement. To apply an existing decision during the build, use `apply`. Builder guidance belongs in `details`, separate from the decision. The [design guide](src/prose/playbooks/design-guide.md) suggests about 500 words for a feature, more when an important seam needs explanation. It keeps a separate index of principles and the choices they influenced.
 
-To revise, the designer reads `design` and uses the current revision as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+The designer starts from the owner's prompt. `read_design` returns the saved revision and private builder details to the designer, or says there is no saved design yet without starting work. Build roles read the binding requirements and owner notes without the private details.
+
+To revise, the designer uses the revision from `read_design` as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+
+A designer can give `request_cancel` a nonblank reason with evidence. The owner sees it in the cancellation decision. Before a build, with no pending design, **Continue** on a reasoned recommendation returns it and any owner notes to the designer in the same conversation, without a new prompt. **Cancel** closes the work; other cancellation decisions continue unchanged.
 
 For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
 
@@ -63,7 +67,7 @@ propose({
 
 Use a separate paragraph for each numbered marker. Unplaced figures appear at the end. Keel captures static PNG files from the designer's workspace and stores ordinary `![alt](attachment:<id>)` Markdown. Do not use absolute paths, symlinks or remote URLs. A proposal can supply up to 128 figures totaling 16 MiB. If a capture fails, Keel leaves the previous review intact.
 
-When revising, read `design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
+When revising, use `read_design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
 
 ### Module design
 
@@ -145,6 +149,10 @@ Keel reports a rejected submission to the designer. An invalid committed file, o
 Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats and for the worker and verifier, but not required.
 
 Changes to `max_workers` apply to the next assignment. Coordinator instructions show the value at role creation.
+
+## Updating to `read_design`
+
+New conversations get the new role instructions. Existing conversations keep their saved instructions, which may still say to call `design`. If an existing role tries the old name after the update, direct it to call `read_design` instead. There is no alias. Saved work needs no migration.
 
 ## Upgrading from Keel v1
 

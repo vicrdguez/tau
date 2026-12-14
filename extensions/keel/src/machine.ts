@@ -94,7 +94,7 @@ type Command =
 			resolution?: string;
 	  }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief; replace?: boolean }
-	| { kind: "request_cancel" }
+	| { kind: "request_cancel"; reason?: string }
 	| {
 			kind: "routed";
 			item: ItemId;
@@ -111,7 +111,13 @@ type Command =
 export type Event =
 	| (Command & { stamp: number })
 	| { kind: "filed"; to: Desk; text: string }
-	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
+	| {
+			kind: "answered";
+			key: string;
+			decision: DecisionId;
+			choice: string;
+			resumeDesigner?: true;
+	  }
 	| {
 			kind: "started";
 			run: number;
@@ -175,7 +181,8 @@ type DeskMessage =
 	| { kind: "merge_result"; members: string[]; result: MergeResult };
 type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
-	| Of<"unpark" | "request_cancel">
+	| Of<"unpark">
+	| (Of<"request_cancel"> & { resumeDesigner?: true })
 	| { kind: "design"; proposal: EntryId; text?: string }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
@@ -461,6 +468,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					e.action === "design")))
 	)
 		return refuse("The design cannot change during landing or hand-over.");
+	const canResumeDesign = d.at === "unbuilt" && design.pending === null;
 	const architecting = Object.values(w.activeArenas).some(
 		(arena) => arena?.lead === "designer" && arena.kind === "architecture",
 	);
@@ -612,7 +620,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			ask(`unpark:${e.item}`, e, ["start", "leave_parked"]);
 			break;
 		case "request_cancel":
-			ask("cancel", e, ["cancel", "continue"]);
+			ask(
+				"cancel",
+				{ ...e, ...(e.reason && canResumeDesign && { resumeDesigner: true }) },
+				["cancel", "continue"],
+			);
 			break;
 		case "filed":
 			desk(e.to, e);
@@ -664,6 +676,8 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const pending = design.pending;
 			if (key === "cancel") {
 				if (choice === "cancel") close("cancelled");
+				else if (choice === "continue" && e.resumeDesigner && canResumeDesign)
+					desk("designer", e);
 			} else if (key === "design") {
 				if (pending?.at !== "review") return ignored;
 				design.rounds.push({ proposal: pending.proposal, decision });
