@@ -64,47 +64,137 @@ async function post(
 	return status === 200 ? reply.result : reply.refused;
 }
 
-async function checkLiveOpen(
+async function openEvents(
 	url: string,
-	target: { project: string; conversation: number },
+	name: string,
+	body: object,
 	token: string,
-	latest: number,
+	signal: AbortSignal,
 ) {
+	const response = await fetch(`${url}/v1/${name}`, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${token}`,
+		},
+		body: JSON.stringify(body),
+		signal,
+	});
+	if (response.status !== 200) {
+		assert.equal(response.status, 200, `${name}: ${await response.text()}`);
+	}
+	assert.equal(response.headers.get("content-type"), "text/event-stream");
+	assert.ok(response.body);
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let pending = "";
+	return async () => {
+		let end = pending.indexOf("\n\n");
+		while (end === -1) {
+			const { done, value } = await reader.read();
+			assert.ok(!done, `${name} ended before the expected frame`);
+			pending += decoder.decode(value, { stream: true });
+			end = pending.indexOf("\n\n");
+		}
+		const frame = pending.slice(0, end);
+		pending = pending.slice(end + 2);
+		assert.ok(frame.startsWith("data: "));
+		return JSON.parse(frame.slice(6)).ops;
+	};
+}
+
+async function openSnapshot(url: string, body: object, token: string) {
 	const stream = new AbortController();
 	try {
-		const response = await fetch(`${url}/v1/open`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${token}`,
-			},
-			body: JSON.stringify({ ...target, initialEntryLimit: 0 }),
-			signal: stream.signal,
-		});
-		assert.equal(response.status, 200, "live-only open");
-		assert.equal(response.headers.get("content-type"), "text/event-stream");
-		assert.ok(response.body);
-		const reader = response.body.getReader();
-		const decoder = new TextDecoder();
-		let frame = "";
-		while (!frame.includes("\n\n")) {
-			const { done, value } = await reader.read();
-			assert.ok(!done, "open ended before the initial frame");
-			frame += decoder.decode(value, { stream: true });
-		}
-		assert.ok(frame.startsWith("data: "));
-		const { ops } = JSON.parse(frame.slice(6, frame.indexOf("\n\n")));
+		const readOps = await openEvents(url, "open", body, token, stream.signal);
+		const ops = await readOps();
 		assert.equal(ops[0][0], "r");
-		const initial = ops[0][1];
-		assert.equal(initial.before, latest);
-		assert.deepEqual(initial.entries, []);
-		assert.deepEqual(initial.docs["pi.agent"].model, {
-			provider: "faux",
-			modelId: "smoke",
-		});
+		return ops[0][1];
 	} finally {
 		stream.abort();
 	}
+}
+
+async function checkCompact(
+	url: string,
+	target: { project: string; conversation: number },
+	token: string,
+	latest: { id: number },
+) {
+	// The scripted answers are already consumed. Only the durable user entry
+	// from this follow-up is needed; no further provider response is required.
+	const text = "Installed compact history payload.\n".repeat(2048);
+	await post(
+		url,
+		"input",
+		{ ...target, text, requestId: "large", whenBusy: "followUp" },
+		token,
+	);
+	const deadline = Date.now() + 10_000;
+	let large: { id: number };
+	for (;;) {
+		const { items } = await post(
+			url,
+			"history",
+			{ ...target, minEntryId: latest.id + 1 },
+			token,
+		);
+		const user = items.find(
+			(item: { model?: { role: string; content: unknown }[] }) =>
+				item.model?.some(
+					(message) => message.role === "user" && message.content === text,
+				),
+		);
+		if (user) {
+			large = user;
+			break;
+		}
+		assert.ok(Date.now() < deadline, "large user entry was not stored");
+		await new Promise((done) => setTimeout(done, 25));
+	}
+
+	const entryView = "compact";
+	const open = await openSnapshot(
+		url,
+		{ ...target, initialEntryLimit: 50, entryView },
+		token,
+	);
+	const full = { type: "full", entry: latest };
+	const deferred = open.entries.find(
+		(slot: { id?: number }) => slot.id === large.id,
+	);
+	assert.ok(deferred, "compact open did not defer the large user entry");
+	assert.ok(
+		Number.isSafeInteger(deferred.storedBytes) && deferred.storedBytes > 65_536,
+	);
+	assert.deepEqual(deferred, {
+		type: "deferred",
+		id: large.id,
+		conversationId: target.conversation,
+		storedBytes: deferred.storedBytes,
+	});
+	assert.deepEqual(
+		open.entries.find(
+			(slot: { entry?: { id: number } }) => slot.entry?.id === latest.id,
+		),
+		full,
+	);
+
+	const compact = await post(
+		url,
+		"history",
+		{ ...target, entryView, minEntryId: latest.id, maxEntryId: large.id },
+		token,
+	);
+	assert.deepEqual(compact.items[0], deferred);
+	assert.deepEqual(compact.items.at(-1), full);
+	const expanded = await post(
+		url,
+		"history",
+		{ ...target, minEntryId: deferred.id, maxEntryId: deferred.id },
+		token,
+	);
+	assert.deepEqual(expanded, { items: [large] });
 }
 
 async function check(
@@ -181,7 +271,7 @@ async function check(
 				token,
 			);
 			const deadline = Date.now() + 10_000;
-			let latest: number;
+			let latest: { id: number };
 			let usedTokens: number;
 			for (;;) {
 				const { items } = await post(url, "history", target, token);
@@ -221,8 +311,8 @@ async function check(
 					);
 					assert.ok(final.usage && final.usage.totalTokens > 0);
 					usedTokens = final.usage.totalTokens;
-					latest = items[0].id;
-					assert.equal(typeof latest, "number");
+					latest = items[0];
+					assert.equal(typeof latest.id, "number");
 					break;
 				}
 				assert.ok(
@@ -234,7 +324,17 @@ async function check(
 			process.stdout.write(
 				"default conversation with no installed extensions ran built-in memory_list and codemode: codemode-smoke=42\n",
 			);
-			await checkLiveOpen(url, target, token, latest);
+			const initialOpen = await openSnapshot(
+				url,
+				{ ...target, initialEntryLimit: 0 },
+				token,
+			);
+			assert.equal(initialOpen.before, latest.id);
+			assert.deepEqual(initialOpen.entries, []);
+			assert.deepEqual(initialOpen.docs["pi.agent"].model, {
+				provider: "faux",
+				modelId: "smoke",
+			});
 			const { items } = await post(url, "conversations", { project }, token);
 			const summary = items.find(
 				(item: { conversation: number }) => item.conversation === conversation,
@@ -251,6 +351,7 @@ async function check(
 				usedTokens,
 				estimated: false,
 			});
+			await checkCompact(url, target, token, latest);
 			return;
 		}
 		if (initial === "file") {
@@ -407,13 +508,41 @@ async function check(
 				},
 				token,
 			);
-			const created = await post(
-				url,
-				"create",
-				{ project: "p", workflow: "w2" },
-				token,
+			assert.equal(
+				(await post(url, "projectActivity", {}, undefined, 401)).code,
+				"unauthorized",
 			);
-			assert.equal(typeof created.conversation, "number");
+			const activity = new AbortController();
+			try {
+				const readOps = await openEvents(
+					url,
+					"projectActivity",
+					{},
+					token,
+					activity.signal,
+				);
+				const ops = await readOps();
+				const { epoch, stamps } = ops[0][1];
+				assert.deepEqual(ops, [["r", { epoch, stamps }]]);
+				assert.deepEqual(Object.keys(stamps), ["p"]);
+				assert.ok(typeof epoch === "string" && epoch.length > 0);
+				assert.ok(typeof stamps.p === "string" && stamps.p.length > 0);
+
+				const created = await post(
+					url,
+					"create",
+					{ project: "p", workflow: "w2" },
+					token,
+				);
+				assert.equal(typeof created.conversation, "number");
+				const change = await readOps();
+				const stamp = change[0][2];
+				assert.deepEqual(change, [["s", ["stamps", "p"], stamp]]);
+				assert.ok(typeof stamp === "string" && stamp.length > 0);
+				assert.notEqual(stamp, stamps.p);
+			} finally {
+				activity.abort();
+			}
 			process.stdout.write(
 				"project missing []; W2 conversation created without a model call\n",
 			);

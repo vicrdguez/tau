@@ -282,6 +282,7 @@ export const CALLS = [
 	"extensions",
 	"models",
 	"projects",
+	"projectActivity",
 	"bind",
 	"addExtensions",
 	"removeExtensions",

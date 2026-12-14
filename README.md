@@ -104,12 +104,14 @@ See the [Nix guide](nix/README.md) for the Linux container image and other build
 
 ### From source without Nix
 
-Install Node.js 24 and npm, then clone the repository and start the server:
+Install Node.js 24, npm, and `patch`. After `npm ci`, apply the same [pi-durable patches](nix/README.md#pi-durable-patches) as the Nix build before compiling core:
 
 ```sh
 git clone https://github.com/vicrdguez/tau.git
 cd tau
 npm ci
+patch -F 0 -p1 -d node_modules/@earendil-works/pi-durable < nix/pi-durable-reads.patch
+patch -F 0 -p1 -d node_modules/@earendil-works/pi-durable < nix/pi-durable-context.patch
 npx tsc -b core
 node core/dist/src/command/main.js --port 6283
 ```
@@ -123,6 +125,14 @@ Use a separate checkout for npm-managed dependencies if you also use the Nix dev
 Ask `@tau` or a project agent with [`send`](docs/host.md#send-work-to-a-project) to start an independent conversation. For example: "Send the reconnect bug to the Tau project for a design. Include the reproduction and keep the current client protocol." Open the result in the destination project's usual conversation list. The brief carries context, not access to the source.
 
 [Memory](docs/memory.md) is built in. Bare chats and open roles can search local history and hand off to a fresh context without installing an extension. Upgrading? See [how to remove the obsolete Memory link](docs/extensions.md#reserved-names).
+
+## Scale with the projects in use
+
+A paired client can open a known conversation without loading every project's details. Clients that opt in can [start with compact history](docs/protocol.md#compact-entry-reads), fetch large entries on demand, and [refresh only projects that changed](docs/protocol.md#project-activity). The project directory and decision inbox still cover all bound projects. A complete global status takes a first pass across all projects, but that pass need not delay the selected chat.
+
+Existing v1 requests and replies still work. The host lets other requests run between long read pages and publishes the first nonempty provider text without waiting for the coalescing timer. Clients must opt in to reduce their own background reads or downloads. Every bound store stays open for durable work. See [capacity and file descriptors](docs/host.md#capacity-and-file-descriptors) when sizing a server.
+
+To compare installed builds, [rerun the host benchmarks](docs/performance.md).
 
 ## Extensions
 

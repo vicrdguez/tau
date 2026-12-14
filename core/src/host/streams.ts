@@ -15,52 +15,67 @@ export function pipe(
 ): void {
 	let done = false;
 	let heartbeat: ReturnType<typeof setTimeout> | undefined;
+	let drain: Promise<void> | undefined;
+	let settleDrain: (() => void) | undefined;
 	const finish = (reason: EndReason | "cut" | "gone") => {
 		if (done) return;
 		done = true;
 		detach();
+		response.off("close", gone);
 		clearTimeout(heartbeat);
+		settleDrain?.();
 		void watch.stop();
 		if (reason === "cut") response.destroy();
 		else if (reason !== "gone")
 			response.end(`data: ${JSON.stringify({ end: { reason } })}\n\n`);
 	};
+	const gone = () => finish("gone");
+	const failed = () => finish("failed");
 	const detach = attach(finish);
-	const arm = () => {
+	const write = async (chunk: string) => {
+		// A heartbeat can fill the buffer too. No further writes until it drains.
+		if (drain !== undefined) await drain;
+		if (done) return;
 		clearTimeout(heartbeat);
-		heartbeat = setTimeout(() => {
-			if (done) return;
-			response.write(":\n\n");
-			arm();
-		}, HEARTBEAT);
+		if (!response.write(chunk)) {
+			drain = new Promise<void>((resolve) => {
+				const cut = setTimeout(() => finish("cut"), DRAIN);
+				const settle = () => {
+					clearTimeout(cut);
+					response.off("drain", settle);
+					settleDrain = undefined;
+					resolve();
+				};
+				settleDrain = settle;
+				response.once("drain", settle);
+			});
+			await drain;
+			drain = undefined;
+		}
+		if (!done)
+			heartbeat = setTimeout(
+				() => void write(":\n\n").catch(failed),
+				HEARTBEAT,
+			);
 	};
-	const write = (frame: object) =>
-		new Promise<void>((resolve) => {
-			if (done) return resolve();
-			arm();
-			if (response.write(`data: ${JSON.stringify(frame)}\n\n`))
-				return resolve();
-			const cut = setTimeout(() => finish("cut"), DRAIN);
-			const settle = () => {
-				clearTimeout(cut);
-				resolve();
-			};
-			response.once("drain", settle);
-			response.once("close", settle);
-		});
+	const send = (frame: object) => write(`data: ${JSON.stringify(frame)}\n\n`);
 
-	response.on("close", () => finish("gone"));
+	response.once("close", gone);
 	response.writeHead(200, {
 		"Content-Type": "text/event-stream",
 		"Cache-Control": "no-store",
 		"Tau-Protocol": "1",
 	});
-	void write({ ops: [["r", watch.value]] });
-	watch.start(async (call) => {
-		if (call.kind === "failed") finish("failed");
-		else if (call.ops.length > 0) await write({ ops: call.ops });
-	});
 	void watch.closed.then((end) => {
-		if (end.kind !== "stopped") finish("failed");
+		if (end.kind !== "stopped") failed();
 	});
+	const start = async () => {
+		await send({ ops: [["r", watch.value]] });
+		if (done) return;
+		watch.start(async (call) => {
+			if (call.kind === "failed") failed();
+			else if (call.ops.length > 0) await send({ ops: call.ops });
+		});
+	};
+	void start().catch(failed);
 }

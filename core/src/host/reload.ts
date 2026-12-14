@@ -119,6 +119,7 @@ export async function reload(
 	let installed: Map<string, string[]>;
 	let reached: ReloadReport["reached"];
 	const nextProviders = catalogue.providers();
+	const registered = options.models.getProviders();
 	try {
 		reconcileProviders(options.models, previousProviders, nextProviders);
 		installed = projects.publish(catalogue, found, (project, extension) => {
@@ -141,6 +142,13 @@ export async function reload(
 			failures: describe(),
 			...(reached === undefined ? {} : { reached }),
 		};
+	} finally {
+		const after = options.models.getProviders();
+		if (
+			after.length !== registered.length ||
+			after.some((provider, i) => provider !== registered[i])
+		)
+			projects.activity.invalidateAll();
 	}
 	const extensions = catalogue.entries().map(([name]) => ({
 		name,

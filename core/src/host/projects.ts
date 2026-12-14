@@ -24,6 +24,7 @@ import { sendTool } from "./dispatch.js";
 import { Dispatch } from "./dispatch-names.js";
 import type { ServerOptions } from "./index.js";
 import { acquireLock } from "./lock.js";
+import { ProjectActivity } from "./project-activity.js";
 import { PROJECT, ProjectDoc } from "./project-binding.js";
 import { type Outcome, refuse } from "./refusals.js";
 import { safeMessage } from "./task-reports.js";
@@ -86,6 +87,7 @@ async function shut(opened: Opened) {
 
 /** The catalogue under `projects/`, one lock, store, and registry for each, and each project's default selection. */
 export class Projects {
+	readonly activity = new ProjectActivity();
 	readonly skipped: { project: string; reason: string }[] = [];
 	readonly #root: string;
 	readonly #options: ServerOptions;
@@ -237,6 +239,7 @@ export class Projects {
 				}, context);
 				open.record = { ...open.record, extensions };
 				this.#install(open, catalogue);
+				this.activity.invalidate(name);
 			}
 			return this.view(open.record, catalogue);
 		});
@@ -264,6 +267,7 @@ export class Projects {
 					if (extension !== undefined) open.registry.uninstall(extension);
 				}
 				open.selection.defaults = catalogue.defaults(open.record.extensions);
+				this.activity.invalidate(name);
 			}
 			return this.view(open.record, catalogue);
 		});
@@ -288,6 +292,7 @@ export class Projects {
 				if (loaded === undefined) continue;
 				reaching(open.name, name);
 				open.registry.install(loaded.module.extension);
+				this.activity.invalidate(open.name);
 				const projects = installed.get(name) ?? [];
 				projects.push(open.name);
 				installed.set(name, projects);
@@ -299,6 +304,7 @@ export class Projects {
 	}
 
 	async close(): Promise<void> {
+		this.activity.close();
 		const open = [...this.#open.values()];
 		this.#open.clear();
 		for (const project of open) await shut(project);
@@ -396,6 +402,7 @@ export class Projects {
 			);
 		this.#install(open, catalogue);
 		this.#open.set(opened.name, open);
+		this.activity.track(open);
 		return open;
 	}
 

@@ -11,6 +11,7 @@ import { type DecisionId, decision } from "../store/index.js";
 import { deliveryFailure } from "./delivery.js";
 import { DELIVERY_KIND } from "./dispatch-names.js";
 import type { OpenProject } from "./projects.js";
+import { readBudget } from "./read-budget.js";
 
 // docs/host.md.
 export type Fault = {
@@ -35,8 +36,10 @@ export async function scanFaults(
 	kinds: readonly string[],
 	limit: number,
 	positions: Positions,
+	signal?: AbortSignal,
 ): Promise<{ items: Fault[]; positions: Positions }> {
 	const { harness } = open.store;
+	const betweenPages = readBudget(signal);
 	const found: { kind: string; task: Task; after: Position }[] = [];
 	const complete = new Set<string>();
 	for (const kind of kinds) {
@@ -45,6 +48,7 @@ export async function scanFaults(
 		let cursor = start;
 		let count = 0;
 		for (;;) {
+			await betweenPages();
 			const at = cursor;
 			const page = await harness.commit(
 				(tx) =>
@@ -81,6 +85,7 @@ export async function scanFaults(
 		if (complete.has(kind) && mine.length === all.length) next[kind] = null;
 		else if (mine.length > 0) next[kind] = mine.at(-1)?.after ?? null;
 	}
+	await betweenPages();
 	const items = await harness.commit(async (tx) => {
 		const faults: Fault[] = [];
 		for (const { kind, task } of chosen) {

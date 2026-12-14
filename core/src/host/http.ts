@@ -169,13 +169,37 @@ export function handler(
 		);
 		if ("refused" in body) return reply(response, body);
 		if (!call.stream) {
-			const outcome = await call.dispatch(host, device, body.result);
-			return (name === "conversations" || name === "models") &&
-				"result" in outcome
-				? replyMetadata(response, outcome, request.headers["accept-encoding"])
-				: reply(response, outcome);
+			// Only these read walks are owned by the connection, never durable work.
+			const cancel =
+				name === "conversations" || name === "faults"
+					? new AbortController()
+					: undefined;
+			const onClose = () => cancel?.abort();
+			if (cancel !== undefined) {
+				if (response.destroyed) return;
+				response.once("close", onClose);
+			}
+			try {
+				const outcome = await call.dispatch(
+					host,
+					device,
+					body.result,
+					cancel?.signal,
+				);
+				if (response.destroyed) return;
+				return (name === "conversations" || name === "models") &&
+					"result" in outcome
+					? replyMetadata(response, outcome, request.headers["accept-encoding"])
+					: reply(response, outcome);
+			} finally {
+				if (cancel !== undefined) response.off("close", onClose);
+			}
 		}
 		const opened = await call.dispatch(host, device, body.result);
+		if (response.destroyed) {
+			if ("result" in opened) await opened.result.stop();
+			return;
+		}
 		if ("refused" in opened) return reply(response, opened);
 		if (
 			host.devices.authenticate(request.headers.authorization) === undefined
@@ -187,6 +211,7 @@ export function handler(
 	};
 	return (request, response) => {
 		route(request, response).catch((error: unknown) => {
+			if (response.destroyed) return;
 			if (response.headersSent) return response.destroy();
 			reply(response, {
 				unknown: {

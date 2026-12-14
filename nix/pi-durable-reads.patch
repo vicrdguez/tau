@@ -1,8 +1,128 @@
+diff --git a/dist/compact.js b/dist/compact.js
+new file mode 100644
+index 0000000..4cb2225
+--- /dev/null
++++ b/dist/compact.js
+@@ -0,0 +1,35 @@
++// Compact views budget only the stored JSON of inline entries, not slots,
++// framing, or live documents.
++const INLINE_BYTES = 64 * 1024;
++const encoder = new TextEncoder();
++
++// Live publications already hold the entry. SQLite writes the same JSON
++// encoding; a compact read measures it in SQLite without returning the text.
++export function entryReference(entry) {
++    return {
++        type: "deferred",
++        id: entry.id,
++        conversationId: entry.conversationId,
++        storedBytes: encoder.encode(JSON.stringify(entry)).byteLength,
++    };
++}
++
++export function inlineEntryIds(references, order) {
++    const ids = new Set();
++    let remaining = INLINE_BYTES;
++    const newest = order === "ascending" ? references.toReversed() : references;
++    for (const { id, storedBytes } of newest) {
++        if (storedBytes > remaining)
++            continue;
++        remaining -= storedBytes;
++        ids.add(id);
++    }
++    return ids;
++}
++
++export function entrySlots(references, records) {
++    return references.map((ref) => {
++        const entry = records.get(ref.id);
++        return entry === undefined ? ref : { type: "full", entry };
++    });
++}
+diff --git a/dist/harness/harness.js b/dist/harness/harness.js
+index 0d2d784..9608562 100644
+--- a/dist/harness/harness.js
++++ b/dist/harness/harness.js
+@@ -67,6 +67,14 @@ class ConversationImpl {
+         const scan = conversationEntries(this.id, query);
+         return this.#host.harness.readOnLine((storage) => storage.scanEntries(scan, limit, cursor, context));
+     }
++    compactEntries(query, limit, cursor, context) {
++        const scan = conversationEntries(this.id, query);
++        return this.#host.harness.readOnLine((storage) => {
++            if (storage.scanCompactEntries === undefined)
++                throw new Error("Storage does not support compact entries");
++            return storage.scanCompactEntries(scan, limit, cursor, context);
++        });
++    }
+     fork(at, options, context) {
+         return this.#host.create({ kind: "fork", parentId: this.id, at, ownership: options.ownership }, options, context);
+     }
+@@ -249,6 +257,10 @@ class HarnessImpl extends SessionImpl {
+         this.assertUsable();
+         return this.#host.views.observe(id, observer, context, window);
+     }
++    async observeCompactConversation(id, observer, context, window) {
++        this.assertUsable();
++        return this.#host.views.observe(id, observer, context, window, true);
++    }
+     root(context, options) {
+         return this.#create({ kind: "root" }, options ?? {}, context);
+     }
+diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
+index 3f8cb4c..f9014c9 100644
+--- a/dist/harness/types.d.ts
++++ b/dist/harness/types.d.ts
+@@ -6,7 +6,7 @@ import type { Static } from "@earendil-works/pi-schema";
+ import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+ import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
+ import type { SignalKey, SignalResult, SignalState, SignalToken } from "../signals.ts";
+-import type { CommitOptions, ConversationId, ConversationOwnership, ConversationRecord, Cursor, DocumentObserver, DocumentReader, Entry, EntryDraft, EntryId, EntryQuery, EntryRecord, JoinPolicy, JsonObject, Observation, Observer, Page, Report, Session, SetTimer, SubmissionId, SubmissionNotify, SubmissionRecord, Task, TaskId, TaskOptions, TaskRecord, TaskState, Tx, TypedEntry, WakeReason } from "../types.ts";
++import type { CommitOptions, ConversationId, ConversationOwnership, ConversationRecord, Cursor, DocumentObserver, DocumentReader, Entry, EntryDraft, EntryId, EntryQuery, EntryRecord, EntrySlot, JoinPolicy, JsonObject, Observation, Observer, Page, Report, Session, SetTimer, SubmissionId, SubmissionNotify, SubmissionRecord, Task, TaskId, TaskOptions, TaskRecord, TaskState, Tx, TypedEntry, WakeReason } from "../types.ts";
+ import type { TaskGraph, TaskGraphWatch } from "./task-graph.ts";
+ import type { UsageState } from "./usage.ts";
+ import type { ConversationView, ConversationWindow } from "./view.ts";
+@@ -921,6 +921,8 @@ export interface Conversation {
+     }): Promise<ContextView>;
+     /** Fork-aware history of this conversation, newest first unless `query.order` is `ascending`. */
+     entries(query: Omit<EntryQuery, "conversationId">, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
++    /** The same visible positions and cursor as entries, with a 64 KiB stored-byte budget for inline records. */
++    compactEntries(query: Omit<EntryQuery, "conversationId">, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntrySlot, Cursor>>;
+     fork(at: EntryId, options: ConversationCreateOptions, context: Context): Promise<Conversation>;
+     /**
+      * Withdraw queued inputs (queued writes stay), mark every live non-background task of the ordinary ownership scope,
+@@ -998,6 +1000,8 @@ export interface Harness extends Session {
+      * `Conversation.watch()`; each observer has its own. `context` governs only the attachment.
+      */
+     observeConversation(id: ConversationId, observer: Observer<ConversationView>, context: Context, window?: ConversationWindow): Promise<Observation<ConversationView>>;
++    /** The same window and live documents, with a 64 KiB stored-byte budget for inline records per revision. */
++    observeCompactConversation(id: ConversationId, observer: Observer<ConversationView<EntrySlot>>, context: Context, window?: ConversationWindow): Promise<Observation<ConversationView<EntrySlot>>>;
+     /**
+      * Attach a synchronous `Observer` to the task graph (spec §9.4), as `observeConversation()` does to a view. A
+      * `blocked` reason that changes without a commit (a registry change, a failed migration) advances it on the Session
 diff --git a/dist/harness/view.d.ts b/dist/harness/view.d.ts
-index a03f238a..8afe93ff 100644
+index a03f238..3cd1bea 100644
 --- a/dist/harness/view.d.ts
 +++ b/dist/harness/view.d.ts
-@@ -16,9 +16,9 @@ export type ConversationView = {
+@@ -1,24 +1,24 @@
+ import { type Context } from "@earendil-works/chord/context";
+ import { type WatchCall, type WatchEnd, type WatchHandle } from "@earendil-works/chord/watch";
+ import { type SessionImpl } from "../session/session.ts";
+-import type { ConversationId, ConversationRecord, EntryId, EntryRecord, JsonObject, Observation, Observer } from "../types.ts";
++import type { ConversationId, ConversationRecord, EntryId, EntryRecord, EntrySlot, JsonObject, Observation, Observer } from "../types.ts";
+ /** Structural view of one conversation: a window over its transcript and its built-in documents (spec §9.3). */
+-export type ConversationView = {
++export type ConversationView<E = EntryRecord> = {
+     readonly conversation: ConversationRecord;
+     /**
+      * A window over the transcript, its fork-aware history (`Conversation.entries()`), in entry ID order. Head markers
+      * such as compaction summaries sit where they were written; their `head` tells where the entries they summarize end.
+      */
+-    readonly entries: readonly EntryRecord[];
++    readonly entries: readonly E[];
+     /** ID of the entry just before the window; absent when the window starts the transcript. */
+     readonly before?: EntryId;
+     /** Built-in conversation documents keyed by kind; absent documents are absent. */
      readonly docs: Readonly<Record<string, JsonObject>>;
  };
  /**
@@ -15,7 +135,7 @@ index a03f238a..8afe93ff 100644
   */
  export type ConversationWindow = {
      /**
-@@ -31,6 +31,8 @@ export type ConversationWindow = {
+@@ -31,10 +31,12 @@ export type ConversationWindow = {
      readonly min?: number;
      /** Default `2 * min`; an integer, at least `min`. */
      readonly max?: number;
@@ -23,12 +143,46 @@ index a03f238a..8afe93ff 100644
 +    readonly initial?: number;
  };
  /** Receives each next revision of one observer's window, and the Session's close. */
- export type ViewObserver = {
+-export type ViewObserver = {
+-    advance(call: WatchCall<ConversationView>, context: Context): void;
++export type ViewObserver<E = EntryRecord> = {
++    advance(call: WatchCall<ConversationView<E>>, context: Context): void;
+     /** The Session closed (`ended`), or failed (`failed`). */
+     end(end: WatchEnd): void;
+ };
+@@ -55,6 +57,7 @@ export declare class ConversationViews {
+      * governs only the attachment.
+      */
+     observe(id: ConversationId, observer: Observer<ConversationView>, context: Context, window?: ConversationWindow): Promise<Observation<ConversationView>>;
++    observe(id: ConversationId, observer: Observer<ConversationView<EntrySlot>>, context: Context, window: ConversationWindow | undefined, compact: true): Promise<Observation<ConversationView<EntrySlot>>>;
+     /** A serialized watch of the view, an observer of its mount; aborting `context` ends it `aborted`. */
+     watch(id: ConversationId, context: Context, window?: ConversationWindow): Promise<WatchHandle<ConversationView>>;
+     /**
+@@ -69,5 +72,10 @@ export declare class ConversationViews {
+         detach: () => void;
+         value: ConversationView;
+     }>;
++    attach<O extends ViewObserver<EntrySlot>>(id: ConversationId, window: ConversationWindow | undefined, create: (value: ConversationView<EntrySlot>, release: () => void) => O, context: Context, compact: true): Promise<{
++        observer: O;
++        detach: () => void;
++        value: ConversationView<EntrySlot>;
++    }>;
+ }
+ //# sourceMappingURL=view.d.ts.map
+\ No newline at end of file
 diff --git a/dist/harness/view.js b/dist/harness/view.js
-index fac01410..1ccb4bd5 100644
+index fac0141..74ffb2e 100644
 --- a/dist/harness/view.js
 +++ b/dist/harness/view.js
-@@ -41,7 +41,10 @@ function resolveWindow(window) {
+@@ -1,6 +1,7 @@
+ import { withoutAbortSignal } from "@earendil-works/chord/context";
+ import { applyImmutable } from "@earendil-works/chord/delta";
+ import { Watch } from "@earendil-works/chord/watch";
++import { entryReference, entrySlots, inlineEntryIds } from "../compact.js";
+ import { idFromNumber } from "../ids.js";
+ import { closeEndOf, closeEnds, contained, guardObserver, observation, } from "../session/session.js";
+ import { AgentDoc } from "./agent.js";
+@@ -41,7 +42,10 @@ function resolveWindow(window) {
      if (from !== undefined && !Number.isSafeInteger(from)) {
          throw new RangeError(`Window from must be an entry ID, got ${from}`);
      }
@@ -40,17 +194,69 @@ index fac01410..1ccb4bd5 100644
  }
  /**
   * The Harness's conversation view mounts: at most one per conversation, built on the Session line by its first
-@@ -165,32 +168,50 @@ function view(conversation, entries, before, docs) {
+@@ -57,7 +61,7 @@ export class ConversationViews {
+         VIEWS.set(session, this);
+         session.followCommits((publication, context) => {
+             for (const [id, mount] of this.#mounts)
+-                advance(id, mount, publication, context, (error) => this.report(error));
++                advance(id, mount, publication, context, session, (error) => this.report(error));
+         });
+         session.subscribeClose(() => {
+             this.#closed = true;
+@@ -77,11 +81,11 @@ export class ConversationViews {
+      * Attach a synchronous observer of the view (`Harness.observeConversation()`), behind `guardObserver()`; `context`
+      * governs only the attachment.
+      */
+-    async observe(id, observer, context, window) {
++    async observe(id, observer, context, window, compact = false) {
+         // The first revision comes back from `attach`, never captured here: a closure made in this scope keeps the scope,
+         // and with it a captured revision, for as long as it is kept: the guard's report for the observer's life (and
+         // `create`, were anything to keep it) (ERNDL-1289).
+-        const attached = await this.attach(id, window, (_value, release) => guardObserver(observer, release, (error) => this.report(error)), context);
++        const attached = await this.attach(id, window, (_value, release) => guardObserver(observer, release, (error) => this.report(error)), context, compact);
+         const signal = context.abortSignal;
+         if (signal?.aborted) {
+             attached.detach();
+@@ -108,14 +112,14 @@ export class ConversationViews {
+      * mount is looked up after the window's read: one its last observer let go of meanwhile missed the publications
+      * since, so it is hydrated again rather than put back stale. An absent conversation is rejected before the read.
+      */
+-    async attach(id, window, create, context) {
++    async attach(id, window, create, context, compact = false) {
+         const bounds = resolveWindow(window);
+         return this.#session.readOnLine(async (storage) => {
+             // The record never changes: a mount's, else the stored one (the read `#build` made before), absent rejected first.
+             const conversation = this.#mounts.get(id)?.conversation ?? (await storage.conversation(id, context));
+             if (conversation === undefined)
+                 throw new Error(`Conversation ${id} does not exist`);
+-            const { entries, before } = await loadWindow(storage, id, bounds, context);
++            const { entries, before } = await loadWindow(storage, id, bounds, context, compact);
+             // No await between this lookup and the registration below: a mount found here is the one publications advance.
+             const mount = this.#mounts.get(id) ?? (await this.#build(conversation, context));
+             const value = view(mount.conversation, entries, before, mount.docs);
+@@ -126,7 +130,7 @@ export class ConversationViews {
+             if (this.#closed)
+                 throw closedError(this.#session);
+             context.abortSignal?.throwIfAborted();
+-            slot.windowed = { min: bounds.min, max: bounds.max, value, observer };
++            slot.windowed = { min: bounds.min, max: bounds.max, value, observer, compact: compact ? compactWindow(entries, before) : undefined };
+             this.#mounts.set(id, mount);
+             mount.observers.add(slot.windowed);
+             return { observer, detach, value };
+@@ -165,39 +169,59 @@ function view(conversation, entries, before, docs) {
  }
  /**
   * A new observer's window, read on the Session line with bounded scans: the entries from `from` when at most `max` are
 - * at or after it, otherwise the newest `min`, and the entry before them.
 + * at or after it, otherwise the newest `initial`, and the entry before them.
   */
- async function loadWindow(storage, conversationId, bounds, context) {
+-async function loadWindow(storage, conversationId, bounds, context) {
 -    const { from, min, max } = bounds;
++async function loadWindow(storage, conversationId, bounds, context, compact) {
 +    const { from, initial, max } = bounds;
-+    const scanEntries = storage.scanEntries.bind(storage);
++    if (compact && (!storage.scanEntryIds || !storage.scanCompactEntries))
++        throw new Error("Storage does not support compact entries");
++    const scanEntries = (compact ? storage.scanCompactEntries : storage.scanEntries).bind(storage);
 +    if (storage.scanEntryIds !== undefined) {
 +        // A descending scan finds both the window and its predecessor without
 +        // hydrating either, even across a resume gap that exceeds max.
@@ -104,78 +310,228 @@ index fac01410..1ccb4bd5 100644
  }
  /**
   * Derive the mount's operations from one publication and hand each observer the next revision of its window; one that
+  * throws is reported through `report`, and the others still get theirs. Documents are applied once and shared; each
+  * window takes the appended entries and, past its `max`, drops its oldest down to its `min` in one splice.
+  */
+-function advance(id, mount, publication, context, report) {
++function advance(id, mount, publication, context, session, report) {
+     const docOps = [];
+     // Entry writes are published in ID order.
+     const appended = [];
+@@ -234,7 +258,19 @@ function advance(id, mount, publication, context, report) {
+         mount.docs = applyImmutable({ docs: mount.docs }, docOps).docs;
+     const frameContext = withoutAbortSignal(context);
+     const inserted = appended;
++    let appendedRefs;
+     for (const windowed of [...mount.observers]) {
++        const compact = windowed.compact;
++        if (compact !== undefined) {
++            if (appended.length > 0) {
++                appendedRefs ??= appended.map(entryReference);
++                appendCompact(windowed, appendedRefs, appended);
++                publishCompact(windowed, mount, frameContext, session, report);
++                continue;
++            }
++            if (compact.pending)
++                continue; // The replacement will include even the latest deferred docs.
++        }
+         const previous = windowed.value;
+         let entries = previous.entries;
+         let before = previous.before;
+@@ -254,6 +290,73 @@ function advance(id, mount, publication, context, report) {
+         contained(() => windowed.observer.advance(call, frameContext), report);
+     }
+ }
++/** Keep references for every position, and bodies only for the current inline selection. */
++function compactWindow(entries, before) {
++    const records = new Map();
++    const keys = entries.map((slot) => {
++        if (slot.type === "deferred")
++            return slot;
++        records.set(slot.entry.id, slot.entry);
++        return entryReference(slot.entry);
++    });
++    return { keys, records, before, inline: new Set(records.keys()), pending: false };
++}
++function appendCompact(windowed, refs, appended) {
++    const compact = windowed.compact;
++    compact.keys = compact.keys.concat(refs);
++    if (compact.keys.length > windowed.max) {
++        const drop = compact.keys.length - windowed.min;
++        compact.before = compact.keys[drop - 1].id;
++        compact.keys = compact.keys.slice(drop);
++    }
++    compact.inline = inlineEntryIds(compact.keys, "ascending");
++    for (const id of compact.records.keys()) {
++        if (!compact.inline.has(id))
++            compact.records.delete(id);
++    }
++    for (const entry of appended) {
++        if (compact.inline.has(entry.id))
++            compact.records.set(entry.id, entry);
++    }
++}
++function publishCompact(windowed, mount, context, session, report) {
++    const compact = windowed.compact;
++    if (compact.pending)
++        return;
++    const missing = [...compact.inline].filter(id => !compact.records.has(id));
++    if (missing.length === 0) {
++        const value = view(mount.conversation, entrySlots(compact.keys, compact.records), compact.before, mount.docs);
++        windowed.value = value;
++        // A later append replaces any queued bodies instead of folding multiple budgets into one frame.
++        contained(() => windowed.observer.advance({ kind: "value", value, ops: [["r", value]], retired: false }, context), report);
++        return;
++    }
++    // A newer body can crowd out a larger one, making room for a formerly deferred entry.
++    // Read only chosen immutable IDs, outside publication. One pending read per window;
++    // if newer publications arrive meanwhile, publish their latest selection with their docs.
++    compact.pending = true;
++    void session.readOnLine(async (storage) => {
++        if (!mount.observers.has(windowed))
++            return [];
++        return Promise.all(missing
++            .filter(id => compact.inline.has(id) && !compact.records.has(id))
++            .map(id => storage.entry(id, context)));
++    }).then((rows) => {
++        if (!mount.observers.has(windowed))
++            return;
++        for (const row of rows) {
++            if (row === undefined)
++                throw new Error("Missing inline entry in compact window");
++            if (compact.inline.has(row.entry.id))
++                compact.records.set(row.entry.id, row.entry);
++        }
++        compact.pending = false;
++        publishCompact(windowed, mount, context, session, report);
++    }).catch((error) => {
++        if (mount.observers.has(windowed))
++            windowed.observer.end({ kind: "failed", error: error instanceof Error ? error : new Error(String(error)) });
++    });
++}
+ /** `op` moved under `prefix`; a root replacement becomes a set of the prefix. */
+ function prefixed(op, prefix) {
+     const at = (path) => [...prefix, ...path];
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index c89a7ae..8da0a80 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -20,6 +20,7 @@ export { ConversationTranscript, type ConversationTranscriptOptions, type EntryL
+ export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedCallOptions, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
+ export { UsageDoc, type UsageState } from "./harness/usage.ts";
+ export type { ConversationView, ConversationWindow } from "./harness/view.ts";
++export type { EntrySlot } from "./types.ts";
+ export { createSession } from "./session/session.ts";
+ export { defineSignal, type SignalDefinition, type SignalKey, type SignalResult, type SignalState, type SignalToken, SubmissionSettled, } from "./signals.ts";
+ export { MemoryStorage } from "./storage/memory.ts";
 diff --git a/dist/session/cached-storage.d.ts b/dist/session/cached-storage.d.ts
-index 54f906bc..6f33cf38 100644
+index 54f906b..ff795a2 100644
 --- a/dist/session/cached-storage.d.ts
 +++ b/dist/session/cached-storage.d.ts
-@@ -44,6 +44,7 @@ export declare class CachedStorage implements Storage {
+@@ -1,6 +1,6 @@
+ import type { Context } from "@earendil-works/chord/context";
+ import type { JsonValue } from "@earendil-works/chord/json";
+-import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../types.ts";
++import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, EntrySlot, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../types.ts";
+ type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
+ type StoredEntry = {
+     readonly entry: EntryRecord;
+@@ -44,6 +44,8 @@ export declare class CachedStorage implements Storage {
          readonly head: EntryId;
      }) | undefined>;
      scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
 +    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
++    scanCompactEntries?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntrySlot, Cursor>>;
      task(id: TaskId, context: Context): Promise<AnyTaskRecord | undefined>;
      scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<AnyTaskRecord, Cursor>>;
      /** Cached as written only: this process writes every submission it settles, and a read one is usually settled. */
 diff --git a/dist/session/cached-storage.js b/dist/session/cached-storage.js
-index 90d13356..3374858e 100644
+index 90d1335..4034e2f 100644
 --- a/dist/session/cached-storage.js
 +++ b/dist/session/cached-storage.js
-@@ -33,6 +33,8 @@ export class CachedStorage {
+@@ -33,6 +33,10 @@ export class CachedStorage {
      #reads = new Map();
      constructor(storage) {
          this.#storage = storage;
 +        if (storage.scanEntryIds)
 +            this.scanEntryIds = (query, limit, cursor, context) => storage.scanEntryIds(query, limit, cursor, context);
++        if (storage.scanCompactEntries)
++            this.scanCompactEntries = (query, limit, cursor, context) => storage.scanCompactEntries(query, limit, cursor, context);
      }
      /** The backend's own scope for a publication (`Storage.publishing`), when it has one. */
      get publishing() {
 diff --git a/dist/session/keys.d.ts b/dist/session/keys.d.ts
-index 048f2ba7..8e8221b7 100644
+index 048f2ba..0ce7852 100644
 --- a/dist/session/keys.d.ts
 +++ b/dist/session/keys.d.ts
-@@ -55,6 +55,7 @@ export declare class GatedStorage implements Storage {
+@@ -1,6 +1,6 @@
+ import type { Context } from "@earendil-works/chord/context";
+ import type { JsonValue } from "@earendil-works/chord/json";
+-import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../types.ts";
++import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, EntrySlot, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../types.ts";
+ type StoredEntry = {
+     readonly entry: EntryRecord;
+     readonly commitSeq: Seq;
+@@ -55,6 +55,8 @@ export declare class GatedStorage implements Storage {
          readonly head: EntryId;
      }) | undefined>;
      scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
 +    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
++    scanCompactEntries?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntrySlot, Cursor>>;
      task(id: TaskId, context: Context): Promise<TaskRecord<JsonValue, JsonValue, JsonValue> | undefined>;
      scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<TaskRecord<JsonValue, JsonValue, JsonValue>, Cursor>>;
      submission(id: SubmissionId, context: Context): Promise<SubmissionRecord | undefined>;
 diff --git a/dist/session/keys.js b/dist/session/keys.js
-index 9e13d1e9..8e35104d 100644
+index 9e13d1e..1aa8e08 100644
 --- a/dist/session/keys.js
 +++ b/dist/session/keys.js
-@@ -89,6 +89,8 @@ export class GatedStorage {
+@@ -89,6 +89,10 @@ export class GatedStorage {
      constructor(storage, touch) {
          this.#storage = storage;
          this.#touch = touch;
 +        if (storage.scanEntryIds)
 +            this.scanEntryIds = (query, limit, cursor, context) => this.#afterEntries(query.conversationId, () => storage.scanEntryIds(query, limit, cursor, context));
++        if (storage.scanCompactEntries)
++            this.scanCompactEntries = (query, limit, cursor, context) => this.#afterEntries(query.conversationId, () => storage.scanCompactEntries(query, limit, cursor, context));
      }
      commit(batches, receive, context) {
          return this.#storage.commit(batches, receive, context);
 diff --git a/dist/session/session.js b/dist/session/session.js
-index 91679483..7a997d78 100644
+index 9167948..77152bd 100644
 --- a/dist/session/session.js
 +++ b/dist/session/session.js
-@@ -1586,6 +1586,8 @@ class GuardedStorage {
+@@ -1586,6 +1586,10 @@ class GuardedStorage {
      constructor(storage, latch) {
          this.#storage = storage;
          this.#latch = latch;
 +        if (storage.scanEntryIds)
 +            this.scanEntryIds = (query, limit, cursor, context) => this.#call(context, () => storage.scanEntryIds(query, limit, cursor, context));
++        if (storage.scanCompactEntries)
++            this.scanCompactEntries = (query, limit, cursor, context) => this.#call(context, () => storage.scanCompactEntries(query, limit, cursor, context));
      }
      /** The backend's own scope for a publication (`Storage.publishing`), when it has one; not a call to guard. */
      get publishing() {
 diff --git a/dist/storage/sqlite/storage.d.ts b/dist/storage/sqlite/storage.d.ts
-index e08d2f72..24678bf5 100644
+index e08d2f7..5a744d7 100644
 --- a/dist/storage/sqlite/storage.d.ts
 +++ b/dist/storage/sqlite/storage.d.ts
-@@ -55,11 +55,14 @@ export declare class SqliteStorage implements Storage {
+@@ -1,7 +1,7 @@
+ import type { Context } from "@earendil-works/chord/context";
+ import type { JsonValue } from "@earendil-works/chord/json";
+ import { type SqliteDatabase } from "@earendil-works/chord/sqlite";
+-import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../../types.ts";
++import type { CommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, EntrySlot, Id, Page, Seq, Storage, StorageWrite, StoredDocument, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord } from "../../types.ts";
+ type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
+ export type SqliteStorageOptions = {
+     /**
+@@ -55,11 +55,17 @@ export declare class SqliteStorage implements Storage {
          readonly head: EntryId;
      }) | undefined>;
      scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<EntryRecord, Cursor>>;
 +    scanEntryIds(query: EntryQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<EntryId, Cursor>>;
++    scanCompactEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<EntrySlot, Cursor>>;
++    private readCompactEntries;
++    private readEntryRecords;
      private readEntry;
      private readLatestHeadMarker;
      private readEntries;
@@ -188,10 +544,17 @@ index e08d2f72..24678bf5 100644
      scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<StoredTask, Cursor>>;
      submission(id: SubmissionId, _context: Context): Promise<SubmissionRecord | undefined>;
 diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
-index 047a2a4e..9bc95803 100644
+index 047a2a4..05de3f1 100644
 --- a/dist/storage/sqlite/storage.js
 +++ b/dist/storage/sqlite/storage.js
-@@ -7,6 +7,7 @@ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./c
+@@ -1,5 +1,6 @@
+ import { apply } from "@earendil-works/chord/delta";
+ import { BOUND_LIMIT } from "@earendil-works/chord/sqlite";
++import { entrySlots, inlineEntryIds } from "../../compact.js";
+ import { StorageRequestError } from "../../errors.js";
+ import { idFromNumber, seqFromNumber } from "../../ids.js";
+ import { nextCursor, scanStart } from "../scan.js";
+@@ -7,6 +8,7 @@ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./c
  import { applySqliteMigrationsForSchema } from "./migrations.js";
  import { addressParts, isCurrentOnly, parseJson, scopeColumns } from "./rows.js";
  import { createSqliteSchema } from "./schema.js";
@@ -199,7 +562,7 @@ index 047a2a4e..9bc95803 100644
  const cursorId = (cursor) => {
      const after = cursor?.after;
      if (after === undefined)
-@@ -255,10 +256,25 @@ export class SqliteStorage {
+@@ -255,10 +257,42 @@ export class SqliteStorage {
              conversation = (await this.readConversation(conversation.parent.conversationId));
          }
      }
@@ -210,9 +573,26 @@ index 047a2a4e..9bc95803 100644
 +        const page = await this.readEntryIds(query, limit, cursor);
 +        // Entry records are immutable. Reuse the ID scan's fork visibility and
 +        // ordering, leaving the lookahead on the covering index.
-+        const rows = await readRows(this.db, `SELECT id, record FROM ${this.schema.tables.entries} WHERE id IN (SELECT value FROM json_each(?))`, page.items);
-+        const records = new Map(rows.map(row => [row.id, row.record]));
++        const records = await this.readEntryRecords(page.items);
 +        return { ...page, items: page.items.map(id => parseJson(records.get(id))) };
++    }
++    scanCompactEntries(query, limit, cursor, _context) {
++        return this.admitRead(() => this.readCompactEntries(query, limit, cursor));
++    }
++    async readCompactEntries(query, limit, cursor) {
++        const page = await this.readEntryIds(query, limit, cursor);
++        // octet_length reads the UTF-8 size from SQLite's record metadata without loading the text.
++        const rows = await readRows(this.db, `SELECT id, conversation_id AS conversationId, octet_length(record) AS storedBytes FROM ${this.schema.tables.entries} WHERE id IN (SELECT value FROM json_each(?))`, page.items);
++        const byId = new Map(rows.map(row => [row.id, { type: "deferred", ...row }]));
++        const refs = page.items.map(id => byId.get(id));
++        const ids = inlineEntryIds(refs, query.order ?? "descending");
++        const records = await this.readEntryRecords([...ids]);
++        const inline = new Map([...ids].map(id => [id, parseJson(records.get(id))]));
++        return { ...page, items: entrySlots(refs, inline) };
++    }
++    async readEntryRecords(ids) {
++        const rows = await readRows(this.db, `SELECT id, record FROM ${this.schema.tables.entries} WHERE id IN (SELECT value FROM json_each(?))`, ids);
++        return new Map(rows.map(row => [row.id, row.record]));
 +    }
 +    async readEntryIds(query, limit, cursor) {
 +        const result = await this.readEntryKeys(query, limit, cursor);
@@ -226,7 +606,7 @@ index 047a2a4e..9bc95803 100644
          let conversation = await this.readConversation(query.conversationId);
          if (conversation === undefined)
              throw new StorageRequestError(`Unknown conversation: ${query.conversationId}`);
-@@ -278,8 +294,8 @@ export class SqliteStorage {
+@@ -278,8 +312,8 @@ export class SqliteStorage {
                  params.push(upper);
              }
              params.push(limit + 1 - values.length);
@@ -237,7 +617,7 @@ index 047a2a4e..9bc95803 100644
              if (values.length > limit || conversation.parent === undefined)
                  break;
              upper = upper === undefined ? conversation.parent.at : Math.min(upper, conversation.parent.at);
-@@ -290,7 +306,7 @@ export class SqliteStorage {
+@@ -290,7 +324,7 @@ export class SqliteStorage {
          return page(values, limit, "descending");
      }
      /** Oldest first: the fork chain's segments from the root conversation forward, each up to its fork point. */
@@ -246,7 +626,7 @@ index 047a2a4e..9bc95803 100644
          const segments = [];
          let conversation = await this.readConversation(query.conversationId);
          if (conversation === undefined)
-@@ -321,8 +337,8 @@ export class SqliteStorage {
+@@ -321,8 +355,8 @@ export class SqliteStorage {
                  params.push(segment.upper);
              }
              params.push(limit + 1 - values.length);
@@ -258,15 +638,28 @@ index 047a2a4e..9bc95803 100644
                  break;
          }
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index d8435c74..85e08e24 100644
+index d8435c7..ff599ce 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -1224,6 +1224,8 @@ export interface Storage {
+@@ -459,6 +459,10 @@ export type EntryRecord = {
+     /** Task that appended this entry, when it was produced by durable work. */
+     readonly byTaskId?: TaskId;
+ };
++/** A position in a compact read. Deferred positions carry the original conversation, including inherited entries. */
++export type EntrySlot =
++    | { readonly type: "full"; readonly entry: EntryRecord }
++    | { readonly type: "deferred"; readonly id: EntryId; readonly conversationId: ConversationId; readonly storedBytes: number };
+ /** Entry content supplied before the Session assigns identity and task attribution. */
+ export type EntryDraft = Omit<EntryRecord, "id" | "conversationId" | "byTaskId" | "head"> & {
+     /** `"self"` starts active context at the newly assigned entry ID. */
+@@ -1224,6 +1228,10 @@ export interface Storage {
      }) | undefined>;
      /** Scan the inclusive visible range in `query.order` (default descending), returning at most `limit` entries. */
      scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
 +    /** When supported, the same visible range, order and cursor as scanEntries, without reading entry payloads. */
 +    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
++    /** Like scanEntries, but read only the newest records that fit the compact inline budget, returning a slot per ID. */
++    scanCompactEntries?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntrySlot, Cursor>>;
      /** Look up the latest complete record for one task. */
      task(id: TaskId, context: Context): Promise<TaskRecord<JsonValue, JsonValue, JsonValue> | undefined>;
      /** Scan task records matching every supplied filter in `query.order` (default ascending) by ID. */

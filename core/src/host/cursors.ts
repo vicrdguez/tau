@@ -25,6 +25,7 @@ const checkPayload = compile(Payload);
 const id = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const order = oneOf(["ascending", "descending"]);
 const position = obj({ after: id, order });
+export const entryView = opt(lit("compact"));
 export const telemetryBounds = {
 	startMin: opt(num()),
 	startMax: opt(num()),
@@ -51,6 +52,7 @@ const checks = {
 				minEntryId: opt(id),
 				maxEntryId: opt(id),
 				order: opt(order),
+				entryView,
 			}),
 			position,
 		}),

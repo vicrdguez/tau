@@ -1,4 +1,3 @@
-import { scheduler } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import {
@@ -11,8 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { conversationName } from "../store/index.js";
 import type { OpenProject } from "./projects.js";
-
-const SUMMARY_BATCH_SIZE = 100;
+import { readBudget } from "./read-budget.js";
 
 function modelSummary(
 	models: Models,
@@ -69,6 +67,9 @@ export async function readConversationPage(
 	context: Context,
 ) {
 	const { harness } = open.store;
+	const signal = context.abortSignal;
+	const betweenSummaries = readBudget(signal);
+	signal?.throwIfAborted();
 	const scanned = await harness.commit(
 		(tx) => tx.scanConversations({}, limit, position),
 		context,
@@ -76,9 +77,7 @@ export async function readConversationPage(
 	const items = [];
 	for (const record of scanned.items) {
 		if (record.id === open.log) continue;
-		// Yield between batches, not from the session line.
-		if (items.length > 0 && items.length % SUMMARY_BATCH_SIZE === 0)
-			await scheduler.yield();
+		await betweenSummaries();
 		const [live, name, agent] = await Promise.all([
 			harness.snapshot(LiveDoc, record.id, context),
 			conversationName(harness, record.id, context),
@@ -91,5 +90,6 @@ export async function readConversationPage(
 			...conversationSummary(models, live, agent),
 		});
 	}
+	signal?.throwIfAborted();
 	return { items, next: scanned.next };
 }

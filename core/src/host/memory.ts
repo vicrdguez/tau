@@ -4,6 +4,7 @@ import {
 	defineTool,
 	type EntryId,
 	type ToolExecutionApi,
+	type Tx,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { type DecisionId, decision, eventLog } from "../store/index.js";
@@ -17,6 +18,7 @@ import {
 	search,
 } from "./memory-history.js";
 import type { Projects } from "./projects.js";
+import { readBudget } from "./read-budget.js";
 
 type Context = Parameters<ToolExecutionApi["commit"]>[1];
 const id = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
@@ -42,14 +44,18 @@ function history(
 	commit: ToolExecutionApi["commit"],
 	context: Context,
 ): History {
+	const betweenPages = readBudget(context.abortSignal);
+	async function scan<T>(change: (tx: Tx) => Promise<T>) {
+		await betweenPages();
+		return commit(change, context);
+	}
 	return {
 		conversation: (id) => commit((tx) => tx.conversation(id), context),
-		scanConversations: (...args) =>
-			commit((tx) => tx.scanConversations(...args), context),
-		scanEntries: (...args) => commit((tx) => tx.scanEntries(...args), context),
+		scanConversations: (...args) => scan((tx) => tx.scanConversations(...args)),
+		scanEntries: (...args) => scan((tx) => tx.scanEntries(...args)),
 		eventLog: () => commit(eventLog, context),
 		answers: (limit, cursor) =>
-			commit(async (tx) => {
+			scan(async (tx) => {
 				const page = await tx.scanTasks({ background: true }, limit, cursor);
 				const items: Answered[] = [];
 				for (const task of page.items) {
@@ -67,7 +73,7 @@ function history(
 						items.push(record);
 				}
 				return { items, next: page.next };
-			}, context),
+			}),
 		async decision(id) {
 			const { record, basis } = await commit(async (tx) => {
 				const record = await decision(tx, id);
@@ -124,15 +130,19 @@ function memoryExtension(scope?: ServerScope) {
 			(scope === undefined || typeof requested !== "string")
 		)
 			throw new Error("Project qualification is only available in @tau.");
+		async function readFrom(
+			commit: ToolExecutionApi["commit"],
+			project: string | undefined,
+			current?: ConversationId,
+		) {
+			context.abortSignal?.throwIfAborted();
+			const result = await readPage(history(commit, context), project, current);
+			context.abortSignal?.throwIfAborted();
+			return page(result);
+		}
 		const project = requested ?? scope?.self;
 		if (project === undefined || project === scope?.self)
-			return page(
-				await readPage(
-					history(api.commit.bind(api), context),
-					project,
-					api.conversationId,
-				),
-			);
+			return readFrom(api.commit.bind(api), project, api.conversationId);
 		const open = scope?.projects.get(project);
 		if (open === undefined)
 			return {
@@ -143,10 +153,11 @@ function memoryExtension(scope?: ServerScope) {
 			try {
 				return await open.store.harness.commit(change, c);
 			} catch {
+				c.abortSignal?.throwIfAborted();
 				throw new Error("Could not read this project's memory.");
 			}
 		};
-		return page(await readPage(history(commit, context), open.name));
+		return readFrom(commit, open.name);
 	}
 
 	const tools = [

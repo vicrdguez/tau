@@ -1,5 +1,5 @@
 diff --git a/dist/harness/agent.js b/dist/harness/agent.js
-index a7c25dbcd85a..929c11930933 100644
+index a7c25dbcd85a..3b7986c93d8d 100644
 --- a/dist/harness/agent.js
 +++ b/dist/harness/agent.js
 @@ -1,6 +1,7 @@
@@ -10,7 +10,35 @@ index a7c25dbcd85a..929c11930933 100644
  import { wrapComposite } from "./parks.js";
  export const DEFAULT_RETRY_POLICY = {
      enabled: true,
-@@ -65,6 +66,10 @@ export function resolveSettings(settings) {
+@@ -15,7 +16,7 @@ export const DEFAULT_COMPACTION_POLICY = {
+     backgroundTokens: 32768,
+ };
+ export const DEFAULT_PROGRESS_POLICY = {
+-    partialIntervalMs: 100,
++    partialIntervalMs: 32,
+     outputIntervalMs: 100,
+     persistWithinMs: 1_000,
+ };
+@@ -42,6 +43,7 @@ function restartLimit(limit) {
+ /** Resolve the host settings: every field over its built-in default, object fields merged. */
+ export function resolveSettings(settings) {
+     const extensions = settings?.extensions;
++    const partialIntervalMs = settings?.progress?.partialIntervalMs;
+     return {
+         ...(extensions === undefined ? {} : { extensions }),
+         stream: { ...settings?.stream },
+@@ -49,7 +51,9 @@ export function resolveSettings(settings) {
+         compaction: { ...DEFAULT_COMPACTION_POLICY, ...settings?.compaction },
+         // Field by field, so an explicitly undefined interval keeps its default.
+         progress: {
+-            partialIntervalMs: settings?.progress?.partialIntervalMs ?? DEFAULT_PROGRESS_POLICY.partialIntervalMs,
++            partialIntervalMs: partialIntervalMs ?? DEFAULT_PROGRESS_POLICY.partialIntervalMs,
++            // An explicit interval keeps the host's trailing-only policy.
++            leadingText: partialIntervalMs == null,
+             outputIntervalMs: settings?.progress?.outputIntervalMs ?? DEFAULT_PROGRESS_POLICY.outputIntervalMs,
+             persistWithinMs: persistWithin(settings?.progress?.persistWithinMs),
+         },
+@@ -65,6 +69,10 @@ export function resolveSettings(settings) {
  /** Apply one change to `pi.agent`: a given field replaces the stored one, `null` clears it, `undefined` changes nothing. */
  export async function configure(tx, conversationId, change) {
      const state = await tx.doc(AgentDoc, conversationId);
@@ -22,7 +50,7 @@ index a7c25dbcd85a..929c11930933 100644
  }
  /**
 diff --git a/dist/harness/generation.js b/dist/harness/generation.js
-index e456da6c6d23..a43adc1fa894 100644
+index e456da6c6d23..09f1591cc913 100644
 --- a/dist/harness/generation.js
 +++ b/dist/harness/generation.js
 @@ -1,10 +1,11 @@
@@ -75,7 +103,101 @@ index e456da6c6d23..a43adc1fa894 100644
      const blocking = contextWindow - policy.reserveTokens;
      const background = blocking - policy.backgroundTokens;
      const over = tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
-@@ -1076,7 +1081,24 @@ async function endToolRound(runtime, assistant, tools, taskTerminates, context)
+@@ -544,25 +549,29 @@ async function providerPayload(runtime, model, payload, context) {
+     return current;
+ }
+ /**
+- * Stream one request and return the terminal message. Partials commit as trailing writes at most every
+- * `progress.partialIntervalMs` (default 100 ms) with one commit in flight, deferred (`PROGRESS_COMMIT`); `finally` stops
+- * the throttle and awaits that commit, so no stale partial lands after the outcome. A commit appends what text and
+- * thinking grew by and applies the argument changes since the last one (`PartialChanges`), so its cost follows the new
+- * text, not the strings' length.
++ * By default the first visible text skips the timer; other partials coalesce for 32 ms from the last publication.
++ * An explicit `progress.partialIntervalMs` keeps trailing-only writes. There is one deferred commit in flight
++ * (`PROGRESS_COMMIT`); `finally` cancels the timer and awaits that commit before classification.
++ * A commit appends text and thinking and applies argument changes (`PartialChanges`).
+  */
+ async function streamResponse(runtime, model, messages, options, attempt, context) {
+-    const interval = runtime.settings.progress.partialIntervalMs;
++    const { partialIntervalMs: interval, leadingText } = runtime.settings.progress;
++    let lead = leadingText;
++    let lastPublishedAt;
+     let pending;
+     let timer;
+     let inFlight;
+     let stopped = false;
+     const changes = new PartialChanges();
++    const hasFirstText = (partial) => lead && partial.content.some((block) => block.type === "text" && block.text.trim().length > 0);
+     const flush = () => {
+         timer = undefined;
+         const partial = pending;
+         pending = undefined;
+-        if (partial === undefined || stopped)
++        if (partial === undefined || stopped || runtime.signal.aborted)
+             return;
++        if (hasFirstText(partial))
++            lead = false;
+         inFlight = (async () => {
+             // Copy synchronously: the provider keeps mutating its partial. The changes since the last commit belong to it.
+             // `copyJson()` returns untyped JSON; a copy of a message is that message's JSON representation.
+@@ -569,29 +578,44 @@ async function streamResponse(runtime, model, messages, options, attempt, context) {
+             const message = copyJson(partial, { omitUndefinedProperties: true });
+             const taken = changes.take(message);
++            let progressTx;
+             try {
+                 await runtime.commit(async (tx) => {
+                     const live = await tx.doc(LiveDoc, runtime.conversationId);
+                     live.generation ??= { attempt };
+                     changes.commit(live.generation, message, taken);
++                    progressTx = tx;
+                     return undefined;
+                 }, context, PROGRESS_COMMIT);
+             }
+             catch (error) {
+                 changes.restore(taken);
+                 throw error;
+             }
++            // Only a settled commit with writes published progress; a repeated snapshot is a no-op.
++            if (leadingText && !runtime.signal.aborted && progressTx.writeKeys().length > 0)
++                lastPublishedAt = runtime.now();
+         })()
+             .catch((error) => {
+             // Rejections after an abort mark or close are expected; the committed state stays consistent.
+             if (!runtime.signal.aborted)
+                 runtime.report(error);
+         })
+             .finally(() => {
+             inFlight = undefined;
+-            if (pending !== undefined && !stopped)
+-                timer = runtime.setTimer(flush, interval);
++            schedule();
+         });
+     };
++    const schedule = () => {
++        if (stopped || runtime.signal.aborted || pending === undefined || inFlight !== undefined)
++            return;
++        const remaining = lastPublishedAt === undefined ? undefined : interval - Math.max(0, runtime.now() - lastPublishedAt);
++        if (hasFirstText(pending) || (remaining !== undefined && remaining <= 0)) {
++            timer?.();
++            flush();
++        }
++        else if (timer === undefined)
++            timer = runtime.setTimer(flush, remaining ?? interval);
++    };
+     try {
+         const events = runtime.models.streamSimple(model, { messages: [...messages] }, options);
+         for await (const event of events) {
+@@ -601,8 +625,7 @@ async function streamResponse(runtime, model, messages, options, attempt, contex
+                 continue;
+             changes.observe(event);
+             pending = event.partial;
+-            if (timer === undefined && inFlight === undefined)
+-                timer = runtime.setTimer(flush, interval);
++            schedule();
+         }
+         return await events.result();
+     }
+@@ -1076,7 +1099,24 @@ async function endToolRound(runtime, assistant, tools, taskTerminates, context)
   * REMINDER: every built-in writer of assistant entries goes through here, so the usage ledger stays complete.
   */
  async function appendAssistant(tx, conversationId, message) {
