@@ -19,15 +19,23 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const [command, ...outputs] = process.argv.slice(2);
-const names = ["claude-code", "keel", "memory", "w1", "w2", "webkit"];
+const names = [
+	"claude-code",
+	"devshell",
+	"keel",
+	"memory",
+	"w1",
+	"w2",
+	"webkit",
+];
 assert.ok(command, "Pass the installed tau executable.");
 assert.equal(
 	outputs.length,
 	names.length,
 	"Pass the extension source outputs in name order.",
 );
-const [, keelSource, memorySource, w1Source, w2Source, webkitSource] =
-	outputs as [string, string, string, string, string, string];
+const [, , keelSource, memorySource, w1Source, w2Source, webkitSource] =
+	outputs as [string, string, string, string, string, string, string];
 const root = await mkdtemp(join(tmpdir(), "tau-installed-"));
 const home = join(root, ".tau");
 const env = {
@@ -38,7 +46,13 @@ const env = {
 const run = promisify(execFile);
 const lib = resolve(command, "../../lib/tau");
 
-async function post(url: string, name: string, body: object, token?: string) {
+async function post(
+	url: string,
+	name: string,
+	body: object,
+	token?: string,
+	status = 200,
+) {
 	const response = await fetch(`${url}/v1/${name}`, {
 		method: "POST",
 		headers: {
@@ -48,8 +62,8 @@ async function post(url: string, name: string, body: object, token?: string) {
 		body: JSON.stringify(body),
 	});
 	const reply = await response.json();
-	assert.equal(response.status, 200, JSON.stringify(reply));
-	return reply.result;
+	assert.equal(response.status, status, JSON.stringify(reply));
+	return status === 200 ? reply.result : reply.refused;
 }
 
 async function checkLiveOpen(
@@ -272,9 +286,15 @@ async function check(
 		);
 		process.stdout.write(added.stdout);
 		const {
-			items: [claudeCode, ...loaded],
+			items: [claudeCode, devshell, ...loaded],
 		} = await post(url, "extensions", {}, token);
 		assert.equal(claudeCode.name, "claude-code");
+		assert.equal(devshell.name, "devshell");
+		assert.equal(devshell.workflow, false);
+		assert.equal(devshell.schema.type, "object");
+		assert.equal(devshell.schema.additionalProperties, false);
+		assert.equal(devshell.schema.properties.shell.type, "string");
+		assert.ok(!devshell.schema.required?.includes("shell"));
 		const memory = loaded.find(
 			(item: { name: string }) => item.name === "memory",
 		);
@@ -338,10 +358,47 @@ async function check(
 			const bound = await post(
 				url,
 				"bind",
-				{ project: "p", workdir: root, extensions: ["w2", "webkit"] },
+				{
+					project: "p",
+					workdir: root,
+					extensions: ["devshell", "w2", "webkit"],
+				},
 				token,
 			);
 			assert.deepEqual(bound.project.missing, []);
+			const target = { project: "p", extension: "devshell" };
+			const shellOptions = async () =>
+				(await post(url, "options", { project: "p" }, token)).items.find(
+					(item: { extension: string }) => item.extension === "devshell",
+				);
+			assert.deepEqual((await shellOptions()).value, {});
+			assert.deepEqual(
+				(
+					await post(
+						url,
+						"setOptions",
+						{ ...target, patch: { shell: "backend" } },
+						token,
+					)
+				).value,
+				{ shell: "backend" },
+			);
+			assert.equal(
+				(
+					await post(
+						url,
+						"setOptions",
+						{ ...target, patch: { shell: "../unsafe" } },
+						token,
+						409,
+					)
+				).code,
+				"bad_options",
+			);
+			assert.deepEqual((await shellOptions()).value, { shell: "backend" });
+			process.stdout.write(
+				"installed devshell loaded with optional, validated shell selection\n",
+			);
 			const projects = await post(url, "projects", {}, token);
 			assert.deepEqual(projects.items[0].missing, []);
 			const { items: models } = await post(url, "models", {}, token);
@@ -380,6 +437,7 @@ async function check(
 		await rm(join(home, "extensions", "w2"));
 		await symlink(changed, join(home, "extensions", "w2"));
 		const replaced = await run(command!, ["extension", "reload"], { env });
+		assert.match(replaced.stdout, /^replaced devshell; projects: p$/m);
 		assert.match(replaced.stdout, /^replaced w2; projects: p$/m);
 		process.stdout.write(replaced.stdout);
 		const models = await post(url, "models", {}, token);
@@ -427,7 +485,7 @@ try {
 		if (!/\.(?:js|json)$/.test(file)) continue;
 		assert.doesNotMatch(
 			await readFile(resolve(command, "../..", file), "utf8"),
-			/tau-claude-code|tau-wf-keel|tau-memory|tau-w1|tau-w2|tau-webkit/,
+			/tau-claude-code|tau-devshell|tau-wf-keel|tau-memory|tau-w1|tau-w2|tau-webkit/,
 			file,
 		);
 	}

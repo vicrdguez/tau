@@ -8,6 +8,9 @@
 			"path": "extensions/claude-code"
 		},
 		{
+			"path": "extensions/devshell"
+		},
+		{
 			"path": "extensions/memory"
 		},
 		{

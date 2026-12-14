@@ -12,6 +12,7 @@ let
   inherit (pkgs) lib;
   verifiedExtensions = [
     "claude-code"
+    "devshell"
     "keel"
     "memory"
     "w1"
