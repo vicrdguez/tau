@@ -39,7 +39,9 @@ Choose the playbook for the job and the route for the decision. The designer can
 | `reference` | An approved decision, recorded instruction or file at a commit settles the request. Supply `reference` as `decision:<id>`, `entry:<conversation>/<entry>` or `git:<full-sha>:<path>`. | Build directly. Keel checks that the reference resolves. The designer must establish that it applies. |
 | `decide` | A reversible engineering choice fits the request. Supply a short `reason` at Ground. | Build directly and report the reason at handover. |
 | `question` | One product choice needs consent. State the recommendation and alternative. | Ask for approval of that choice. Keep earlier requirements and owner notes in force. |
-| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to approve, revise or decline the design. |
+| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to review the design. |
+
+Before the build starts, the owner can also [send a review to the backlog](#saved-design-reviews).
 
 An open review, a requested revision or an approved design cannot become an autonomous replacement. To apply an existing decision during the build, use `apply`. Builder guidance belongs in `details`, separate from the decision. The [design guide](src/prose/playbooks/design-guide.md) suggests about 500 words for a feature, more when an important seam needs explanation. It keeps a separate index of principles and the choices they influenced.
 
@@ -112,15 +114,28 @@ Keel removes only this work's proven temporary build and merged worker branches,
 
 ## Backlog
 
+### Findings
+
 Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Either desk can use `apply` for an in-scope choice worth recording. Keel puts the reason in the handover without reopening the design. Use `design` only for an unresolved conflict. The designer receives the note and must resolve the finding before the coordinator can finish.
 
-The designer can `apply`, `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. Use `unpark` to ask the owner to start a parked item as a new work with a fresh designer.
+The designer can `apply`, `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. For an ordinary parked finding, `unpark` asks the owner whether to start new work with a fresh designer.
 
-When the owner directly asks to start one or more parked items, use `send` instead, once per item. In a bound project, an open designer's `backlog` lists parked start references. Plain chats can look up an item number through `workflow_records`; the view lists live findings in pages and shows the full filing and evidence pointers in detail. A reference has the form `{ project, workflow: "keel", key: "<item>:<filing-entry>" }`. Pass it as `from` with any extra instructions in `prompt`. If a lookup or claim fails, report that item separately; don't substitute a plain brief.
+When the owner directly asks to start one or more parked findings, use `send` instead, once per item. In a bound project, an open designer's `backlog` lists parked start references. Plain chats can look up an item number through `workflow_records`; the view lists live findings in pages and shows the full filing and evidence pointers in detail. A reference has the form `{ project, workflow: "keel", key: "<item>:<filing-entry>" }`. Pass it as `from` with any extra instructions in `prompt`. If a lookup or claim fails, report that item separately; don't substitute a plain brief.
 
 Keel checks the exact filing is still parked and claims it when the ownerless designer is created. The first prompt includes the full filing, evidence pointers and requested context. The claim doesn't expand another design or require a review; the new designer chooses its normal Ground route. Cancel or initial design decline returns the original filing to the backlog. Hand-over settles it normally.
 
 Only a direct owner input or new written review notes delivered back to their own designer can authorize a send. Quoted text, a filing, another agent's brief and an approval that doesn't call the designer aren't instructions to send. A filing reference stays within its project for a project agent. For another project, use a self-contained brief with a named destination; it leaves the original filing alone and carries no read access.
+
+### Saved design reviews
+
+New reviews before a build starts offer **send to backlog** as the fourth choice, after **approve**, **revise**, and **decline**. That includes reviews on the `question` route and reviews of revised designs. Reviews of changes to an active build keep their three choices.
+
+Choose **send to backlog** to set the review aside without approving it, starting a build, or asking for another draft. You can leave a note, such as "Wait for the importer." The review leaves your inbox. The project timeline records its backlog item number and how to reopen it.
+
+1. Ask a Keel designer in the project, "Find the saved design about exporting books." The designer uses `backlog({query: "export books"})` to search titles and public design text. A match looks like `Item 17 · Saved design · Export books (#42)`, followed by an excerpt. Searching does not reopen a review or start work.
+2. To pick it up, say "Reopen backlog item 17." The designer calls `unpark({item: 17})` with that exact item number, not the conversation number. Keel opens a fresh review in the original conversation, `#42`, without extra confirmation or new work. Reopening leaves any active build unchanged. A saved design has no start reference, does not appear in `workflow_records`, and cannot be sent, routed or taken as a finding.
+
+Keel keeps the saved revision across restarts. The new review shows the full revision, including figures and any deferral notes, even if the last review showed only edits. Private builder details stay out of the backlog and the review. You can approve the saved design to build it, revise it with the original designer, decline it, or send it to the backlog again. If you save it again, use the new item number. An old number cannot reopen a later round.
 
 ## Project setup
 

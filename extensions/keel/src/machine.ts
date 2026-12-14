@@ -110,6 +110,7 @@ type Command =
 	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
+	| { kind: "reopen_design"; decision: DecisionId }
 	| { kind: "filed"; to: Desk; text: string }
 	| {
 			kind: "answered";
@@ -183,9 +184,10 @@ type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
 	| Of<"unpark">
 	| (Of<"request_cancel"> & { resumeDesigner?: true })
-	| { kind: "design"; proposal: EntryId; text?: string }
+	| ({ kind: "design"; proposal: EntryId } & ReviewContext)
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
+type ReviewContext = { text?: string; reopened?: true };
 export type Action =
 	| { do: "stamp"; stamp: number }
 	| ({ do: "tell"; stamp: number } & (
@@ -199,6 +201,7 @@ export type Action =
 	| { do: "items"; outcome?: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId }
+	| { do: "save_design"; decision: DecisionId }
 	| { do: "emit"; text: string };
 export type Facts = Readonly<{
 	now: number;
@@ -213,6 +216,17 @@ export const settled = (w: Readonly<Work>) =>
 	w.design.pending === null &&
 	!w.design.reviewRequired &&
 	!w.design.escalated?.length;
+export function deferredProposal(w: Readonly<Work>, decision: DecisionId) {
+	const { pending, rounds } = w.design;
+	const round = rounds.at(-1);
+	if (
+		w.delivery.at === "unbuilt" &&
+		pending?.at === "deferred" &&
+		round?.decision === decision &&
+		round.proposal === pending.proposal
+	)
+		return pending.proposal;
+}
 const refuse = (refused: string) => ({ refused });
 function availability(b: Build, label: string, running: ConversationId | null) {
 	const r = Object.hasOwn(b.workers, label) && b.workers[label];
@@ -403,18 +417,21 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				});
 		}
 	}
-	function review(proposal: EntryId, text?: string) {
+	const canDefer = d.at === "unbuilt" && !design.bindings.length;
+	const designChoices: Choices = canDefer
+		? ["approve", "revise", "decline", "send to backlog"]
+		: ["approve", "revise", "decline"];
+	function review(proposal: EntryId, context: ReviewContext = {}) {
 		stampDesigner();
 		design.pending = { at: "review", proposal };
-		ask(
-			"design",
-			{
-				kind: "design",
-				proposal,
-				...(text === undefined ? {} : { text }),
-			},
-			["approve", "revise", "decline"],
-		);
+		ask("design", { kind: "design", proposal, ...context }, designChoices);
+	}
+	if (e.kind === "reopen_design") {
+		const proposal = deferredProposal(w, e.decision);
+		if (proposal === undefined)
+			return refuse("This saved design is no longer available.");
+		review(proposal, { reopened: true });
+		return { work: w, actions };
 	}
 	const unparking =
 		e.kind === "unpark" ||
@@ -468,6 +485,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					e.action === "design")))
 	)
 		return refuse("The design cannot change during landing or hand-over.");
+	if (
+		design.pending?.at === "deferred" &&
+		(e.kind === "propose" || (e.kind === "routed" && e.action === "take"))
+	)
+		return refuse("Reopen this saved design with unpark before changing it.");
 	const canResumeDesign = d.at === "unbuilt" && design.pending === null;
 	const architecting = Object.values(w.activeArenas).some(
 		(arena) => arena?.lead === "designer" && arena.kind === "architecture",
@@ -563,7 +585,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				delete w.asked.design;
 			}
 			rescope();
-			review(e.document, e.text);
+			review(e.document, e.text === undefined ? {} : { text: e.text });
 			break;
 		}
 		case "arena": {
@@ -679,10 +701,15 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				else if (choice === "continue" && e.resumeDesigner && canResumeDesign)
 					desk("designer", e);
 			} else if (key === "design") {
-				if (pending?.at !== "review") return ignored;
+				if (pending?.at !== "review" || !designChoices.includes(choice))
+					return ignored;
 				design.rounds.push({ proposal: pending.proposal, decision });
 				design.pending = null;
-				if (choice === "decline") {
+				if (choice === "send to backlog") {
+					design.pending = { at: "deferred", proposal: pending.proposal };
+					stampDesigner();
+					actions.push({ do: "save_design", decision });
+				} else if (choice === "decline") {
 					delete design.reviewRequired;
 					design.arena = [];
 					if (!design.bindings.length) close("declined");

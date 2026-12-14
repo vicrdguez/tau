@@ -15,6 +15,9 @@ import {
 	type Annotation,
 	conversationName,
 	decision,
+	eventLog,
+	readProjectSnapshot,
+	request,
 	role,
 	setConversationName,
 } from "tau";
@@ -22,8 +25,10 @@ import { BACKGROUND_CONTEXT as ctx } from "tau/chord";
 import {
 	Codemode,
 	CodingTools,
+	type ConversationId,
 	configure,
 	createRegistry,
+	defineDoc,
 	type Extension,
 	type JsonObject,
 	MemoryStorage,
@@ -41,7 +46,7 @@ import {
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { settings } from "../src/roles.ts";
-import { InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { BasisEntry, InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
 import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
 import { checkedRepo, git } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
@@ -102,13 +107,19 @@ async function setup(
 			}
 		}
 	}
-	async function run(...steps: Parameters<typeof provider.setResponses>[0]) {
+	async function runAt(
+		id: ConversationId,
+		...steps: Parameters<typeof provider.setResponses>[0]
+	) {
 		namingScript(provider, undefined, ...steps);
+		const desk = (await h.conversation(id, ctx))!;
 		await (
-			await root.submit({ type: "input", content: "Owner request" }, ctx)
+			await desk.submit({ type: "input", content: "Owner request" }, ctx)
 		).wait(ctx);
 		await settle();
 	}
+	const run = (...steps: Parameters<typeof provider.setResponses>[0]) =>
+		runAt(root.id, ...steps);
 	async function ask(key: string) {
 		const ids = (await work())?.asked ?? {};
 		const k = Object.keys(ids).find(
@@ -144,6 +155,7 @@ async function setup(
 		work,
 		entries,
 		run,
+		runAt,
 		ask,
 		answer,
 		settle,
@@ -151,8 +163,14 @@ async function setup(
 	};
 }
 
-async function toolResults(s: Awaited<ReturnType<typeof setup>>, name: string) {
-	return (await s.entries())
+async function toolResults(
+	s: Awaited<ReturnType<typeof setup>>,
+	name: string,
+	id = s.root.id,
+) {
+	return (
+		await (await s.h.conversation(id, ctx))!.entries({}, 200, undefined, ctx)
+	).items
 		.flatMap((e) => e.model ?? [])
 		.filter((m) => m.role === "toolResult")
 		.filter((m) => m.toolName === name);
@@ -217,6 +235,398 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	assert.equal(w?.design.bindings[0]?.document, docs[0]?.id);
 	assert.notEqual(w?.design.bindings[0]?.document, revised.basis);
 	assert.deepEqual((await s.ask("stuck")).choices, ["retry", "cancel"]);
+});
+
+test("an edited illustrated design survives deferral and restart, then the owner approves that revision in its own thread", async (t) => {
+	const dir = await checkedRepo(t);
+	const file = join(dir, "state.sqlite");
+	const png = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+		"base64",
+	);
+	await writeFile(join(dir, "layout.png"), png);
+	let s = await setup(t, dir, extension, file);
+	// The server normally sets this session document when it binds a project.
+	const location = defineDoc<{ directory?: string }>({
+		kind: "tau.attachment.location",
+		version: 1,
+		scope: "session",
+		initial: () => ({}),
+		checkpointWhen: () => false,
+	});
+	await s.commit(async (tx) => {
+		(await tx.doc(location)).directory = join(dir, "attachments");
+	});
+	const source = s.root.id;
+	await s.run(
+		call("ground", grounded),
+		call("file", { text: "An ordinary export finding" }),
+		call("file", { text: "A parked import finding" }),
+		call("route", { item: 2, action: "park", note: "Later" }),
+		call("propose", {
+			document: "# Layout\n\nShow the CSV header.\n\nUnchanged layout context.",
+			details: "private-builder-sentinel",
+			figures: [{ path: "layout.png", alt: "Layout preview" }],
+		}),
+	);
+	const base = (await s.work())!.design.pending!.proposal;
+	await s.answer(
+		"design",
+		"revise",
+		[{ text: "Use TSV instead." }],
+		call("propose", {
+			base,
+			edits: [{ before: "CSV header", after: "TSV header" }],
+		}),
+	);
+	const d = await s.ask("design");
+	assert.deepEqual(d.choices, [
+		"approve",
+		"revise",
+		"decline",
+		"send to backlog",
+	]);
+	assert.doesNotMatch(
+		d.text,
+		/Unchanged layout context|attachment:|private-builder-sentinel/,
+	);
+	const savedRevision = (await s.work())!.design.pending!.proposal;
+	const stamp = (await s.h.snapshot(SeatDoc, source, ctx))!.stamp;
+	const inputCount = (await s.entries()).filter(
+		(e) => e.kind === "keel.input" && e.model?.length,
+	).length;
+	const start = d.text.indexOf("TSV header");
+	assert.ok(start >= 0);
+	const notes = [
+		{
+			range: { start, end: start + "TSV header".length },
+			text: "Wait for the importer.",
+		},
+		{ text: "Keep the layout." },
+	];
+	await s.answer("design", "send to backlog", notes);
+	assert.equal((await s.work())!.delivery.at, "unbuilt");
+	assert.deepEqual((await s.work())!.design.bindings, []);
+	assert.deepEqual((await s.work())!.asked, {});
+	assert.notEqual((await s.h.snapshot(SeatDoc, source, ctx))!.stamp, stamp);
+	assert.equal(
+		(await s.entries()).filter(
+			(e) => e.kind === "keel.input" && e.model?.length,
+		).length,
+		inputCount,
+	);
+	const { items: events } = await s.commit(async (tx) =>
+		tx.scanEntries({ conversationId: await eventLog(tx) }, 100),
+	);
+	assert.equal(
+		events.filter(
+			(e) =>
+				e.kind === "keel.event" &&
+				/backlog.*3.*unpark/i.test(JSON.stringify(e.data)),
+		).length,
+		1,
+	);
+	const repeated = await fauxAnswer(s.store, d.id, {
+		basis: d.basis,
+		choice: "send to backlog",
+		annotations: notes,
+	});
+	assert.ok(repeated.kind === "answered" && repeated.repeated);
+
+	await rm(join(dir, "layout.png"));
+	await s.h.close(ctx);
+	s = await setup(t, dir, extension, file);
+	assert.equal(s.root.id, source);
+	const fresh = await s.commit(async (tx) =>
+		role(tx, { ...(await entry(tx)), cwd: dir }, { kind: "ownerless" }),
+	);
+	await s.runAt(
+		fresh,
+		call("backlog", { query: "EXPORT BOOKS" }),
+		call("backlog", { query: "unchanged layout context" }),
+		call("backlog", { query: "private-builder-sentinel" }),
+		call("backlog", { query: "ordinary export finding" }),
+		idle,
+	);
+	const [finding, hidden, byText, byTitle] = await toolResults(
+		s,
+		"backlog",
+		fresh,
+	);
+	for (const result of [byTitle, byText]) {
+		assert.ok(result && !result.isError);
+		const text = JSON.stringify(result.content);
+		assert.match(
+			text,
+			new RegExp(`Item 3.*Saved design.*Export books.*#${source}`),
+		);
+		assert.doesNotMatch(text, /private-builder-sentinel|Wait for the importer/);
+	}
+	assert.match(JSON.stringify(hidden?.content), /No matching backlog items/);
+	assert.match(
+		JSON.stringify(finding?.content),
+		/open.*Item 1.*ordinary export finding/,
+	);
+	await s.run(
+		call("read_design", {}),
+		call("propose", {
+			base: savedRevision,
+			edits: [{ before: "TSV", after: "PDF" }],
+		}),
+		call("route", { item: 2, action: "take", note: "Add scope" }),
+		idle,
+	);
+	assert.match(
+		JSON.stringify((await toolResults(s, "read_design"))[0]?.content),
+		/TSV header.*private-builder-sentinel/s,
+	);
+	assert.ok((await toolResults(s, "propose"))[0]?.isError);
+	assert.ok((await toolResults(s, "route"))[0]?.isError);
+	await s.runAt(fresh, call("unpark", { item: 3 }), idle);
+	const [report] = await toolResults(s, "unpark", fresh);
+	assert.ok(report && !report.isError);
+	assert.match(
+		JSON.stringify(report.content),
+		new RegExp(`reopened.*#${source}`, "i"),
+	);
+	assert.ok(!(await s.h.snapshot(SeatDoc, fresh, ctx))?.work);
+	assert.ok(!(await s.h.snapshot(WorkDoc, fresh, ctx))?.root);
+
+	const reopened = await s.ask("design");
+	assert.notEqual(reopened.id, d.id);
+	assert.notEqual(reopened.basis, d.basis);
+	assert.equal(reopened.conversation, source);
+	assert.deepEqual(reopened.choices, d.choices);
+	assert.match(reopened.text, /reopened/i);
+	assert.match(
+		reopened.text,
+		/"TSV header": Wait for the importer\.[\s\S]*Keep the layout\./,
+	);
+	assert.match(
+		reopened.text,
+		/# Layout\n\nShow the TSV header\.\n\nUnchanged layout context\./,
+	);
+	assert.doesNotMatch(reopened.text, /Changes\n|private-builder-sentinel/);
+	const figure = /!\[Layout preview\]\(attachment:([^)]+)\)/.exec(
+		reopened.text,
+	)?.[1];
+	assert.ok(figure);
+	assert.deepEqual(
+		(await s.commit((tx) => readProjectSnapshot(tx, figure))).bytes,
+		png,
+	);
+	assert.equal((await s.work())!.delivery.at, "unbuilt");
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === "keel.document").length,
+		2,
+	);
+	await s.answer("design", "approve", [], idle);
+	const built = await s.work();
+	assert.equal(built?.delivery.at, "build");
+	assert.equal(built.design.bindings.at(-1)?.decision, reopened.id);
+	assert.equal(built.design.bindings.at(-1)?.document, savedRevision);
+});
+
+test("a stale caller cannot reopen; concurrent requests reopen once and only the newest save is live", {
+	timeout: 10000,
+}, async (t) => {
+	const dir = await checkedRepo(t);
+	const both = latch<void>();
+	let race = false,
+		entered = 0,
+		stale = true;
+	const s = await setup(t, dir, {
+		...extension,
+		tools: extension.tools!.map((tool) =>
+			tool.name !== "unpark"
+				? tool
+				: {
+						...tool,
+						async execute(args, api, ctx) {
+							if (stale) {
+								// Advance the caller's situation after its assistant wrote the tool call.
+								await api.commit(async (tx) => {
+									const seat = await tx.doc(SeatDoc, api.conversationId);
+									const stamp = seat.stamp! + 1;
+									seat.stamp = stamp;
+									await tx.appendEntry(InputEntry, api.conversationId, {
+										data: { stamp },
+									});
+								}, ctx);
+							} else if (race) {
+								if (++entered === 2) both.resolve();
+								await both.promise;
+							}
+							return tool.execute(args, api, ctx);
+						},
+					},
+		),
+	});
+	t.signal.addEventListener("abort", () => both.resolve(), { once: true });
+	await s.run(
+		call("ground", { ...grounded, route: "question" }),
+		call("propose", { document: "Use one export format." }),
+	);
+	const original = await s.ask("design");
+	const source = s.root.id;
+	await s.answer("design", "send to backlog");
+	const other = await s.commit(async (tx) =>
+		role(
+			tx,
+			{ ...(await entry(tx)), cwd: process.cwd() },
+			{ kind: "ownerless" },
+		),
+	);
+	const third = await s.commit(async (tx) =>
+		role(
+			tx,
+			{ ...(await entry(tx)), cwd: process.cwd() },
+			{ kind: "ownerless" },
+		),
+	);
+	await s.runAt(
+		other,
+		call("ground", { ...grounded, name: "Other work" }),
+		call("propose", { document: "Unrelated design." }),
+	);
+	await s.runAt(other, call("unpark", { item: 1 }), idle);
+	assert.match(
+		JSON.stringify((await toolResults(s, "unpark", other))[0]?.content),
+		/older situation/,
+	);
+	assert.equal((await s.work())!.asked.design, undefined);
+	stale = false;
+	const otherWork = await s.h.snapshot(WorkDoc, other, ctx);
+	const otherSeat = await s.h.snapshot(SeatDoc, other, ctx);
+	const open = call("unpark", { item: 1 });
+	race = true;
+	namingScript(s.provider, undefined, open, open, idle, idle);
+	const runs = await Promise.all(
+		[other, third].map(async (id) =>
+			(await s.h.conversation(id, ctx))!.submit(
+				{ type: "input", content: "Reopen the saved design" },
+				ctx,
+			),
+		),
+	);
+	await Promise.all(runs.map((run) => run.wait(ctx)));
+	await s.settle();
+	race = false;
+	const replies = await Promise.all(
+		[other, third].map(async (id) => (await toolResults(s, "unpark", id))[0]!),
+	);
+	assert.equal(replies.filter((r) => !r.isError).length, 1);
+	assert.match(
+		JSON.stringify(replies.find((r) => r.isError)?.content),
+		/no longer available/i,
+	);
+	assert.deepEqual(await s.h.snapshot(WorkDoc, other, ctx), otherWork);
+	assert.deepEqual(await s.h.snapshot(SeatDoc, other, ctx), otherSeat);
+	assert.ok(!(await s.h.snapshot(SeatDoc, third, ctx))?.work);
+	assert.equal((await s.ask("design")).title, "Export books · decision 2");
+	await s.answer("design", "send to backlog", [
+		{ text: "Keep this deferred." },
+	]);
+	await s.runAt(
+		other,
+		call("unpark", { item: 1 }),
+		call("backlog", {}),
+		call("route", { item: 2, action: "take", note: "Take the saved design" }),
+		idle,
+	);
+	assert.match(
+		JSON.stringify((await toolResults(s, "unpark", other))[0]?.content),
+		/no longer available/i,
+	);
+	const page = JSON.stringify(
+		(await toolResults(s, "backlog", other))[0]?.content,
+	);
+	assert.match(page, /Item 2.*Saved design/);
+	assert.doesNotMatch(page, /Item 1/);
+	assert.ok((await toolResults(s, "route", other))[0]?.isError);
+	const oldAnswer = await fauxAnswer(s.store, original.id, {
+		basis: original.basis,
+		choice: "approve",
+		annotations: [],
+	});
+	assert.ok(
+		oldAnswer.kind === "refused" && oldAnswer.refusal.code === "conflict",
+	);
+	await s.runAt(other, call("unpark", { item: 2 }), idle);
+	assert.match((await s.ask("design")).text, /Keep this deferred\./);
+	let prompt = "";
+	await s.answer("design", "revise", [{ text: "Show both formats." }], (r) => {
+		prompt = JSON.stringify(r.messages);
+		return idle;
+	});
+	assert.match(prompt, /Show both formats/);
+	assert.doesNotMatch(prompt, /Unrelated design/);
+	assert.equal((await s.work())!.delivery.at, "unbuilt");
+	assert.equal(
+		(await s.h.snapshot(WorkDoc, source, ctx))!.design.pending,
+		null,
+	);
+	await s.run(call("propose", { document: "Offer CSV and TSV." }));
+	await s.answer("design", "send to backlog");
+	await s.run(call("request_cancel", { reason: "Not needed." }));
+	await s.answer("cancel", "continue");
+	assert.equal((await s.work())!.design.pending?.at, "deferred");
+	await s.run(call("request_cancel", {}));
+	await s.answer("cancel", "cancel");
+	assert.equal((await s.work())!.delivery.at, "closed");
+	await s.runAt(other, call("backlog", {}), call("unpark", { item: 3 }), idle);
+	assert.match(
+		JSON.stringify((await toolResults(s, "backlog", other))[0]?.content),
+		/No matching backlog items/,
+	);
+	assert.match(
+		JSON.stringify((await toolResults(s, "unpark", other))[0]?.content),
+		/no longer available/i,
+	);
+});
+
+test("an issued three-choice design decision still rejects deferral and accepts revise", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Review an existing export design." }),
+	);
+	const next = await s.ask("design");
+	const { answer: answerTask } = await import("../src/agent.ts");
+	const issued = await s.commit(async (tx) => {
+		const basis = await tx.appendEntry(BasisEntry, s.root.id, {
+			data: { text: next.text },
+		});
+		const d = await request(tx, {
+			subject: next.subject,
+			conversation: next.conversation,
+			title: next.title,
+			basis,
+			choices: ["approve", "revise", "decline"] as [string, ...string[]],
+			then: answerTask,
+			requestedAt: next.requestedAt,
+		});
+		(await tx.doc(WorkDoc, s.root.id)).asked.design = d.id;
+		return d;
+	});
+	const wrong = await fauxAnswer(s.store, issued.id, {
+		basis: issued.basis,
+		choice: "send to backlog",
+		annotations: [],
+	});
+	assert.ok(
+		wrong.kind === "refused" && wrong.refusal.code === "unknown_choice",
+	);
+	const superseded = await fauxAnswer(s.store, next.id, {
+		basis: next.basis,
+		choice: "send to backlog",
+		annotations: [],
+	});
+	assert.ok(
+		superseded.kind === "refused" && superseded.refusal.code === "not_open",
+	);
+	await s.answer("design", "revise", [], idle);
+	assert.equal((await s.work())!.design.pending, null);
 });
 
 test("a review reply quoting the basis without written notes has no authority marker", async (t) => {

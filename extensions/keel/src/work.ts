@@ -112,7 +112,8 @@ export type Binding = Route & {
 export type Pending =
 	| { at: "challenge"; proposal: EntryId; run: number }
 	| { at: "resolve"; proposal: EntryId; report: string }
-	| { at: "review"; proposal: EntryId };
+	| { at: "review"; proposal: EntryId }
+	| { at: "deferred"; proposal: EntryId };
 export type Design = {
 	reviewRequired?: true;
 	escalated?: ItemId[];

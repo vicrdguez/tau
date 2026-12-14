@@ -190,7 +190,8 @@ function keelTool<P extends object, O>(
 					)
 						throw new Refused("Situation changed during observation.");
 					const seat = await tx.doc(SeatDoc, api.conversationId);
-					if (!seat.work) await adopt(tx, c.id, c.cwd, api.now());
+					if (!seat.work && name !== "unpark")
+						await adopt(tx, c.id, c.cwd, api.now());
 					const published = await publish(
 						tx,
 						c.id,
@@ -509,7 +510,7 @@ export const tools = [
 	defineTool({
 		name: "backlog",
 		description:
-			"List open, parked, and taken items newest first. Search their text or pass before to read the next page. An open designer in a bound project gets start references for parked items.",
+			"List open, parked, and taken findings and saved design reviews newest first. Search finding text or the title and public text of a saved design. Pass before to read the next page. An open designer in a bound project gets start references only for parked findings.",
 		...toolPrompts.backlog,
 		parameters: obj({
 			query: opt(str({ maxLength: 400 })),
@@ -557,9 +558,9 @@ export const tools = [
 	}),
 	keelTool(
 		"unpark",
-		"Ask the owner to start a parked item.",
+		"Reopen a saved design for owner review in its original conversation, or ask the owner to start an ordinary parked finding as new work.",
 		obj({ item: int({ minimum: 1 }) }),
 		"The owner chooses whether to start this item.",
-		(a) => ({ kind: "unpark", item: a.item }),
+		(a, c) => ({ kind: "unpark", item: a.item, cwd: c.cwd }),
 	),
 ];

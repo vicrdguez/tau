@@ -722,7 +722,7 @@ test("the worker and coordinator receive guidance for their offered tools", asyn
 - codemode: Run JavaScript that calls other tools
 - read_design: Read the saved design and the owner's notes
 - file: File a finding outside your task
-- backlog: Search open, parked and taken findings
+- backlog: Search findings and saved design reviews
 - principle: Read a principle by name
 - playbook: Read a playbook by name
 Additional tools may be available.

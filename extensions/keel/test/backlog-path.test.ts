@@ -455,12 +455,11 @@ test("only the owner can start a parked item, even from a different desk", async
 		route(1, "park"),
 	);
 	const other = await s.newDesk();
-	await s.send(other, "designer", ground);
 	await s.send(other, "designer", call("unpark", { item: 99 }));
 	assert.ok((await s.reply(other, "unpark")).error);
 	await s.send(other, "designer", call("unpark", { item: 1 }));
 	const unpark = await s.opened("unpark", other);
-	assert.equal(unpark.title, "Edit the book · start parked item 1?");
+	assert.equal(unpark.title, "Work · start parked item 1?");
 	const unparkText = await s.basis(unpark);
 	assert.ok(
 		unparkText.includes(
@@ -473,6 +472,7 @@ test("only the owner can start a parked item, even from a different desk", async
 	await s.send(other, "designer", call("unpark", { item: 1 }));
 	await s.send(s.desk, "designer", call("unpark", { item: 1 }));
 	const race = await s.opened("unpark");
+	assert.equal(race.title, "Edit the book · start parked item 1?");
 	let namingInput: unknown;
 	s.designerName(
 		(request) => {
@@ -523,7 +523,7 @@ test("only the owner can start a parked item, even from a different desk", async
 	assert.match((await s.reply(other, "backlog")).text, /parked/i);
 });
 
-test("the public backlog view and the bound designer return the same live filing reference", {
+test("the public backlog view and the bound designer return the same live filing reference, but no saved design reference", {
 	timeout: 10_000,
 }, async (t) => {
 	const s = await setup(t);
@@ -544,15 +544,25 @@ test("the public backlog view and the bound designer return the same live filing
 	}, ctx);
 	const full =
 		"Start here.\n\n" + "x".repeat(6000) + "\n\nLast filing paragraph.";
+	await s.send(s.desk, "designer", ground, file(full), route(1, "park"));
+	const source = await s.newDesk();
+	await s.send(
+		source,
+		"designer",
+		ground,
+		call("propose", {
+			document: "Public saved review about margins.",
+			details: "Private builder margin calculation.",
+		}),
+	);
+	const review = await s.opened("design", source);
+	await s.answer(review, "send to backlog", "Private deferral note.");
 	await s.send(
 		s.desk,
 		"designer",
-		ground,
-		file(full),
-		route(1, "park"),
 		file("Still open"),
 		file("Dropped"),
-		route(3, "drop"),
+		route(4, "drop"),
 	);
 	const filing = (await s.entries(s.desk)).find(
 		(e) => e.kind === ItemEntry.kind && (e.data as { item: number }).item === 1,
@@ -561,9 +571,9 @@ test("the public backlog view and the bound designer return the same live filing
 	const key = `1:${filing.id}`;
 	const page = await workflowView.page(s.reader, { limit: 1 }, ctx);
 	assert.equal(page.items.length, 1);
-	assert.match(page.items[0]!.summary, /open.*Still open/s);
+	assert.match(page.items[0]!.summary, /open · Item 3.*Still open/s);
 	assert.equal(page.items[0]!.startKey, undefined);
-	assert.ok(page.next);
+	assert.equal(page.next, "2");
 	const oldest = await workflowView.page(
 		s.reader,
 		{ limit: 1, cursor: page.next },
@@ -593,10 +603,28 @@ test("the public backlog view and the bound designer return the same live filing
 	);
 	assert.equal(await workflowView.detail(s.reader, "40", ctx), undefined);
 	assert.equal(
-		(await workflowView.detail(s.reader, "3", ctx))?.startKey,
+		(await workflowView.detail(s.reader, "4", ctx))?.startKey,
 		undefined,
 	);
-	await s.send(s.desk, "designer", call("backlog"));
+	const start = (key: string) =>
+		s.h.commit(
+			(tx) =>
+				startFromReference(
+					tx,
+					{
+						reference: { project: "bound-books", workflow: "keel", key },
+					},
+					ctx,
+				),
+			ctx,
+		);
+	assert.equal((await start(key)).kind, "ready");
+	const savedKeys = ["2", `2:${review.basis}`, `2:${filing.id}`];
+	for (const key of savedKeys) {
+		assert.equal(await workflowView.detail(s.reader, key, ctx), undefined);
+		assert.equal((await start(key)).kind, "refused", key);
+	}
+	await s.send(s.desk, "designer", call("backlog"), call("read_design"));
 	const reply = await s.reply(s.desk, "backlog");
 	assert.equal(reply.error, false);
 	assert.match(
@@ -607,6 +635,32 @@ test("the public backlog view and the bound designer return the same live filing
 		),
 	);
 	assert.equal(reply.text.match(/"project"/g)?.length, 1);
+	assert.match(
+		reply.text,
+		new RegExp(
+			`open · Item 3.*\\n\\nItem 2 · Saved design · Edit the book \\(#${source}\\)\\nPublic saved review about margins\\.\\n\\nparked · Item 1`,
+			"s",
+		),
+	);
+	assert.doesNotMatch(reply.text, /Private builder|Private deferral/);
+	assert.match(
+		(await s.reply(s.desk, "read_design")).text,
+		/No saved design yet/,
+	);
+
+	await s.send(s.desk, "designer", call("unpark", { item: 2 }));
+	const reopened = await s.opened("design", source);
+	assert.notEqual(reopened.id, review.id);
+	assert.equal(reopened.conversation, source);
+	const basis = await s.basis(reopened);
+	assert.match(basis, /Public saved review about margins/);
+	assert.match(basis, /Private deferral note/);
+	assert.doesNotMatch(basis, /Private builder margin calculation/);
+	await s.answer(reopened, "send to backlog");
+	for (const key of savedKeys) {
+		assert.equal(await workflowView.detail(s.reader, key, ctx), undefined);
+		assert.equal((await start(key)).kind, "refused", key);
+	}
 });
 
 test("a reference start claims once in the creation commit and keeps normal designer lifecycle", async (t) => {
@@ -864,22 +918,70 @@ test("backlog pages newest first, excludes dropped items, and bounds text", asyn
 		ground,
 		file("A hidden needle"),
 		route(1, "drop"),
-		file("Z".repeat(6000) + " oldest NEEDLE"),
+		file("X".repeat(6000) + " oldest NEEDLE finding"),
+		call("propose", { document: "Z".repeat(6000) + " oldest NEEDLE design" }),
+	);
+	await s.answer(await s.opened("design"), "send to backlog");
+	const other = await s.newDesk();
+	await s.send(
+		other,
+		"designer",
+		ground,
 		...Array.from({ length: 20 }, (_, i) => file(`Needle item ${i + 1}`)),
 	);
-	await s.send(s.desk, "designer", call("backlog", { query: "nEeDlE" }));
-	const page = (await s.reply(s.desk, "backlog")).text;
+	await s.send(other, "designer", call("backlog", { query: "nEeDlE" }));
+	const page = (await s.reply(other, "backlog")).text;
 	assert.ok(page.indexOf("Needle item 20") < page.indexOf("Needle item 19"));
-	assert.doesNotMatch(page, /oldest|hidden/);
+	assert.match(page, /Next page: before=4/);
+	assert.doesNotMatch(page, /Saved design|oldest|hidden/);
+	await s.send(
+		other,
+		"designer",
+		call("backlog", { query: "needle", before: 4 }),
+	);
+	const last = (await s.reply(other, "backlog")).text;
+	assert.match(
+		last,
+		/Item 3.*Saved design.*\nZ{400}…\n\nopen · Item 2.*\nX{400}…$/,
+	);
+	assert.doesNotMatch(last, /oldest|hidden|Needle item/);
+});
+
+test("a designer can reopen a save while building without altering the build or its amendment decision", async (t) => {
+	const s = await setup(t);
+	const saved = await s.newDesk();
+	await s.send(
+		saved,
+		"designer",
+		ground,
+		call("propose", { document: "An independent design." }),
+	);
+	await s.answer(await s.opened("design", saved), "send to backlog");
+	const build = await s.begin();
+	await s.send(build.coordinator, "coordinator", call("unpark", { item: 1 }));
+	const denied = (await s.entries(build.coordinator))
+		.flatMap((e) => e.model ?? [])
+		.find((m) => m.role === "toolResult" && m.toolName === "unpark");
+	assert.ok(denied?.role === "toolResult" && denied.isError);
+	assert.equal((await s.work(saved)).asked.design, undefined);
 	await s.send(
 		s.desk,
 		"designer",
-		call("backlog", { query: "needle", before: 3 }),
+		ground,
+		call("propose", { document: "Amend the design in progress." }),
 	);
-	const last = (await s.reply(s.desk, "backlog")).text;
-	assert.match(last, /ZZZZ/);
-	assert.ok(last.length < 1200);
-	assert.doesNotMatch(last, /hidden|Needle item/);
+	const amendment = await s.opened("design");
+	assert.deepEqual(amendment.choices, ["approve", "revise", "decline"]);
+	const before = await s.work();
+	await s.send(s.desk, "designer", call("unpark", { item: 1 }));
+	assert.match(
+		(await s.reply(s.desk, "unpark")).text,
+		new RegExp(`reopened.*#${saved}`, "i"),
+	);
+	assert.deepEqual(await s.work(), before);
+	assert.equal((await s.opened("design")).id, amendment.id);
+	assert.equal((await s.opened("design", saved)).conversation, saved);
+	assert.equal((await s.conversations()).length, 3);
 });
 
 test("a design change gates landing and hand-over accounts for the backlog before rejection", async (t) => {

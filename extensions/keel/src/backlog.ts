@@ -1,11 +1,11 @@
-import type { WorkflowView } from "tau";
+import type { DecisionId, WorkflowView } from "tau";
 import {
 	type ConversationId,
 	defineDoc,
 	type EntryId,
 	type Tx,
 } from "tau/durable";
-import { workRef } from "./shell.ts";
+import { savedDesignText, workRef, workTitle } from "./shell.ts";
 import {
 	type Desk,
 	type Filer,
@@ -24,7 +24,8 @@ type Item = {
 		| { status: "taken" | "done"; work: WorkId };
 	notes: { by: WorkId; action: RouteAction; note: string }[];
 };
-const Backlog = defineDoc<{ items: Item[] }>({
+type SavedDesign = { kind: "saved_design"; work: WorkId; decision: DecisionId };
+const Backlog = defineDoc<{ items: (Item | SavedDesign)[] }>({
 	kind: "keel.backlog",
 	version: 1,
 	scope: "session",
@@ -45,10 +46,25 @@ export async function fileItem(
 		data: { item, from, role, evidence, text },
 	});
 	items.push({ entry: entry.id, routing: { status: "open" }, notes: [] });
-	return { entry, row: items[item - 1]! };
+	return { entry, row: items[item - 1] as Item };
+}
+export async function saveDesign(tx: Tx, work: WorkId, decision: DecisionId) {
+	return (await tx.doc(Backlog)).items.push({
+		kind: "saved_design",
+		work,
+		decision,
+	});
+}
+async function rowAt(tx: Tx, item: ItemId) {
+	return (await tx.doc(Backlog)).items[item - 1];
 }
 export async function itemAt(tx: Tx, item: ItemId) {
-	return (await tx.doc(Backlog)).items[item - 1];
+	const row = await rowAt(tx, item);
+	return row && !("kind" in row) ? row : undefined;
+}
+export async function savedDesignAt(tx: Tx, item: ItemId) {
+	const row = await rowAt(tx, item);
+	return row && "kind" in row ? row : undefined;
 }
 export async function filing(tx: Tx, row: Item) {
 	const entry = await tx.entry(ItemEntry, row.entry);
@@ -127,20 +143,33 @@ export async function browse(
 	const match = query?.trim().toLowerCase();
 	const rows: { text: string; startKey?: string }[] = [];
 	for (let i = Math.min(items.length, (before ?? Infinity) - 1); i > 0; i--) {
-		const row = items[i - 1]!,
-			{ routing } = row;
-		if (!active(row)) continue;
-		const entry = await filing(tx, row);
-		if (match && !entry.data.text.toLowerCase().includes(match)) continue;
+		const row = items[i - 1]!;
+		let text: string;
+		let start: string | undefined;
+		if ("kind" in row) {
+			const document = await savedDesignText(tx, row.work, row.decision);
+			if (document === undefined) continue;
+			const name = await workTitle(tx, row.work);
+			if (
+				match &&
+				!name.toLowerCase().includes(match) &&
+				!document.toLowerCase().includes(match)
+			)
+				continue;
+			text = `Item ${i} · Saved design · ${name} (#${row.work})\n${previewText(document)}`;
+		} else {
+			if (!active(row)) continue;
+			const entry = await filing(tx, row);
+			if (match && !entry.data.text.toLowerCase().includes(match)) continue;
+			const { routing } = row;
+			text = `${routing.status === "taken" ? `taken by ${await workRef(tx, routing.work)}` : routing.status} · ${await describeItem(tx, entry, { agent: true, preview: true })}`;
+			if (references) start = startKey(i, row);
+		}
 		if (rows.length === 20) {
-			rows.push({ text: `Next page: before=${entry.data.item + 1}` });
+			rows.push({ text: `Next page: before=${i + 1}` });
 			break;
 		}
-		const start = references ? startKey(i, row) : undefined;
-		rows.push({
-			text: `${routing.status === "taken" ? `taken by ${await workRef(tx, routing.work)}` : routing.status} · ${await describeItem(tx, entry, { agent: true, preview: true })}`,
-			...(start !== undefined && { startKey: start }),
-		});
+		rows.push({ text, ...(start !== undefined && { startKey: start }) });
 	}
 	return rows;
 }
@@ -167,7 +196,7 @@ export const workflowView: WorkflowView = {
 			[];
 		for (let i = Math.min(items.length, before - 1); i > 0; i--) {
 			const row = items[i - 1]!;
-			if (!active(row)) continue;
+			if ("kind" in row || !active(row)) continue;
 			if (page.length === limit) return { items: page, next: String(i + 1) };
 			const entry = await reader.entry(ItemEntry, row.entry, context);
 			if (!entry || entry.data.item !== i) continue;
@@ -184,7 +213,12 @@ export const workflowView: WorkflowView = {
 		const item = itemNumber(key);
 		if (item === undefined) return;
 		const row = (await reader.snapshot(Backlog, context))?.items[item - 1];
-		if (!row || (key !== String(item) && key !== itemKey(item, row))) return;
+		if (
+			!row ||
+			"kind" in row ||
+			(key !== String(item) && key !== itemKey(item, row))
+		)
+			return;
 		const entry = await reader.entry(ItemEntry, row.entry, context);
 		if (!entry || entry.data.item !== item) return;
 		const start = startKey(item, row);
@@ -201,6 +235,7 @@ export async function handoverItems(tx: Tx, work: WorkId) {
 		routing: Item["routing"];
 	}[] = [];
 	for (const row of (await tx.doc(Backlog)).items) {
+		if ("kind" in row) continue;
 		const entry = await filing(tx, row);
 		const { routing, notes } = row;
 		if (
@@ -240,6 +275,7 @@ export async function settleItems(
 	status?: "done" | "parked",
 ) {
 	for (const row of (await tx.doc(Backlog)).items) {
+		if ("kind" in row) continue;
 		if (
 			row.routing.status === "open" &&
 			(await filing(tx, row)).data.from === work

@@ -26,7 +26,8 @@ export const toolPrompts = {
 		promptSnippet: "Ask the owner whether to cancel this work",
 	},
 	unpark: {
-		promptSnippet: "Ask the owner to start a parked item as new work",
+		promptSnippet:
+			"Reopen a saved design in its original thread or ask to start a parked finding as new work",
 	},
 	arena: {
 		promptSnippet: "Run independent candidates or reviews in parallel",
@@ -71,7 +72,7 @@ export const toolPrompts = {
 		],
 	},
 	backlog: {
-		promptSnippet: "Search open, parked and taken findings",
+		promptSnippet: "Search findings and saved design reviews",
 	},
 	verdict: {
 		promptSnippet: "Pass or block the candidate commit with evidence",

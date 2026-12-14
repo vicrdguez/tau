@@ -1,5 +1,6 @@
 import {
 	conversationName,
+	type DecisionId,
 	decision,
 	emit,
 	prose,
@@ -25,11 +26,13 @@ import {
 	itemAt,
 	itemKey,
 	itemNumber,
+	saveDesign,
+	savedDesignAt,
 	settleItems,
 } from "./backlog.ts";
 import { checksReady } from "./checks.ts";
 import { entry as designerSettings } from "./extension.ts";
-import { type Event, mergeMembers, step } from "./machine.ts";
+import { deferredProposal, type Event, mergeMembers, step } from "./machine.ts";
 import {
 	buildDocument,
 	buildStatus,
@@ -85,6 +88,15 @@ export const workTitle = async (tx: Tx, id: WorkId) =>
 export async function workRef(tx: Tx, id: WorkId) {
 	return `${JSON.stringify(await workTitle(tx, id))} (#${id})`;
 }
+export async function savedDesignText(
+	tx: Tx,
+	work: WorkId,
+	decision: DecisionId,
+) {
+	const proposal = deferredProposal(await tx.doc(WorkDoc, work), decision);
+	if (proposal !== undefined)
+		return (await tx.entry(DocumentEntry, proposal))!.data.text;
+}
 export const background = (conversationId: WorkId) =>
 	({
 		ownership: { kind: "conversation" },
@@ -100,7 +112,7 @@ export type Command =
 	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
-	| { kind: "unpark"; item: ItemId }
+	| { kind: "unpark"; item: ItemId; cwd: string }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
 	| { kind: "status" }
@@ -205,8 +217,37 @@ export async function publish(
 	stamp: number,
 	now: number,
 ) {
-	const work = await tx.doc(WorkDoc, id);
 	const seat = await tx.doc(SeatDoc, from);
+	if (command.kind === "unpark") {
+		const { item } = command;
+		const saved = await savedDesignAt(tx, item);
+		if (saved) {
+			await transition(
+				tx,
+				saved.work,
+				{ kind: "reopen_design", decision: saved.decision },
+				now,
+			);
+			return `Reopened saved design #${item} for owner review in ${await workRef(tx, saved.work)}.`;
+		}
+		const row = await itemAt(tx, item);
+		if (row?.routing.status !== "parked")
+			throw new Refused(`Item #${item} is not parked.`);
+		if (!seat.work) await adopt(tx, id, command.cwd, now);
+		return transition(
+			tx,
+			id,
+			{
+				kind: "unpark",
+				item,
+				stamp,
+				text: await describeItem(tx, await filing(tx, row)),
+			},
+			now,
+			seat.stamp,
+		);
+	}
+	const work = await tx.doc(WorkDoc, id);
 	if (command.kind === "file") {
 		const { entry, row } = await fileItem(
 			tx,
@@ -373,22 +414,6 @@ export async function publish(
 		row.notes.push({ by: id, action, note });
 		return `Routed #${item} as ${action}.${action === "take" ? " The design needs owner review." : ""}`;
 	}
-	if (command.kind === "unpark") {
-		const row = await itemAt(tx, command.item);
-		if (row?.routing.status !== "parked")
-			throw new Refused(`Item #${command.item} is not parked.`);
-		return transition(
-			tx,
-			id,
-			{
-				...command,
-				stamp,
-				text: await describeItem(tx, await filing(tx, row)),
-			},
-			now,
-			current,
-		);
-	}
 	if (command.kind === "assign") {
 		const task = await tx.appendEntry(TaskEntry, from, {
 			data: { text: command.text },
@@ -485,14 +510,12 @@ export async function publish(
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(
-					tx,
-					id,
-					work,
-					proposal,
-					resolution ?? null,
-					delta && placeFigures(delta, figures),
-				);
+			: await reviewText(tx, id, work, proposal, {
+					...(resolution && { resolution }),
+					...(delta !== undefined && {
+						delta: delta && placeFigures(delta, figures),
+					}),
+				});
 	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,
@@ -730,6 +753,15 @@ export async function transition(
 			case "emit":
 				await emit(tx, KeelEvent, { conversation: id, at: now, text: a.text });
 				break;
+			case "save_design": {
+				const item = await saveDesign(tx, id, a.decision);
+				await emit(tx, KeelEvent, {
+					conversation: id,
+					at: now,
+					text: `Design saved to backlog item #${item}. Ask a Keel designer to reopen it with unpark({item: ${item}}).`,
+				});
+				break;
+			}
 			case "take_parked":
 				if (a.seed) {
 					const next = await spawn(

@@ -184,8 +184,11 @@ export async function reviewText(
 	work: WorkId,
 	w: Work,
 	proposal: Proposal,
-	resolution: string | null,
-	delta?: string,
+	{
+		resolution,
+		delta,
+		reopened,
+	}: { resolution?: string; delta?: string; reopened?: true } = {},
 ) {
 	const last = w.design.rounds.at(-1),
 		pending = w.design.pending;
@@ -197,7 +200,8 @@ export async function reviewText(
 		previous = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
 	const question = w.design.route?.route === "question";
-	const changes = !question && (await designChanges(tx, previous, proposal));
+	const changes =
+		!question && !reopened && (await designChanges(tx, previous, proposal));
 	const notes = (!question || prior) && id && (await feedback(tx, id));
 	const checks =
 		w.delivery.at === "unbuilt" && w.checksFile !== undefined
@@ -205,6 +209,8 @@ export async function reviewText(
 			: undefined;
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
+		reopened &&
+			"Reopened from the backlog. This is the complete saved revision.",
 		w.checksAdded
 			? addedChecks(w.checksAdded)
 			: checks &&
@@ -216,7 +222,7 @@ export async function reviewText(
 		!question && reviewGuidance(w),
 		!question && (await arenaSummary(tx, w)),
 		changes,
-		notes && `Owner notes\n${notes}`,
+		notes && `${reopened ? "Owner's deferral notes" : "Owner notes"}\n${notes}`,
 		resolution && `Challenge resolved\n${resolution}`,
 		delta ?? proposal.text,
 		proposal.details &&
@@ -238,7 +244,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 						id,
 						w,
 						(await tx.entry(DocumentEntry, b.proposal))!.data,
-						null,
+						b.reopened ? { reopened: true } : {},
 					)),
 			};
 		case "handover": {
