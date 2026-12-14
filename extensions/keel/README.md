@@ -1,6 +1,6 @@
 # Keel development workflow
 
-Keel takes a request through implementation and independent verification. For a GitHub project, Keel publishes each accepted change to the shared trunk and updates one promotion pull request. Only a human merges it.
+Keel takes a request through design and, when implementation is authorized, through build and independent verification. For a GitHub project, Keel publishes each accepted change to the shared trunk and updates one promotion pull request. Only a human merges it.
 
 ```mermaid
 stateDiagram-v2
@@ -32,14 +32,14 @@ The work's name is its anchor. Keel names the work from the owner's first prompt
 
 ## Design
 
-Choose the playbook for the job and the route for the decision. The designer can answer an investigation or show a scratch prototype without starting a build. For implementation work, `ground` selects one of four routes.
+Use project chat for discussion alone. Starting Keel delegates work, including when a brief is sent to Keel. Sending a brief doesn't approve a build. Research and scratch prototypes inform the result; a chat report alone doesn't finish delegated work. The designer chooses the playbook and route at `ground` and submits the design with `propose`.
 
 | Route | When to use it | What happens on `propose` |
 | --- | --- | --- |
-| `reference` | An approved decision, recorded instruction or file at a commit settles the request. Supply `reference` as `decision:<id>`, `entry:<conversation>/<entry>` or `git:<full-sha>:<path>`. | Build directly. Keel checks that the reference resolves. The designer must establish that it applies. |
-| `decide` | A reversible engineering choice fits the request. Supply a short `reason` at Ground. | Build directly and report the reason at handover. |
+| `reference` | An approved decision, recorded instruction or file at a commit settles delegated implementation work. Supply `reference` as `decision:<id>`, `entry:<conversation>/<entry>` or `git:<full-sha>:<path>`. | Build directly. Keel checks that the reference resolves. The designer must establish that it applies. |
+| `decide` | A reversible engineering choice fits the delegated implementation work. Supply a short `reason` at Ground. | Build directly and report the reason at handover. |
 | `question` | One product choice needs consent. State the recommendation and alternative. | Ask for approval of that choice. Keep earlier requirements and owner notes in force. |
-| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to review the design. |
+| `precedent` | The change sets a consequential direction, the owner requested review, or the owner asked for a design without authorizing implementation. | Ask the owner to review the design. |
 
 Before the build starts, the owner can also [send a review to the backlog](#saved-design-reviews).
 
@@ -49,7 +49,7 @@ The designer starts from the owner's prompt. `read_design` returns the saved rev
 
 To revise, the designer uses the revision from `read_design` as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
 
-A designer can give `request_cancel` a nonblank reason with evidence. The owner sees it in the cancellation decision. Before a build, with no pending design, **Continue** on a reasoned recommendation returns it and any owner notes to the designer in the same conversation, without a new prompt. **Cancel** closes the work; other cancellation decisions continue unchanged.
+If there's no change to make or the owner explicitly rules out a proposal, the designer uses `request_cancel` after Ground, with the reason and findings. The owner sees them in the cancellation decision. Before a build, with no pending design, **Continue** on a reasoned recommendation returns it and any owner notes to the designer in the same conversation, without a new prompt. **Cancel** closes the work; other cancellation decisions continue unchanged.
 
 For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
 

@@ -9,11 +9,15 @@ Call `ground` with the playbook for the job. Choose the route separately. Honor 
 - Use route `reference` when an approved decision, a fixed file or a recorded instruction settles the work. Cite it and explain how it applies.
 - Use route `decide` for a reversible choice within the request. Give `reason` at Ground. Say what you chose and why, in words the owner will see at handover.
 - Use route `question` for one unresolved product choice. Recommend an answer. Say what the owner gains and gives up compared with the alternative. The owner can approve, revise or decline.
-- Use route `precedent` for a new direction that would be costly to reverse, a change of scope or an explicit review request.
+- Use route `precedent` for a new direction that would be costly to reverse, a change of scope, an explicit review request or a design without authorization to implement it.
 
 New reviews before a build starts, including `question` reviews and revised proposals, offer `send to backlog` as the fourth choice. Reviews of changes to an active build do not. The owner can leave a note when deferring. Deferral does not approve the design, start a build, or ask for a revision.
 
-When the deliverable is a read-only answer or a throwaway prototype, answer directly. Only call `propose` for work the owner wants built. Both `reference` and `decide` start the build without a review.
+Starting Keel delegates work, including when a brief is sent to Keel. Sending a brief does not authorize implementation. Research, discussion and scratch prototypes inform the outcome; a chat reply alone does not finish the work. Submit the result through `propose`. Use `reference` and `decide` only for delegated implementation: both start a build without review.
+
+If there is no change to make or the owner explicitly rules out a proposal, use `request_cancel` with the reason and findings. For a fresh discussion-only request that rules out a proposal, call `ground` first, for example with `investigation` and route `precedent`. Do not invent work.
+
+For a standalone lookup, reopen or authorized `send`, just report the result.
 
 Work out what the owner wants, what the project already decides and what still needs a choice. Stay available through handover. The coordinator owns the build plan, so do not plan slices or estimate size.
 

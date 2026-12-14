@@ -262,6 +262,27 @@ test("the fresh designer sees the rendered opening and can read without adopting
 		assert.ok(!tools.some((tool) => tool.name === "design"));
 	});
 	await t.test(
+		"delegated design work gets an outcome, not just a reply",
+		() => {
+			const routing = sections
+				.find((s) => s?.includes("## Choose who decides"))
+				?.split("## Choose who decides")[1]
+				?.split("\n## ")[0];
+			assert.ok(routing);
+			assert.doesNotMatch(
+				routing,
+				/answer directly|Only call `propose` for work the owner wants built/,
+			);
+			assert.match(routing, /chat reply alone[^\n]*`propose`/);
+			assert.match(routing, /`precedent`[^\n]*without[^\n]*authoriz/);
+			assert.match(
+				routing,
+				/no change[^\n]*rules out a proposal[^\n]*`request_cancel`[^\n]*findings/,
+			);
+			assert.match(routing, /discussion-only[^\n]*`ground`/);
+		},
+	);
+	await t.test(
 		"Ground guidance gives ordering and name behavior without routing rules",
 		() => {
 			const rules =

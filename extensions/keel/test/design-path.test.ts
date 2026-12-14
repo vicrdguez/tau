@@ -1158,6 +1158,41 @@ test("a decision before Ground uses the conversation name if available", async (
 	assert.equal((await s.ask("cancel")).title, "Read the book · cancel?");
 });
 
+test("Ground and research playbooks leave outcome routing to the designer instructions", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", { ...grounded, playbook: "investigation" }),
+		call("playbook", { name: "investigation" }),
+		call("playbook", { name: "prototype" }),
+		idle,
+	);
+	await t.test("Ground confirms without ordering a proposal", async () => {
+		const [result] = await toolResults(s, "ground");
+		assert.ok(result && !result.isError);
+		const [block] = result.content;
+		assert.ok(block?.type === "text");
+		assert.equal(block.text.split("\n")[0], "Ground recorded.");
+	});
+	const playbooks = (await toolResults(s, "playbook")).flatMap(
+		({ isError, content: [block] }) =>
+			!isError && block?.type === "text" ? [block.text] : [],
+	);
+	for (const [name, evidence] of [
+		["Investigation", /cited answer/],
+		["Prototype", /variants.*evidence/],
+	] as const) {
+		await t.test(`${name} gives findings without a chat-only exit`, () => {
+			const text = playbooks.find((text) => text.startsWith(`### ${name}\n`));
+			assert.ok(text);
+			const reply =
+				text.split("\n").find((line) => line.startsWith("**Reply")) ?? "";
+			assert.doesNotMatch(reply, /without calling `propose`/);
+			assert.match(reply, /Choose who decides/);
+			assert.match(reply, evidence);
+		});
+	}
+});
+
 test("request_cancel refuses blank reasons without opening a decision", async (t) => {
 	const s = await setup(t, await checkedRepo(t));
 	await s.run(
