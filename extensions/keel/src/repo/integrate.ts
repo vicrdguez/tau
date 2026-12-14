@@ -116,7 +116,7 @@ export async function integrate(
 	const at = await g.head(into);
 	if (at === null) moved(null);
 	await ownedBranch(g, into);
-	if (taking && at === op.expected) {
+	if (taking && !repo.github && at === op.expected) {
 		const trunk = await g.head(repo.trunk);
 		if (trunk !== op.trunk) moved(trunk);
 	}

@@ -973,6 +973,48 @@ test("only a current, settled landing can write; hand-over accepts or rejects on
 		});
 	}
 });
+test("only acceptance can publish a hosted candidate and replacement commits need fresh approval", () => {
+	const hosted = { ...build, repo: { ...build.repo, github: "example/book" } };
+	const review = {
+		...withBuild({ at: "handover", build: hosted, landed }),
+		asked: { handover: "desk#1" as DecisionId },
+	};
+	assert.deepEqual(starts(answer(review, "handover", "reject").actions), [
+		"close",
+	]);
+	const approval = answer(review, "handover", "accept");
+	assert.deepEqual(starts(approval.actions), ["land"]);
+	const d = approval.work.delivery;
+	assert.ok(d.at === "land");
+	assert.deepEqual(d.accepted, landed);
+	const claimed = after(approval.work, {
+		kind: "landing",
+		step: "cas",
+		run: d.run,
+	});
+	const retry = after(claimed, { kind: "trunk_moved", run: d.run });
+	assert.ok(retry.delivery.at === "land" && !retry.delivery.accepted);
+	const next = accepted(
+		after(retry, { kind: "landing", step: "cas", run: d.run }),
+		{
+			kind: "landed",
+			run: d.run,
+			result: { kind: "landed", landed: { ...landed, sha: itemHead } },
+		},
+	);
+	ask(next.actions, "handover");
+	const published = accepted(claimed, {
+		kind: "landed",
+		run: d.run,
+		result: { kind: "landed", landed, publication: "PR: review" },
+	});
+	assert.ok(
+		published.work.delivery.at === "closed" &&
+			published.work.delivery.publication === "PR: review",
+	);
+	assert.deepEqual(starts(published.actions), ["close"]);
+});
+
 test("cancel closes every phase and still records a claimed CAS", () => {
 	for (const delivery of [
 		fresh().delivery,

@@ -1554,7 +1554,7 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		report,
 		"## Decisions",
 		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
-		"Accept to publish this exact commit on a dedicated branch and open a pull request to main if origin is on GitHub. Keel never merges the pull request.",
+		"This handover stays local. Keel will not open a pull request.",
 		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A\n- explore by designer · explorer (worker/${s.providers.worker!.getModel().id}) · answers only`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,

@@ -395,7 +395,10 @@ export const tools = [
 			if ("invalid" in parsed) throw new Refused(parsed.invalid);
 			if (!extend) return buildChecks(parsed);
 			try {
-				const repo = await readRepo(nodeExec, cwd, branches);
+				const repo = await readRepo(nodeExec, cwd, {
+					...branches,
+					forBuild: true,
+				});
 				const pinned = await readChecks(nodeExec, repo);
 				if ("invalid" in pinned) throw Error(pinned.invalid);
 				buildChecks(pinned, parsed);

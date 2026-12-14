@@ -277,7 +277,9 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 				`# ${title}`,
 				await originText(tx, w.origin),
 				landed.changed
-					? `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
+					? build.repo.github
+						? `Prepared ${landed.sha.slice(0, 7)} on origin/${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
+						: `Landed ${landed.sha.slice(0, 7)} on ${build.repo.trunk} from ${landed.from.slice(0, 7)}.`
 					: `Trunk already held this change at ${landed.sha.slice(0, 7)}.`,
 				"## Coordinator's report",
 				(await tx.entry(ReportEntry, build.report))!.data.text,
@@ -288,7 +290,9 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 				),
 				principles?.join("\n").trim(),
 				landed.changed &&
-					`Accept to publish this exact commit on a dedicated branch and open a pull request to ${build.repo.base} if origin is on GitHub. Keel never merges the pull request.`,
+					(build.repo.github
+						? `Accept to publish this commit to origin/${build.repo.trunk} and update the promotion pull request into ${build.repo.base}. Only a human merges it.`
+						: "This handover stays local. Keel will not open a pull request."),
 				w.checksAdded && addedChecks(w.checksAdded),
 				await arenaSummary(tx, w),
 				`Checks at landing: ${reports.map(({ id, code }) => `${id} ${code === 0 ? "pass" : "fail"}`).join(", ")}.`,
@@ -395,7 +399,10 @@ export function buildStatus(w: Work, now: number) {
 	for (const key of Object.keys(w.asked)) lines.push(`Owner decision: ${key}.`);
 	if (d.at === "closed") {
 		lines.push(`Outcome: ${d.outcome}.`);
-		if (d.landed) lines.push(`Landed: ${d.landed.sha}.`);
+		if (d.landed)
+			lines.push(
+				`${d.build?.repo.github && d.outcome !== "accepted" ? "Prepared" : "Landed"}: ${d.landed.sha}.`,
+			);
 		if (d.publication) lines.push(d.publication);
 	}
 	if (!b) return lines.join("\n");

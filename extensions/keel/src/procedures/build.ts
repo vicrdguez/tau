@@ -35,6 +35,7 @@ async function run(j: Job): Promise<Event | undefined> {
 				forBuild: true,
 			}),
 		);
+		const upstream = checksPin(repo).at;
 		let checks = await readChecks(nodeExec, repo);
 		const { runtime, ctx } = j;
 		let input: { file: string | null } | undefined;
@@ -88,7 +89,7 @@ async function run(j: Job): Promise<Event | undefined> {
 				repo,
 				branch,
 				head: trunk,
-				trunk,
+				trunk: repo.github ? upstream : trunk,
 				checks: plan,
 				coordinator,
 				receipts: null,

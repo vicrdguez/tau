@@ -5,7 +5,6 @@ import { feedback } from "../messages.ts";
 import { converge, nodeExec } from "../repo/index.ts";
 import { spawn, transition, workRef } from "../shell.ts";
 import { WorkDoc, type WorkId } from "../work.ts";
-import { publishHandover } from "./publish.ts";
 
 export const close = once<{ work: WorkId }>(
 	"keel.close",
@@ -44,14 +43,8 @@ export const close = once<{ work: WorkId }>(
 				}
 			}
 		}
-		const publication = await publishHandover(nodeExec, w.delivery, w.name);
 		await r.commit(async (tx) => {
-			await transition(
-				tx,
-				work,
-				{ kind: "cleaned", kept, ...(publication && { publication }) },
-				r.now(),
-			);
+			await transition(tx, work, { kind: "cleaned", kept }, r.now());
 			return done;
 		}, ctx);
 	},

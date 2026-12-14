@@ -10,9 +10,11 @@ import {
 	type RepoOp,
 	type Sha,
 } from "../repo/index.ts";
+import { conflicts, origin } from "../repo/origin.ts";
 import { workTitle } from "../shell.ts";
 import type { Build } from "../work.ts";
 import type { Job } from "./job.ts";
+import { publishHandover } from "./publish.ts";
 import { verifyCommit } from "./verify.ts";
 
 type Taken = Omit<Took, "receipts"> & { receipts: CheckReport[] };
@@ -66,15 +68,35 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 			: moved();
 	}
 	try {
+		const delivery = j.w.delivery;
+		if (delivery.at === "land" && delivery.accepted) {
+			await allow("cas");
+			const landed = delivery.accepted;
+			const publication = await publishHandover(nodeExec, {
+				outcome: "accepted",
+				landed,
+				build: b,
+			});
+			if (publication === null) return moved();
+			if (!publication) throw Error("Missing publication");
+			return finish({ kind: "landed", landed, publication });
+		}
 		const saved = await j.runtime.memo<Claim>("claim", j.ctx);
 		if (saved) return await publish(saved);
-		const { trunk, message } = await j.remember("pin", async () => {
+		const { trunk, message, base } = await j.remember("pin", async () => {
 			if ((await g.head(b.branch)) !== b.head)
 				throw Error("The verified build branch moved.");
-			const trunk = await g.head(repo.trunk);
+			const remote = repo.github ? await origin(nodeExec, repo) : null;
+			if (repo.github && !remote)
+				throw Error("The GitHub origin is no longer available.");
+			const heads = await remote?.heads();
+			const trunk = heads
+				? (heads.trunkHead ?? heads.baseHead)
+				: await g.head(repo.trunk);
 			if (!trunk) throw Error("Trunk no longer exists.");
 			return {
 				trunk,
+				base: heads?.baseHead ?? null,
 				message: await j.commit((tx) => workTitle(tx, j.input.work)),
 			};
 		});
@@ -134,6 +156,15 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 		});
 		if (!prepared.target) return moved();
 		const target = prepared.target;
+		if (base) {
+			const paths = await conflicts(g, base, target);
+			if (paths !== null)
+				return returned(
+					"conflict",
+					`Resolve conflicts with origin/${repo.base} at ${base}: ${paths}`,
+					base,
+				);
+		}
 		if (plan.combined !== b.fullPass) {
 			const v = await verifyCommit(j, b, {
 				scope: "landing",
