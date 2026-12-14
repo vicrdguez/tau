@@ -27,12 +27,14 @@ import {
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, extension, options } from "../src/extension.ts";
+import { buildStatus } from "../src/messages.ts";
 import {
 	ArenaEntry,
 	BasisEntry,
 	DocumentEntry,
 	SeatDoc,
 	WorkDoc,
+	type WorkId,
 } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
@@ -1560,6 +1562,14 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
 	]);
+	assert.throws(
+		() => git(s.root, "merge-base", "--is-ancestor", workerHead, d.landed.sha),
+		{ status: 1 },
+	);
+	assert.equal(
+		git(s.root, "rev-parse", `${candidate}^{tree}`),
+		git(s.root, "rev-parse", `${d.landed.sha}^{tree}`),
+	);
 	const closing = await holdRoles(t, s, b.coordinator, round.id);
 	try {
 		await s.choice("handover", "accept");
@@ -1567,9 +1577,24 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	} finally {
 		closing.release();
 	}
-	assert.equal((await s.work()).delivery.at, "closed");
-	assert.equal(git(s.root, "show", w.tree.branch + ":book"), "revised book");
+	const closed = await s.work();
+	assert.equal(closed.delivery.at, "closed");
+	assert.equal(git(s.root, "show", "trunk:book"), "revised book");
+	assert.equal(git(s.root, "for-each-ref", "refs/heads/keel/"), "");
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
+	const status = buildStatus(closed, 0);
+	const events = JSON.stringify(
+		await s.h.commit(
+			async (tx) => tx.scanEntries({ conversationId: await eventLog(tx) }, 100),
+			ctx,
+		),
+	);
+	for (const output of [status, events]) {
+		assert.ok(output.includes(d.landed.sha));
+		assert.ok(output.includes(w.tree.branch));
+		assert.ok(output.includes(b.branch));
+		assert.match(output, /Removed:/);
+	}
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
 });
 test("full verification runs only carried checks on the exact head and blocks tracked writes", {
@@ -1601,6 +1626,7 @@ test("full verification runs only carried checks on the exact head and blocks tr
 	await s.begin();
 	const { tree } = await s.assign("Edit book");
 	await writeFiles(tree.path, { book: "edition two" });
+
 	git(tree.path, "commit", "-am", "edit");
 	s.providers.verifier!.setResponses([pass]);
 	await s.coord("merge", { worker: "w1" });
@@ -1636,6 +1662,100 @@ test("full verification runs only carried checks on the exact head and blocks tr
 	assert.equal(
 		await readFile(scoped, "utf8"),
 		first + "\n" + final + "\n" + final + "\n",
+	);
+});
+
+test("closing a verified trunk take removes the group only after the accepted squash is on trunk", {
+	timeout: 30_000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const w1 = (await s.assign("Foreword")).tree;
+	await s.assign("Appendix");
+	const w2 = (await s.build()).workers.w2!.worktree!;
+	for (const [tree, name] of [
+		[w1, "foreword"],
+		[w2, "appendix"],
+	] as const) {
+		await writeFiles(tree.path, { [name]: name });
+		git(tree.path, "add", name);
+		git(tree.path, "commit", "-m", name);
+	}
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1", companions: ["w2"] });
+	const beforeTake = await s.build();
+	assert.ok(beforeTake.workers.w2!.merged);
+	git(s.root, "switch", "trunk");
+	git(s.root, "commit", "--allow-empty", "-m", "advance trunk while building");
+	const trunk = git(s.root, "rev-parse", "trunk");
+	s.providers.verifier!.setResponses([pass, pass]);
+	await s.coord("finish", { report });
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover");
+	assert.equal(d.landed.from, trunk);
+	assert.notEqual(d.build.head, beforeTake.head);
+	assert.equal(d.build.receipts?.sha, d.build.head);
+	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), trunk);
+	assert.equal(
+		git(s.root, "rev-parse", "trunk^{tree}"),
+		git(s.root, "rev-parse", d.build.head + "^{tree}"),
+	);
+	assert.throws(
+		() => git(s.root, "merge-base", "--is-ancestor", w2.branch, "trunk"),
+		{ status: 1 },
+	);
+	assert.equal(git(s.root, "rev-parse", w2.branch), d.build.workers.w2!.merged);
+	await s.choice("handover", "accept");
+	assert.equal(git(s.root, "for-each-ref", "refs/heads/keel/"), "");
+	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
+	assert.equal(git(s.root, "show", "trunk:appendix"), "appendix");
+});
+
+test("a missing stop target faults the drain and retains an accepted no-op build", {
+	timeout: 30_000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const w1 = await s.assign("Confirm no change.");
+	git(w1.tree.path, "commit", "--allow-empty", "-m", "no content changes");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover");
+	assert.equal(d.landed.changed, false);
+	const { stop } = await import("../src/agent.ts");
+	const { background } = await import("../src/shell.ts");
+	const missing = 999999999 as ConversationId;
+	const id = await s.h.commit(async (tx) => {
+		const id = await tx.createTask(
+			stop,
+			{ conversation: missing },
+			background(s.desk.id as WorkId),
+		);
+		(await tx.doc(WorkDoc, s.desk.id)).procedures.push(id);
+		return id;
+	}, ctx);
+	const {
+		state: { outcome },
+	} = await s.h.waitForTask(id, ctx);
+	assert.equal(outcome.status, "faulted");
+	await s.choice("handover", "accept");
+	const closed = await s.work();
+	assert.ok(
+		closed.delivery.at === "closed" && closed.delivery.outcome === "accepted",
+	);
+	const status = buildStatus(closed, 0);
+	assert.match(status, /stop/i);
+	assert.ok(status.includes(String(missing)));
+	assert.equal(
+		git(s.root, "rev-parse", w1.tree.branch),
+		d.build.workers.w1!.merged,
+	);
+	assert.equal(
+		git(w1.tree.path, "rev-parse", "HEAD"),
+		d.build.workers.w1!.merged,
 	);
 });
 
@@ -2126,7 +2246,7 @@ test("cancelling while the item verifier runs leaves the build unchanged", {
 				ctx,
 			),
 		),
-		/Kept:.*draft/,
+		/Kept:.*cancelled/,
 	);
 	assert.equal((await s.work()).delivery.at, "closed");
 	assert.equal(git(s.root, "rev-parse", b.branch), b.head);

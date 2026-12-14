@@ -6,11 +6,13 @@ import type {
 	ArenaResult,
 	AskKey,
 	Build,
+	Cleanup,
 	Desk,
 	ItemId,
 	Landed,
 	MergeGroup,
 	Outcome,
+	Publication,
 	Retry,
 	Route,
 	RouteAction,
@@ -47,7 +49,12 @@ export type MergeResult =
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
-	| { kind: "landed"; landed: Landed; took?: Took | null; publication?: string }
+	| {
+			kind: "landed";
+			landed: Landed;
+			took?: Took | null;
+			publication?: Publication;
+	  }
 	| {
 			kind: "returned";
 			reason: "conflict" | "checks_failed" | "blocked";
@@ -148,7 +155,7 @@ export type Event =
 	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
 	| { kind: "blocked"; procedure: Procedure; reason: string }
-	| { kind: "cleaned"; kept: readonly string[] };
+	| ({ kind: "cleaned" } & Cleanup);
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type DeskMessage =
 	| Of<
@@ -249,6 +256,19 @@ function current(w: Work, p: Procedure) {
 			return d.at === "closed";
 	}
 }
+export function publicationText(publication?: Publication | string) {
+	return typeof publication === "string"
+		? publication
+		: publication && "text" in publication
+			? publication.text
+			: "";
+}
+export function cleanupLines(result: Cleanup) {
+	return [
+		`Removed: ${result.removed.join(", ") || "none"}.`,
+		`Kept: ${result.kept.join("; ") || "none"}.`,
+	];
+}
 function applyTake(b: Build, t?: Took | null) {
 	if (!t) return;
 	b.head = t.head;
@@ -306,10 +326,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			start({ kind: "merge", ...b.merging });
 		}
 	};
-	function close(
-		outcome: Outcome,
-		published?: { landed: Landed; publication: string },
-	) {
+	function close(outcome: Outcome, published?: Publication) {
 		for (const key of Object.keys(w.asked))
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
@@ -322,8 +339,21 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			at: "closed",
 			outcome,
 			build: b,
-			landed: d.at === "handover" ? d.landed : null,
-			...published,
+			landed:
+				d.at === "handover"
+					? d.landed
+					: d.at === "land"
+						? (d.accepted ?? null)
+						: null,
+			publication: published ?? {
+				kind: "skipped",
+				reason:
+					outcome !== "accepted"
+						? "not_accepted"
+						: d.at === "handover" && !d.landed.changed
+							? "unchanged"
+							: "local",
+			},
 			cas: !published && d.at === "land" && d.step === "cas" ? d.run : null,
 		};
 		actions.push({
@@ -390,13 +420,23 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			(e.kind === "landed" || e.kind === "trunk_moved") &&
 			e.run === d.cas
 		) {
-			if (e.kind === "landed" && e.result.kind === "landed")
+			if (e.kind === "landed" && e.result.kind === "landed") {
 				d.landed = e.result.landed;
+				if (e.result.publication) d.publication = e.result.publication;
+			}
 			d.cas = null;
 		} else if (e.kind === "cleaned") {
+			d.cleanup = { removed: e.removed, kept: e.kept };
 			actions.push({
 				do: "emit",
-				text: `Closed ${d.outcome}. ${d.landed ? `Revision ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${d.publication ? ` ${d.publication}` : ""}`,
+				text: [
+					`Closed ${d.outcome}.`,
+					d.landed && `Revision ${d.landed.sha}.`,
+					publicationText(d.publication),
+					...cleanupLines(d.cleanup),
+				]
+					.filter(Boolean)
+					.join(" "),
 			});
 		} else if (
 			"stamp" in e ||
@@ -996,8 +1036,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			applyTake(d.build, r.took);
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
-				if (d.accepted && r.publication && d.accepted.sha === r.landed.sha) {
-					close("accepted", { landed: d.accepted, publication: r.publication });
+				if (
+					d.accepted &&
+					r.publication &&
+					r.publication.kind !== "skipped" &&
+					r.publication.sha === d.accepted.sha &&
+					d.accepted.sha === r.landed.sha
+				) {
+					close("accepted", r.publication);
 					break;
 				}
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };

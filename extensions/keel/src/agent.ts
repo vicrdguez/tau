@@ -325,7 +325,10 @@ export const nameDesignerHook = hook(GenerationTask, {
 export const stop = once<{ conversation: ConversationId }>(
 	"keel.stop",
 	async ({ input }, r, ctx) => {
-		await (await r.conversation(input.conversation, ctx))?.abort(ctx);
+		const target = await r.conversation(input.conversation, ctx);
+		if (!target)
+			throw Error(`Cannot stop missing conversation #${input.conversation}.`);
+		await target.abort(ctx);
 		await r.commit(() => done, ctx);
 	},
 );

@@ -162,7 +162,25 @@ export type Build = {
 	queuedAt?: Record<string, number>;
 	takeTrunk: Sha | null;
 };
-export type Landed = { sha: Sha; from: Sha; changed: boolean };
+export type Landed = {
+	sha: Sha;
+	from: Sha;
+	changed: boolean;
+	verifiedHead?: Sha;
+};
+export type Publication =
+	| {
+			kind: "published";
+			sha: Sha;
+			promotion: { kind: "pr"; url: string } | { kind: "already_promoted" };
+			text: string;
+	  }
+	| { kind: "pr_failed"; sha: Sha; text: string }
+	| {
+			kind: "skipped";
+			reason: "not_accepted" | "local" | "unchanged" | "upstream_moved";
+	  };
+export type Cleanup = { removed: string[]; kept: string[] };
 export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
 export type Delivery =
 	| { at: "unbuilt" }
@@ -186,7 +204,8 @@ export type Delivery =
 	| {
 			at: "closed";
 			outcome: Outcome;
-			publication?: string;
+			publication?: Publication | string; // Legacy text is display only.
+			cleanup?: Cleanup;
 			build: Build | null;
 			landed: Landed | null;
 			cas: number | null;

@@ -6,4 +6,4 @@
 - A response can disappear after a push or creation. Recover the open promotion for this repository and branch pair. Never adopt a fork, wrong base or stale head. Do not roll back trunk on a replay.
 - Rebuild the changelog from pending commits, including individual diff links and counts. Exclude promoted work and do not reuse a merged PR. An old replay must not start an empty promotion.
 - Origin can be absent, local, unsupported or configured to push elsewhere. Never publish to an alternative destination.
-- Report Git and GitHub failures at close and in status. Preserve acceptance and cleanup when publication fails. Never merge or poll.
+- Report Git and GitHub failures at close and in status. A PR error after push preserves acceptance and the pushed SHA, but retains recovery resources. Never merge or poll.

@@ -2,7 +2,12 @@ import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
 import { addedChecks, parseChecks } from "./checks.ts";
-import { type Action, mergeMembers } from "./machine.ts";
+import {
+	type Action,
+	cleanupLines,
+	mergeMembers,
+	publicationText,
+} from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
 	ArenaEntry,
@@ -403,7 +408,9 @@ export function buildStatus(w: Work, now: number) {
 			lines.push(
 				`${d.build?.repo.github && d.outcome !== "accepted" ? "Prepared" : "Landed"}: ${d.landed.sha}.`,
 			);
-		if (d.publication) lines.push(d.publication);
+		const publication = publicationText(d.publication);
+		if (publication) lines.push(publication);
+		if (d.cleanup) lines.push(...cleanupLines(d.cleanup));
 	}
 	if (!b) return lines.join("\n");
 	lines.push(

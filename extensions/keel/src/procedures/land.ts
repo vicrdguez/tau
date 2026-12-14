@@ -56,6 +56,7 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 					sha: r.sha,
 					from: plan.expectedTrunk,
 					changed: r.kind === "landed",
+					verifiedHead: plan.combined,
 				},
 			};
 		});
@@ -77,8 +78,10 @@ export async function land(j: Job, b: Build, run: number): Promise<Event> {
 				landed,
 				build: b,
 			});
-			if (publication === null) return moved();
-			if (!publication) throw Error("Missing publication");
+			if (publication.kind === "skipped") {
+				if (publication.reason === "upstream_moved") return moved();
+				throw Error(`Unexpected skipped publication: ${publication.reason}`);
+			}
 			return finish({ kind: "landed", landed, publication });
 		}
 		const saved = await j.runtime.memo<Claim>("claim", j.ctx);

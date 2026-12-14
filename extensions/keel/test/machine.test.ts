@@ -1003,15 +1003,19 @@ test("only acceptance can publish a hosted candidate and replacement commits nee
 		},
 	);
 	ask(next.actions, "handover");
+	const publication = {
+		kind: "published",
+		sha: landed.sha,
+		promotion: { kind: "pr", url: "review" },
+		text: "PR: review",
+	} as const;
 	const published = accepted(claimed, {
 		kind: "landed",
 		run: d.run,
-		result: { kind: "landed", landed, publication: "PR: review" },
+		result: { kind: "landed", landed, publication },
 	});
-	assert.ok(
-		published.work.delivery.at === "closed" &&
-			published.work.delivery.publication === "PR: review",
-	);
+	assert.ok(published.work.delivery.at === "closed");
+	assert.deepEqual(published.work.delivery.publication, publication);
 	assert.deepEqual(starts(published.actions), ["close"]);
 });
 

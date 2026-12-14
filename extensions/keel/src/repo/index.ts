@@ -5,7 +5,6 @@ import {
 	type Exec,
 	Git,
 	key,
-	layout,
 	moved,
 	occupied,
 	oid,
@@ -27,11 +26,13 @@ import {
 	advance,
 	advanceTrunk,
 	creation,
+	deleteBranch,
 	dirt,
 	inspect,
 	landedSince,
 	materialize,
 	ownedBranch,
+	pinCandidate,
 	remove,
 	workerSpec,
 	zlist,
@@ -39,6 +40,7 @@ import {
 
 export { checksPath, type Exec, layout, nodeExec } from "./git.ts";
 export type * from "./types.ts";
+export { candidateRef, deleteCandidate } from "./worktrees.ts";
 
 function optionBranch(option: "base" | "trunk", value: string) {
 	const invalid = `Invalid \`${option}\` option ${JSON.stringify(value)}`;
@@ -161,6 +163,8 @@ export function converge(
 				return { kind: "checkout" };
 			case "remove":
 				return remove(g, repo, op);
+			case "delete_branch":
+				return deleteBranch(g, op);
 			case "merge_item":
 			case "take_trunk":
 				return integrate(g, repo, op);
@@ -211,12 +215,8 @@ export function converge(
 						return { kind: "unchanged", sha: target };
 				}
 				if (repo.github) {
-					await g.output(
-						"update-ref",
-						"--no-deref",
-						`refs/keel/candidates/${target}`,
-						target,
-					);
+					const [, work] = op.key.split(":");
+					await pinCandidate(g, work ?? "", op.key, target);
 					return { kind: "landed", sha: target };
 				}
 				const reason = await advanceTrunk(

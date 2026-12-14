@@ -172,8 +172,8 @@ class Obstructed extends Error {
 		this.result = result;
 	}
 }
-export function occupied(path: string): never {
-	throw new Obstructed({ kind: "occupied", path });
+export function occupied(path: string, reason?: string): never {
+	throw new Obstructed({ kind: "occupied", path, ...(reason && { reason }) });
 }
 export function moved(actual: Sha | null): never {
 	throw new Obstructed({ kind: "moved", actual });
@@ -228,8 +228,10 @@ export class Git {
 	async output(...args: string[]) {
 		return success(await this.run(...args));
 	}
-	async head(name: BranchName) {
-		const ref = "refs/heads/" + branch(name);
+	head(name: BranchName) {
+		return this.directRef(`refs/heads/${branch(name)}`);
+	}
+	async directRef(ref: string) {
 		// rev-parse does revision DWIM even on a fully qualified name: a tag
 		// called refs/heads/trunk must never stand in for a missing branch.
 		const r = await this.run(

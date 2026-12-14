@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { TaskId } from "tau/durable";
 import { step } from "../src/machine.ts";
 import { buildStatus } from "../src/messages.ts";
+import { cleanClosedWork } from "../src/procedures/cleanup.ts";
 import { publishHandover } from "../src/procedures/publish.ts";
+import { Git, hash } from "../src/repo/git.ts";
 import {
 	converge,
 	type Exec,
@@ -13,11 +16,23 @@ import {
 	readRepo,
 	type Sha,
 } from "../src/repo/index.ts";
-import { WorkDoc } from "../src/work.ts";
+import { pinCandidate } from "../src/repo/worktrees.ts";
+import type { Landed } from "../src/work.ts";
+import { acceptedBuild, workId } from "./fixtures/cleanup.ts";
 import { git, tempRepo } from "./fixtures/repo.ts";
 
 const https = "https://github.com/example/book.git";
 const url = "https://github.com/example/book/pull/1";
+const pin = (work: number, task: number) =>
+	`refs/keel/candidates/${work}/${hash(`keel:${work}:${task}`)}`;
+function promoted(
+	result: Awaited<ReturnType<typeof publishHandover>>,
+	sha: Sha,
+) {
+	assert.ok(result?.kind === "published");
+	assert.equal(result.sha, sha);
+	assert.deepEqual(result.promotion, { kind: "pr", url });
+}
 async function setup(t: TestContext, origin = https) {
 	const { root, base } = await tempRepo(t);
 	const remote = join(root, ".git", "upstream.git");
@@ -120,7 +135,7 @@ async function setup(t: TestContext, origin = https) {
 		exec,
 		bodies,
 		creates: () => creates,
-		publish: (landed = delivery.landed) =>
+		publish: (landed: Landed = delivery.landed) =>
 			publishHandover(exec, { ...delivery, landed }),
 	};
 }
@@ -167,7 +182,7 @@ test("a hosted landing is reviewable without advancing either trunk until accept
 		forBuild: true,
 	});
 	const landing = {
-		key: "land:1",
+		key: "keel:91:1",
 		expectedTrunk: f.base as Sha,
 		combined: f.sha,
 		message: "Book changes",
@@ -186,9 +201,7 @@ test("a hosted landing is reviewable without advancing either trunk until accept
 	assert.equal(git(f.root, "rev-parse", "trunk"), f.base);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.base);
 	assert.ok(git(f.root, "for-each-ref", "--contains", r.sha));
-	assert.ok(
-		(await f.publish({ ...f.delivery.landed, sha: r.sha }))?.includes(url),
-	);
+	promoted(await f.publish({ ...f.delivery.landed, sha: r.sha }), r.sha);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), r.sha);
 	assert.equal(git(f.root, "rev-parse", "trunk"), r.sha);
 });
@@ -202,10 +215,9 @@ test("a new trunk starts at the remote base and never at a local pending revisio
 	});
 	assert.equal(repo.trunkHead, null);
 	assert.equal(repo.baseHead, f.base);
-	assert.ok(
-		(
-			await publishHandover(f.exec, { ...f.delivery, build: { repo } })
-		)?.includes(url),
+	promoted(
+		await publishHandover(f.exec, { ...f.delivery, build: { repo } }),
+		f.sha,
 	);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
 });
@@ -213,7 +225,7 @@ test("a new trunk starts at the remote base and never at a local pending revisio
 test("acceptance rolls one promotion forward, recovers a lost response and starts fresh after promotion", async (t) => {
 	const f = await setup(t, "git@github.com:example/book.git");
 	f.settings.loseResponse = true;
-	assert.ok((await f.publish())?.includes(url));
+	promoted(await f.publish(), f.sha);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
 	assert.equal(
 		git(f.remote, "for-each-ref", "--format=%(refname)"),
@@ -228,28 +240,25 @@ test("acceptance rolls one promotion forward, recovers a lost response and start
 	assert.doesNotMatch(body, /Later work|original/);
 	f.settings.loseResponse = false;
 	f.prs[0]!.headRefOid = later;
-	assert.ok(
-		(await f.publish({ from: f.sha, sha: later, changed: true }))?.includes(
-			url,
-		),
-	);
+	promoted(await f.publish({ from: f.sha, sha: later, changed: true }), later);
 	assert.equal(f.creates(), 1);
 	assert.match(f.bodies.at(-1)!, /Accepted revision[\s\S]*Later work/);
 	assert.ok(f.bodies.at(-1)!.includes("/commit/" + later));
-	assert.ok((await f.publish())?.includes(url));
+	promoted(await f.publish(), f.sha);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), later);
 	f.prs[0]!.state = "MERGED";
 	git(f.root, "switch", "release");
 	git(f.root, "merge", "--no-ff", "trunk", "-m", "Promote");
 	git(f.root, "push", f.remote, "release");
-	await f.publish();
+	const published = await f.publish();
+	assert.ok(published.kind === "published");
+	assert.equal(published.sha, f.sha);
+	assert.deepEqual(published.promotion, { kind: "already_promoted" });
 	assert.equal(f.creates(), 1);
 	git(f.root, "switch", "trunk");
 	git(f.root, "commit", "--allow-empty", "-m", "Next cycle");
 	const next = git(f.root, "rev-parse", "HEAD") as Sha;
-	assert.ok(
-		(await f.publish({ from: later, sha: next, changed: true }))?.includes(url),
-	);
+	promoted(await f.publish({ from: later, sha: next, changed: true }), next);
 	assert.equal(f.creates(), 2);
 	assert.match(f.bodies.at(-1)!, /Next cycle/);
 	assert.doesNotMatch(f.bodies.at(-1)!, /Accepted revision|Later work/);
@@ -258,9 +267,9 @@ test("acceptance rolls one promotion forward, recovers a lost response and start
 test("an unaccepted parent cannot hitch a ride on a later acceptance", async (t) => {
 	const f = await setup(t);
 	const later = git(f.root, "rev-parse", "trunk") as Sha;
-	assert.equal(
+	assert.deepEqual(
 		await f.publish({ from: f.sha, sha: later, changed: true }),
-		null,
+		{ kind: "skipped", reason: "upstream_moved" },
 	);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.base);
 	assert.equal(f.creates(), 0);
@@ -274,7 +283,10 @@ test("a competing acceptance or conflicting remote base stops publication before
 		git(f.root, "commit", "-am", "Upstream");
 		const upstream = git(f.root, "rev-parse", "HEAD");
 		git(f.root, "push", f.remote, "HEAD:refs/heads/" + branch);
-		assert.equal(await f.publish(), null);
+		assert.deepEqual(await f.publish(), {
+			kind: "skipped",
+			reason: "upstream_moved",
+		});
 		assert.equal(
 			git(f.remote, "rev-parse", "trunk"),
 			branch === "trunk" ? upstream : f.base,
@@ -299,36 +311,66 @@ test("a PR with a different base, head commit, or source repository cannot stand
 			state: "OPEN",
 			...conflict,
 		});
-		assert.match((await f.publish())!, /conflict|mismatch|different/i);
+		const result = await f.publish();
+		assert.ok(result.kind === "pr_failed");
+		assert.match(result.text, /conflict|mismatch|different/i);
 	}
 	assert.equal(f.creates(), 0);
 });
 
-test("a failed PR create preserves acceptance and cleanup, and the next run reuses the head", async (t) => {
+test("a failed PR create retains recovery, records the push (even after cancellation), and replay reuses the head", async (t) => {
 	const f = await setup(t, "ssh://git@github.com/example/book.git");
+	const repo = await readRepo(f.exec, f.root, {
+		base: "release",
+		forBuild: true,
+	});
+	const build = await acceptedBuild(t, repo);
 	f.settings.denyCreate = true;
-	const publication = await f.publish();
-	assert.ok(publication?.includes("permission denied"));
-	const w = WorkDoc.definition.initial();
-	w.delivery = {
-		...f.delivery,
-		at: "closed",
-		build: null,
-		cas: null,
-		publication: publication!,
-	};
-	const result = step(
-		w,
-		{ kind: "cleaned", kept: ["retained-worktree"] },
-		{ now: 0, stamp: null, running: null },
-	);
-	assert.ok("actions" in result);
-	const emit = result.actions.find((a) => a.do === "emit");
-	assert.match(buildStatus(result.work, 1), /permission denied/);
-	for (const fragment of ["accepted", "retained-worktree", "permission denied"])
-		assert.ok(emit?.text.includes(fragment));
+	const publication = await f.publish(build.landed);
+	assert.ok(publication.kind === "pr_failed");
+	assert.equal(publication.sha, build.landed.sha);
+	assert.equal(git(f.remote, "rev-parse", "trunk"), build.landed.sha);
+	assert.match(publication.text, /permission denied/);
+	const facts = { now: 0, stamp: null, running: null };
+	const landing = {
+		kind: "landed",
+		run: 31,
+		result: { kind: "landed", landed: build.landed, publication },
+	} as const;
+	for (const outcome of ["accepted", "cancelled"] as const) {
+		const w = structuredClone(build.w);
+		w.delivery =
+			outcome === "accepted"
+				? {
+						at: "land",
+						step: "cas",
+						run: 31,
+						verifier: null,
+						build: build.build,
+						accepted: build.landed,
+					}
+				: { ...build.closed, outcome, cas: 31, landed: null };
+		const closed = step(w, landing, facts);
+		assert.ok("actions" in closed && closed.work.delivery.at === "closed");
+		assert.equal(closed.work.delivery.outcome, outcome);
+		assert.deepEqual(closed.work.delivery.publication, publication);
+		const cleanup = await cleanClosedWork(f.exec, workId, closed.work);
+		assert.deepEqual(cleanup.removed, []);
+		assert.ok(
+			cleanup.kept.some((reason) => reason.includes(build.targets[0].path)),
+		);
+		const result = step(closed.work, { kind: "cleaned", ...cleanup }, facts);
+		assert.ok("actions" in result);
+		const emit = result.actions.find((a) => a.do === "emit");
+		for (const output of [emit?.text ?? "", buildStatus(result.work, 1)]) {
+			assert.ok(output.includes(outcome));
+			assert.ok(output.includes(build.targets[0].path));
+			assert.match(output, /permission denied/);
+		}
+	}
+	assert.equal(git(f.root, "rev-parse", pin(workId, 11)), build.landed.sha);
 	f.settings.denyCreate = false;
-	assert.ok((await f.publish())?.includes(url));
+	promoted(await f.publish(build.landed), build.landed.sha);
 	assert.equal(f.prs.length, 1);
 });
 
@@ -355,16 +397,119 @@ test("nonaccepted and unchanged handovers perform no publication commands", asyn
 	const { delivery } = await setup(t);
 	const never: Exec = () => assert.fail("unexpected command");
 	for (const outcome of ["declined", "cancelled", "rejected"] as const) {
-		assert.equal(
-			await publishHandover(never, { ...delivery, outcome }),
-			undefined,
-		);
+		assert.deepEqual(await publishHandover(never, { ...delivery, outcome }), {
+			kind: "skipped",
+			reason: "not_accepted",
+		});
 	}
-	assert.equal(
+	assert.deepEqual(
 		await publishHandover(never, {
 			...delivery,
 			landed: { ...delivery.landed, changed: false },
 		}),
-		undefined,
+		{ kind: "skipped", reason: "unchanged" },
 	);
+});
+
+test("published cleanup releases only proven pins of this work and preserves the rolling changelog", async (t) => {
+	const f = await setup(t);
+	const repo = await readRepo(f.exec, f.root, {
+		base: "release",
+		forBuild: true,
+	});
+	const build = await acceptedBuild(t, repo);
+	const earlier = await build.land(12, "Superseded candidate");
+	const moved = await build.land(13, "Moved pin");
+	build.w.procedures.push(12 as TaskId, 13 as TaskId);
+	const g = new Git(f.exec, repo.commonDir);
+	const other = pin(43, 11);
+	await pinCandidate(g, "43", "keel:43:11", build.landed.sha);
+	await pinCandidate(g, "43", "keel:43:11", build.landed.sha);
+	await assert.rejects(
+		pinCandidate(g, "43", "keel:43:11", earlier.sha),
+		/moved|occupied/i,
+	);
+	const legacy = `refs/keel/candidates/${build.landed.sha}`;
+	git(f.root, "update-ref", legacy, build.landed.sha);
+	git(f.root, "update-ref", pin(workId, 13), f.sha, moved.sha);
+	const publication = await f.publish(build.landed);
+	promoted(publication, build.landed.sha);
+	const changelog = f.bodies.at(-1)!;
+	assert.match(changelog, /Accept worker group/);
+	assert.ok(changelog.includes("/commit/" + build.landed.sha));
+	assert.doesNotMatch(changelog, /Superseded candidate|Moved pin/);
+	for (const uncertain of [
+		undefined,
+		"Published " + build.landed.sha,
+		{ ...publication, sha: f.sha },
+	]) {
+		build.w.delivery = {
+			...build.closed,
+			...(uncertain && { publication: uncertain }),
+		};
+		assert.deepEqual(
+			(await cleanClosedWork(f.exec, workId, build.w)).removed,
+			[],
+		);
+	}
+	build.w.delivery = { ...build.closed, publication };
+	const result = await cleanClosedWork(f.exec, workId, build.w);
+	assert.match(result.kept.join("\n"), new RegExp(pin(workId, 13)));
+	for (const task of [11, 12])
+		assert.ok(result.removed.includes(pin(workId, task)));
+	assert.equal(
+		git(f.root, "for-each-ref", "--format=%(refname)", "refs/heads/keel"),
+		"",
+	);
+	assert.equal(git(f.root, "rev-parse", other), build.landed.sha);
+	assert.equal(git(f.root, "rev-parse", legacy), build.landed.sha);
+	assert.equal(git(f.root, "rev-parse", pin(workId, 13)), f.sha);
+	assert.equal(git(f.remote, "rev-parse", "trunk"), build.landed.sha);
+	assert.equal(git(f.remote, "rev-parse", "release"), f.base);
+	promoted(await f.publish(build.landed), build.landed.sha);
+	assert.equal(f.creates(), 1);
+	assert.equal(f.bodies.at(-1), changelog);
+});
+
+test("hosted no-op cleanup checks origin, not the local mirror, and never pushes or opens a PR", async (t) => {
+	const f = await setup(t);
+	const repo = await readRepo(f.exec, f.root, {
+		base: "release",
+		forBuild: true,
+	});
+	const build = await acceptedBuild(t, repo, true);
+	assert.equal(build.landed.sha, f.base);
+	const readOnly: Exec = (argv, cwd, options) => {
+		assert.ok(!argv.includes("push") && argv[0] !== "gh");
+		return f.exec(argv, cwd, options);
+	};
+	git(f.remote, "update-ref", "-d", "refs/heads/trunk");
+	// Replace upstream history while local trunk still contains the old commit.
+	git(f.root, "switch", "--orphan", "replacement");
+	await writeFile(join(f.root, "book"), "replacement\n");
+	git(f.root, "add", "book");
+	git(f.root, "commit", "-m", "replacement");
+	git(f.root, "push", "--force", f.remote, "HEAD:refs/heads/release");
+	assert.deepEqual(
+		(await cleanClosedWork(readOnly, workId, build.w)).removed,
+		[],
+	);
+	git(f.root, "push", "--force", f.remote, f.base + ":refs/heads/release");
+	const clean = await cleanClosedWork(readOnly, workId, build.w);
+	assert.deepEqual(clean.kept, []);
+	assert.equal(
+		git(
+			f.root,
+			"for-each-ref",
+			"--format=%(refname)",
+			"refs/heads/keel",
+			"refs/keel/candidates",
+		),
+		"",
+	);
+	assert.equal(
+		git(f.remote, "for-each-ref", "--format=%(refname)"),
+		"refs/heads/release",
+	);
+	assert.equal(f.creates(), 0);
 });

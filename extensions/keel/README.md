@@ -98,6 +98,12 @@ Keel opens or updates one pull request from `trunk` into `main`. Each acceptance
 
 The server needs Git read and push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. A failed PR update does not undo a successful push. The close event and `status` report the PR URL or error.
 
+### Cleanup at close
+
+After acceptance, Keel waits for the work's Git procedures and agent stops. It cleans up only after the accepted commit is integrated on local trunk, or (for GitHub) after it has pushed the exact commit and updated the promotion PR or confirmed it was already promoted. It does not wait for you to merge the PR. For an unchanged handover, Keel confirms the accepted commit is still on the applicable upstream without pushing or opening a PR.
+
+Keel removes only this work's proven temporary build and merged worker branches, safely released worker checkouts, and private candidate pins. It keeps recovery resources after rejection, cancellation, an unconfirmed stop or publication, or a PR error after push. Dirty, unmerged, moved, reserved and unproven resources also stay. The close event and `status` list what was removed or already absent and explain what stayed. You can still inspect the accepted commit and Tau's work records. Keel does not sweep old work or shared pins.
+
 ## Backlog
 
 Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Either desk can use `apply` for an in-scope choice worth recording. Keel puts the reason in the handover without reopening the design. Use `design` only for an unresolved conflict. The designer receives the note and must resolve the finding before the coordinator can finish.
