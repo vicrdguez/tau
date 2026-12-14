@@ -5,6 +5,7 @@
   workspace,
   packages,
   image ? null,
+  launchagentProfile,
   lintAction,
 }:
 let
@@ -111,6 +112,12 @@ let
   }
   // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
     docker-image = import ./image-check.nix { inherit pkgs image; };
+  }
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+    launchagent-path = import ./launchagent-check.nix {
+      inherit pkgs;
+      profile = launchagentProfile;
+    };
   }
   // lib.mapAttrs' (
     name: extension:

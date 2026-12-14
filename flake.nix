@@ -39,6 +39,11 @@
               }
             else
               null;
+          launchagent = import ./nix/launchagent.nix {
+            inherit pkgs;
+            inherit (packages) tau;
+            plist = root + "/deploy/macos/dev.tau.server.plist";
+          };
           dev = import ./nix/dev.nix { inherit pkgs nodejs workspace; };
           validation = import ./nix/checks.nix {
             inherit
@@ -50,6 +55,7 @@
               image
               ;
             inherit (dev) lintAction;
+            launchagentProfile = launchagent.profile;
           };
         in
         {
@@ -58,6 +64,7 @@
             packages
             standalone
             image
+            launchagent
             dev
             validation
             ;
@@ -77,15 +84,7 @@
           verify-build = app (lib.getExe value.validation.verifyBuild);
         }
         // lib.optionalAttrs value.pkgs.stdenv.hostPlatform.isDarwin {
-          install-launchagent = app (
-            lib.getExe (
-              import ./nix/launchagent.nix {
-                inherit (value) pkgs;
-                inherit (value.packages) tau;
-                plist = root + "/deploy/macos/dev.tau.server.plist";
-              }
-            )
-          );
+          install-launchagent = app (lib.getExe value.launchagent);
         }
       ) perSystem;
       packages = lib.mapAttrs (

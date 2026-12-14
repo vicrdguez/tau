@@ -98,6 +98,8 @@ Keel opens or updates one pull request from `trunk` into `main`. Each acceptance
 
 The server needs Git read and push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. A failed PR update does not undo a successful push. The close event and `status` report the PR URL or error.
 
+The [Nix-managed macOS LaunchAgent](../../nix/README.md#run-tau-directly-from-a-flake) appends a pinned `gh` to the server's PATH without overriding commands already on it. It does not change GitHub authentication. After updating the checkout, rerun `nix run .#install-launchagent` when it is safe to restart Tau. For other deployments, put `gh` on the server's PATH yourself.
+
 ### Cleanup at close
 
 After acceptance, Keel waits for the work's Git procedures and agent stops. It cleans up only after the accepted commit is integrated on local trunk, or (for GitHub) after it has pushed the exact commit and updated the promotion PR or confirmed it was already promoted. It does not wait for you to merge the PR. For an unchanged handover, Keel confirms the accepted commit is still on the applicable upstream without pushing or opening a PR.
