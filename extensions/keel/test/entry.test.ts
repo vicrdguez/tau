@@ -6,8 +6,15 @@ import {
 	CodingTools,
 	createRegistry,
 	MemoryStorage,
+	NodeExecutionEnv,
 } from "tau/durable";
-import { createModels, openStore } from "tau/testing";
+import {
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	openStore,
+} from "tau/testing";
 import { entry, extension, options } from "../src/index.ts";
 
 test("the public workflow entry starts a v2 designer with its own model and coding tools", async (t) => {
@@ -78,4 +85,66 @@ test("the public workflow entry starts a v2 designer with its own model and codi
 	await setDesigner("designer/chosen");
 	const plain = await create();
 	assert.equal((await plain.agent(ctx)).thinkingLevel, "off");
+});
+
+test("Keel bounds direct and nested bash without capping explicit timeouts or changing other agents", async (t) => {
+	const registry = createRegistry();
+	for (const ext of [CodingTools, Codemode, extension]) registry.install(ext);
+	const provider = fauxProvider();
+	const models = createModels();
+	models.setProvider(provider.provider);
+	const env = new NodeExecutionEnv({ cwd: process.cwd() });
+	const exec = t.mock.method(env, "exec");
+	const { harness } = await openStore(
+		new MemoryStorage(),
+		{ registry, models, env: () => env },
+		ctx,
+	);
+	t.after(() => harness.close(ctx));
+	harness.resume();
+	for (const keel of [true, false]) {
+		const chat = await harness.createConversation(
+			{
+				ownership: { kind: "ownerless" },
+				agent: {
+					model: {
+						provider: provider.provider.id,
+						modelId: provider.getModel().id,
+					},
+					extensions: [CodingTools, Codemode, ...(keel ? [extension] : [])],
+				},
+			},
+			ctx,
+		);
+		provider.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("bash", { command: ": direct" }),
+					fauxToolCall("codemode", {
+						code: 'return await tools.bash({command: ": nested"})',
+					}),
+					fauxToolCall("bash", { command: ": build", timeout: 3600 }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Done"),
+		]);
+		await (
+			await chat.submit({ type: "input", content: "Run the checks." }, ctx)
+		).wait(ctx);
+		assert.deepEqual(
+			Object.fromEntries(
+				exec.mock.calls.map(({ arguments: [command, opts] }) => [
+					command,
+					opts?.timeout,
+				]),
+			),
+			{
+				": direct": keel ? 300 : undefined,
+				": nested": keel ? 300 : undefined,
+				": build": 3600,
+			},
+		);
+		exec.mock.resetCalls();
+	}
 });

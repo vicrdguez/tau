@@ -61,7 +61,6 @@ export function claudeCode({
 					provider: "claude-code",
 					api: "claude-code",
 					baseUrl: "",
-					contextWindow: Math.min(200000, m.contextWindow),
 					cost: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
 				})),
 		stream,

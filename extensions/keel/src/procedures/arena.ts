@@ -230,9 +230,16 @@ export const arena = once<Input<"arena">>(
 		let joined: ReturnType<typeof identify>;
 		try {
 			joined = identify(await seats(r, input, roster, ctx), roster);
-			const selected = joined.flatMap(({ job, error }) =>
-				error === null ? [] : [roster[job - 1]!],
-			);
+			const selected = joined.flatMap(({ error }, i) => {
+				if (error === null) return [];
+				const prompt = roster[i]!;
+				return [
+					{
+						...prompt,
+						task: `${prompt.task}\n\nPrevious attempt failed: ${error}`,
+					},
+				];
+			});
 			if (selected.length) {
 				const retry = await commit(r, ctx, async (tx) => {
 					const saved = await tx.doc(plan, r.taskId);

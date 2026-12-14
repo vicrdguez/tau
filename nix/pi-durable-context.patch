@@ -1,0 +1,188 @@
+diff --git a/dist/harness/agent.js b/dist/harness/agent.js
+index a7c25dbcd85a..929c11930933 100644
+--- a/dist/harness/agent.js
++++ b/dist/harness/agent.js
+@@ -1,6 +1,7 @@
+ import { copyJson } from "@earendil-works/chord/json";
+ import { defineDoc } from "../documents.js";
+ import { documentRetention, persistWithin } from "../session/session.js";
++import { LiveDoc } from "./live.js";
+ import { wrapComposite } from "./parks.js";
+ export const DEFAULT_RETRY_POLICY = {
+     enabled: true,
+@@ -65,6 +66,10 @@ export function resolveSettings(settings) {
+ /** Apply one change to `pi.agent`: a given field replaces the stored one, `null` clears it, `undefined` changes nothing. */
+ export async function configure(tx, conversationId, change) {
+     const state = await tx.doc(AgentDoc, conversationId);
++    const before = state.model;
++    const next = change.model;
++    if (next !== undefined && (before?.provider !== next?.provider || before?.modelId !== next?.modelId))
++        delete (await tx.doc(LiveDoc, conversationId)).contextUsage;
+     applyChange(state, change);
+ }
+ /**
+diff --git a/dist/harness/generation.js b/dist/harness/generation.js
+index e456da6c6d23..a43adc1fa894 100644
+--- a/dist/harness/generation.js
++++ b/dist/harness/generation.js
+@@ -1,10 +1,11 @@
+ import { copyJson } from "@earendil-works/chord/json";
++import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+ import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+ import { AssistantEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.js";
+ import { defineTask } from "../tasks.js";
+-import { addTools, agentHooks, sectionExtension } from "./agent.js";
++import { addTools, AgentDoc, agentHooks, sectionExtension } from "./agent.js";
+ import { CompactionTask, compactionPolicy, createCompaction, estimateContext, selectCut } from "./compaction.js";
+ import { applyBoundary, hasQueuedReset, prepareBoundary, withdrawQueuedInputs } from "./inbox.js";
+ import { cutOffCount, cutOffTooOften, endRun, LiveDoc, PROGRESS_COMMIT, salvageable, } from "./live.js";
+@@ -86,8 +87,9 @@ export const GenerationTask = defineTask({
+                 ...optionalExtension(sectionExtension(agent, section.key)),
+             }), context);
+             const entry = planSystemEntry(view, desired, agent.tools, runtime.now());
++            const tokens = estimateContext(view, entry?.model ?? []);
+             const threshold = compacted === undefined
+-                ? thresholdCompaction(view, entry, resolved.contextWindow, compactionPolicy(settings, model, agent.compaction))
++                ? thresholdCompaction(view, tokens, resolved.contextWindow, compactionPolicy(settings, model, agent.compaction))
+                 : undefined;
+             if (threshold === "blocking") {
+                 // Compact first and prepare again; the transcript is unchanged until the compaction appends.
+@@ -103,8 +105,12 @@ export const GenerationTask = defineTask({
+                 let cutoff = (await tx.latestEntryId(conversationId));
+                 if (entry !== undefined)
+                     cutoff = (await tx.appendEntry(SystemEntry, conversationId, entry)).id;
++                const live = await tx.doc(LiveDoc, conversationId);
++                const assigned = (await tx.doc(AgentDoc, conversationId)).model;
++                if (assigned?.provider === model.provider && assigned.modelId === model.modelId)
++                    live.contextUsage = { model: `${model.provider}/${model.modelId}`, tokens, estimated: true };
+                 // Checked in this commit, so a compaction admitted during preparation counts.
+-                if (threshold === "background" && (await tx.doc(LiveDoc, conversationId)).compactions === undefined) {
++                if (threshold === "background" && live.compactions === undefined) {
+                     await createCompaction(tx, conversationId, { reason: "threshold" });
+                 }
+                 const request = {
+@@ -349,10 +355,9 @@ function createToolTask(tx, runtime, assistant, callId, unoffered) {
+  * cut, counting the `pi.system` entry preparation is about to append (`planned`). The caller starts a background one
+  * only while no compaction is listed.
+  */
+-function thresholdCompaction(view, planned, contextWindow, policy) {
++function thresholdCompaction(view, tokens, contextWindow, policy) {
+     if (!policy.enabled || contextWindow <= 0)
+         return undefined;
+-    const tokens = estimateContext(view, planned?.model ?? []);
+     const blocking = contextWindow - policy.reserveTokens;
+     const background = blocking - policy.backgroundTokens;
+     const over = tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
+@@ -1076,7 +1081,24 @@ async function endToolRound(runtime, assistant, tools, taskTerminates, context)
+  * REMINDER: every built-in writer of assistant entries goes through here, so the usage ledger stays complete.
+  */
+ async function appendAssistant(tx, conversationId, message) {
+-    await recordUsage(tx, conversationId, "models", `${message.provider}/${message.model}`, message.usage);
++    const model = `${message.provider}/${message.model}`;
++    await recordUsage(tx, conversationId, "models", model, message.usage);
++    if (message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse") {
++        const live = await tx.doc(LiveDoc, conversationId);
++        // A rewrite or reassignment since preparation removed this request's sample. Do not recreate it.
++        if (live.contextUsage?.estimated === true) {
++            if (live.contextUsage.model !== model) {
++                delete live.contextUsage;
++            }
++            else {
++                const tokens = calculateContextTokens(message.usage);
++                if (Number.isSafeInteger(tokens) && tokens > 0)
++                    live.contextUsage = { model, tokens, estimated: false };
++                else
++                    live.contextUsage.tokens += estimateMessageTokens(message);
++            }
++        }
++    }
+     return tx.appendEntry(AssistantEntry, conversationId, { model: [message] });
+ }
+ /**
+diff --git a/dist/harness/harness.js b/dist/harness/harness.js
+index 0d2d784019ed..e61cb5731b39 100644
+--- a/dist/harness/harness.js
++++ b/dist/harness/harness.js
+@@ -298,6 +298,9 @@ class HarnessImpl extends SessionImpl {
+         }, context);
+         return new ConversationImpl(id, this.#host);
+     }
++    async contextRewritten(tx, conversationId) {
++        delete (await tx.doc(LiveDoc, conversationId)).contextUsage;
++    }
+     /**
+      * The built-in creation hook, in every commit that creates or forks a conversation: empty `pi.live`, `pi.inbox`, and
+      * `pi.usage`, a fresh `pi.provider`, the conversation's `pi.agent` (see `createAgent()`), then
+diff --git a/dist/harness/live.d.ts b/dist/harness/live.d.ts
+index d83366f55c0b..acb84e657405 100644
+--- a/dist/harness/live.d.ts
++++ b/dist/harness/live.d.ts
+@@ -143,6 +143,8 @@ export type LiveRun = {
+ };
+ /** Built-in live conversation state: run control and presentation of the current generation and tool round. */
+ export type LiveState = {
++    /** Latest model request or successful answer, not cumulative spend. */
++    contextUsage?: { model: string; tokens: number; estimated: boolean };
+     /** Run control; present exactly while busy, also while a run that answered runs its `afterRun` tasks. */
+     run?: LiveRun;
+     /** Presentation of the current generation attempt. */
+diff --git a/dist/session/session.d.ts b/dist/session/session.d.ts
+index c7843cd0c2e0..60d8d157d11c 100644
+--- a/dist/session/session.d.ts
++++ b/dist/session/session.d.ts
+@@ -178,6 +178,7 @@ export declare class SessionImpl implements Session {
+      * plain Session stages nothing; a Harness stages its built-in documents.
+      */
+     protected conversationCreated(_tx: Transaction, _record: ConversationRecord): Promise<void>;
++    protected contextRewritten(_tx: Transaction, _conversationId: ConversationId): void | Promise<void>;
+     /**
+      * Internal, for `beforeClose()`: on the line, after every commit admitted before the seal has settled, write what
+      * `writes()` returns then straight to Storage. Nothing is published, since the Session is closing; a failed Session
+diff --git a/dist/session/session.js b/dist/session/session.js
+index 916794831273..3e8f3a47129a 100644
+--- a/dist/session/session.js
++++ b/dist/session/session.js
+@@ -225,6 +225,7 @@ export class SessionImpl {
+                     this.#dropDocument(id);
+             },
+             conversationCreated: (tx, record) => this.conversationCreated(tx, record),
++            contextRewritten: (tx, conversationId) => this.contextRewritten(tx, conversationId),
+             taskDocuments: (taskId) => this.#taskDocuments.get(taskId)?.values(),
+             latestEntryId: (conversationId, context) => this.latestEntryId(conversationId, context),
+             latestHeadMarker: (conversationId, context) => this.latestHeadMarker(conversationId, undefined, context),
+@@ -577,6 +578,8 @@ export class SessionImpl {
+     conversationCreated(_tx, _record) {
+         return Promise.resolve();
+     }
++    /** Runs in the transaction that stages a head marker or context edit. */
++    contextRewritten(_tx, _conversationId) { }
+     /**
+      * Internal, for `beforeClose()`: on the line, after every commit admitted before the seal has settled, write what
+      * `writes()` returns then straight to Storage. Nothing is published, since the Session is closing; a failed Session
+diff --git a/dist/session/transaction.d.ts b/dist/session/transaction.d.ts
+index 8bdc8172d998..c3f35baad81c 100644
+--- a/dist/session/transaction.d.ts
++++ b/dist/session/transaction.d.ts
+@@ -52,6 +52,7 @@ export interface TransactionHost {
+     evict(addressId: string, recordId: DocumentId): void;
+     /** Stage writes that belong to every newly created or forked conversation, in its creating transaction. */
+     conversationCreated(tx: Transaction, record: ConversationRecord): Promise<void>;
++    contextRewritten(tx: Transaction, conversationId: ConversationId): void | Promise<void>;
+     /** The newest entry ID visible from a conversation, known from the Session's commits. */
+     latestEntryId(conversationId: ConversationId, context: Context): Promise<EntryId | undefined>;
+     /**
+diff --git a/dist/session/transaction.js b/dist/session/transaction.js
+index 9ce3e9f7173e..ff251a02b181 100644
+--- a/dist/session/transaction.js
++++ b/dist/session/transaction.js
+@@ -190,6 +190,8 @@ export class Transaction {
+                 byTaskId: this.#scope.taskId,
+             }, TABLE_JSON_COPY_OPTIONS);
+             this.#writes.push({ type: "entry", value: record });
++            if (record.head !== undefined || record.edits?.length)
++                await this.#host.contextRewritten(this, conversationId);
+             return record;
+         });
+     }

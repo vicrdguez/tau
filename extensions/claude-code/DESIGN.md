@@ -6,7 +6,7 @@ Tau owns messages, tools, retries and compaction. Claude Code supplies inference
 
 | Module | Decision |
 | --- | --- |
-| `provider.ts` | Read the live Anthropic catalog at listing time. Drop dated aliases, cap the window at 200,000 and report zero cost. Translate reasoning to CLI effort. |
+| `provider.ts` | Read the live Anthropic catalog at listing time. Drop dated aliases, keep the catalog's context window and report zero cost. Translate reasoning to CLI effort. |
 | `transcript.ts` | Compile the current system prompt, tool declarations, history and prompt without I/O. Move a turn's results before its steers. Use the same ID table on both sides of every result. |
 | `turn.ts` | Reduce partial SDK messages. Publish prose as it arrives. Hold the rest of the message from its first tool block until the entire batch passes validation. |
 | `run.ts` | Own the account gate, MCP server, child lifetime, deadline, and turn publication. |
@@ -92,7 +92,7 @@ The provider needs the conversation's working directory with each request. Then 
 
 1. In `pi-ai`, add an optional working directory to the stream options. Providers that run a local agent use it. HTTP providers ignore it.
 2. In `pi-durable`, fill that option from the conversation's agent `cwd` in the request phase. The harness already resolves that value for the tool environment.
-3. In Tau, upgrade to the `pi-ai` and `pi-durable` release that contains both changes. Tau uses 1.8.0, which does not pass the directory.
+3. In Tau, upgrade to the `pi-ai` and `pi-durable` release that contains both changes. Tau uses 1.10.0, which does not pass the directory.
 4. In this provider, start Claude Code in the passed directory when it is present and keep `tau-work` as the fallback. Remove the instruction.
 
 After the fix, Claude Code stores kept sessions under the project's folder in `<config>/projects/`. They then appear in that project's `claude --resume` list.

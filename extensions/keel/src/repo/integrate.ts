@@ -42,6 +42,7 @@ async function check(
 	spec: Check,
 	prepare: () => Promise<Git>,
 	verifyCheckout: () => Promise<ProofChanges | undefined>,
+	policy?: string,
 ): Promise<{ report: CheckReport; changes: ProofChanges | undefined }> {
 	const { id, argv, timeoutMs } = spec;
 	if (
@@ -54,7 +55,16 @@ async function check(
 	const file = join(
 		admin,
 		"keel-check-" +
-			hash(JSON.stringify([candidate, index, id, argv, timeoutMs])),
+			hash(
+				JSON.stringify([
+					candidate,
+					index,
+					id,
+					argv,
+					timeoutMs,
+					...(policy ? [policy] : []),
+				]),
+			),
 	);
 	try {
 		const receipt = JSON.parse(await readFile(file, "utf8"));
@@ -99,47 +109,103 @@ export async function integrate(
 ): Promise<RepoResult> {
 	const taking = op.kind === "take_trunk";
 	const into = taking ? op.build : op.into,
-		other = taking ? op.trunk : op.item;
+		heads = taking ? [op.trunk] : [op.item, ...(op.companions ?? [])];
 	const work = buildWork(into);
 	if (op.integration !== layout.integration(repo, work, op.key))
 		throw new TypeError("invalid integration path");
 	const at = await g.head(into);
 	if (at === null) moved(null);
 	await ownedBranch(g, into);
-	if (taking && at === op.expected) {
+	if (taking && !repo.github && at === op.expected) {
 		const trunk = await g.head(repo.trunk);
-		if (trunk !== other) moved(trunk);
+		if (trunk !== op.trunk) moved(trunk);
 	}
 
 	if (at === op.expected) await freeBranch(g, into, op.integration);
 	// Construct the candidate without ever attaching to the build branch,
 	// or leaving a half-applied merge in an index. Conflict is ordinary data.
-	const merge = await g.run(
-		"merge-tree",
-		"--write-tree",
-		"--name-only",
-		"--no-messages",
-		"-z",
-		oid(op.expected),
-		oid(other),
-	);
-	if (merge.code === 1) {
-		if (at !== op.expected) moved(at);
-		return {
-			kind: "conflict",
-			paths: zlist(merge.stdout).slice(1),
-			against: other,
-		};
+	let candidate = op.expected;
+	for (const other of heads) {
+		const merge = await g.run(
+			"merge-tree",
+			"--write-tree",
+			"--name-only",
+			"--no-messages",
+			"-z",
+			oid(candidate),
+			oid(other),
+		);
+		if (merge.code === 1) {
+			if (at !== op.expected) moved(at);
+			return {
+				kind: "conflict",
+				paths: zlist(merge.stdout).slice(1),
+				against: other,
+			};
+		}
+		const tree = zlist(success(merge))[0]!;
+		candidate = await g.commit(
+			tree,
+			[candidate, other],
+			op.key,
+			taking ? "Take trunk" : op.message,
+		);
 	}
-	const tree = zlist(success(merge))[0]!;
-	const candidate = await g.commit(
-		tree,
-		[op.expected, other],
-		op.key,
-		taking ? "Take trunk" : op.message,
-	);
 	if (at !== op.expected && at !== candidate) moved(at);
 	const published = at === candidate;
+	const pin = taking ? op.trunk : op.pin;
+	const policy =
+		pin && op.checks.some((c) => c.inputs)
+			? hash(
+					JSON.stringify([
+						pin,
+						op.checks.map((c) => [c.id, c.argv, c.timeoutMs, c.inputs]),
+					]),
+				)
+			: undefined;
+	const carried = new Map<string, CheckReport>();
+	const previous = !taking && op.previous;
+	if (
+		policy &&
+		previous &&
+		previous.sha === op.expected &&
+		previous.reports.every((r) => r.code === 0)
+	) {
+		const changed = zlist(
+			await g.output(
+				"diff-tree",
+				"--no-commit-id",
+				"-r",
+				"--name-only",
+				"--no-renames",
+				"--ignore-submodules=none",
+				"-z",
+				op.expected,
+				candidate,
+				"--",
+			),
+		);
+		for (const { id, inputs } of op.checks) {
+			const prior = previous.reports.find(
+				(r) => r.id === id && r.policy === policy,
+			);
+			if (!prior || !inputs?.length) continue;
+			const touched = inputs.some((input) => {
+				const path = input.replace(/\/$/, "");
+				return changed.some(
+					(file) =>
+						file === path ||
+						file.startsWith(path + "/") ||
+						path.startsWith(file + "/"),
+				);
+			});
+			if (!touched)
+				carried.set(id, {
+					...prior,
+					reusedFrom: prior.reusedFrom ?? previous.sha,
+				});
+		}
+	}
 	const proof = await prove(
 		g,
 		repo,
@@ -151,20 +217,29 @@ export async function integrate(
 		},
 		op.checks,
 		published,
+		policy,
+		carried,
 	);
 	if (proof.kind !== "checked" || (!taking && op.hold)) return proof;
 	if (!published) await advance(g, into, op.expected, candidate, op.key);
 	return taking
-		? { kind: "combined", sha: candidate, trunk: other, checks: proof.checks }
+		? {
+				kind: "combined",
+				sha: candidate,
+				trunk: op.trunk,
+				checks: proof.checks,
+			}
 		: { kind: "merged", sha: candidate, checks: proof.checks };
 }
 
-async function prove(
+export async function prove(
 	g: Git,
 	repo: RepoInfo,
 	target: Checkout,
 	checks: readonly Check[],
-	published: boolean,
+	published = false,
+	policy?: string,
+	carried?: ReadonlyMap<string, CheckReport>,
 ) {
 	const candidate = target.sha;
 	// Never recreate missing proof evidence on the strength of a branch update.
@@ -236,6 +311,12 @@ async function prove(
 		...(changes ? { changes } : {}),
 	});
 	for (const [index, spec] of checks.entries()) {
+		const reused = carried?.get(spec.id);
+		if (reused) {
+			reports.push(reused);
+			continue;
+		}
+		const binding = spec.inputs ? policy : undefined;
 		const r = await check(
 			admin,
 			candidate,
@@ -243,8 +324,9 @@ async function prove(
 			spec,
 			prepare,
 			verifyCheckout,
+			binding,
 		);
-		reports.push(r.report);
+		reports.push(binding ? { ...r.report, policy: binding } : r.report);
 		if (r.changes || r.report.code !== 0) return failed(r.changes);
 	}
 	if (!owned) occupied(target.path);

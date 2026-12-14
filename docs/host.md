@@ -29,7 +29,7 @@ To allow additional HTTP Host and Origin names, create `~/.tau/config.json` as t
 {"allowedHosts": ["tau.example.com"]}
 ```
 
-Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings. Tau refuses to start if it cannot read the file or the config is invalid.
+Use hostnames without a scheme, port, or path. Restart Tau after editing the file. Tau still listens only on loopback, and clients still need to pair. Repeated `--allow-host NAME` flags add hosts for that process without changing the file. The file is optional. The `allowedHosts` and `excludeModels` keys are optional arrays of strings, and `contextWindows` is an optional object. Tau refuses to start if it cannot read the file or the config is invalid.
 
 ### Hide models from the list
 
@@ -40,6 +40,16 @@ To hide all Anthropic API models from the `models` list, add `excludeModels` to 
 ```
 
 Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. You can still select hidden models with `create` and `setModel`. Restart Tau to apply changes.
+
+### Override a model's context window
+
+Compaction thresholds follow each model's context window. To replace a catalog value, add `contextWindows` to `~/.tau/config.json`:
+
+```json
+{"contextWindows": {"openai/gpt-6.2-sol": 500000}}
+```
+
+Each key is an exact `provider/modelId` and each value is a positive integer of tokens. The value applies to the bundled catalog and to `pi.dev` updates. It does not apply to Radius or to extension providers. Restart Tau to apply changes.
 
 ### Launch the server from code
 
@@ -121,9 +131,9 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `options` | `project` | `items: { extension, schema, value, errors }[]` | `unknown_project`, `busy` |
 | `setOptions` | `project, extension, patch` | `value` | `unknown_project`, `extension_not_loaded`, `bad_options`, `busy` |
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
-| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state, name? }` | `unknown_project`, `bad_cursor` |
+| `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state, name?, model?, thinkingLevel?, runFailureReason?, contextUsage? }` | `unknown_project`, `bad_cursor` |
 | `rename` | `project, conversation, name` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `bad_request` |
-| `open` | `project, conversation, after?` | stream | `unknown_project`, `unknown_conversation` |
+| `open` | `project, conversation`, and at most one of `after` or `initialEntryLimit` | stream | `unknown_project`, `unknown_conversation` |
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
 | `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
 | `getAttachment` | `project, id` | `mimeType, data` | `unknown_project` |
@@ -159,7 +169,21 @@ A paired device can `rename` a conversation, even during a run. The [name rules]
 
 Every new conversation starts its system prompt with Tau's coding assistant introduction and guidance for the tools offered to the model. The prompt also includes the working directory's `AGENTS.md` if present. The [extension selection](extensions.md#agent-selection) cannot remove these built-ins or codemode.
 
-`conversations` reports `running`, `failed`, or `idle` and omits the event log. `open` watches any conversation, including one created by a workflow. `input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
+### Conversation summaries
+
+`conversations` omits the event log. Its `state` is `running` if a run is active, otherwise `failed` if a run failure is recorded, otherwise `idle`. Only a `failed` row can include `runFailureReason`, the reason from `pi.live.runFailure`, without its detail. A reason of `aborted` records an abort, not who or what caused it.
+
+`model` is the stored assignment as a `provider/modelId` string. The first `/` separates the provider from the model ID, which may itself contain `/`. `thinkingLevel` reports the stored setting, not a default or the provider's effective level. Both fields are independently optional.
+
+`contextUsage` has the shape `{ windowTokens: number, usedTokens?: number, estimated?: boolean }`. Tau takes `windowTokens` from the current local model catalog, including applicable [overrides](#override-a-models-context-window), without refreshing it. If the window is unknown, Tau omits `contextUsage` entirely.
+
+Tau includes `usedTokens` and `estimated` together only for a valid positive token sample for the assigned model. The sample starts as an estimate at request preparation. A successful model response replaces it with the provider's context count when available. This is a sample at model calls, not cumulative usage or a live token counter. It persists across restarts. Older conversations without a sample, model mismatches, and context rewrites leave out both fields until a new valid sample exists. Clients must not treat missing usage as zero.
+
+### Watch and direct work
+
+`open` watches any conversation, including one created by a workflow. Its optional `initialEntryLimit` is an integer from 0 to 100 and affects only the first frame. It cannot be combined with `after`. See [conversation windows](protocol.md#conversation-windows) for defaults, paging, and reconnects.
+
+`input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
 
 For a new image submission, Tau checks the conversation's configured model against the current registry at admission. This check does not pin the model for later requests. Repeating an accepted image submission with the same body returns the first submission even if the model has changed.
 

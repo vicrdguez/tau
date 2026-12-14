@@ -49,7 +49,11 @@ export function serverConfig(
 	return { port, allowedHosts };
 }
 
-type FileConfig = { allowedHosts: string[]; excludeModels: string[] };
+type FileConfig = {
+	allowedHosts: string[];
+	excludeModels: string[];
+	contextWindows: Record<string, number>;
+};
 
 async function readConfig(home: string): Promise<FileConfig> {
 	const filename = path.join(home, "config.json");
@@ -59,7 +63,8 @@ async function readConfig(home: string): Promise<FileConfig> {
 			throw error;
 		},
 	);
-	if (contents === undefined) return { allowedHosts: [], excludeModels: [] };
+	if (contents === undefined)
+		return { allowedHosts: [], excludeModels: [], contextWindows: {} };
 
 	let config: unknown;
 	try {
@@ -71,7 +76,7 @@ async function readConfig(home: string): Promise<FileConfig> {
 		throw new Error(`Invalid ${filename}: expected a JSON object`);
 
 	const fields = config as Record<string, unknown>;
-	function readList(key: keyof FileConfig): string[] {
+	function readList(key: "allowedHosts" | "excludeModels"): string[] {
 		const value = fields[key];
 		if (value === undefined) return [];
 		if (
@@ -84,15 +89,29 @@ async function readConfig(home: string): Promise<FileConfig> {
 		return value;
 	}
 
+	const contextWindows = fields.contextWindows ?? {};
+	if (
+		contextWindows === null ||
+		typeof contextWindows !== "object" ||
+		Array.isArray(contextWindows) ||
+		!Object.values(contextWindows).every(
+			(value: unknown) => Number.isSafeInteger(value) && Number(value) > 0,
+		)
+	)
+		throw new Error(
+			`Invalid ${filename}: expected contextWindows to map provider/model to a positive integer`,
+		);
+
 	return {
 		allowedHosts: readList("allowedHosts"),
 		excludeModels: readList("excludeModels"),
+		contextWindows: contextWindows as Record<string, number>,
 	};
 }
 
 async function serve(
 	home: string,
-	config: FileConfig & { port: number },
+	{ contextWindows, ...config }: FileConfig & { port: number },
 ): Promise<number> {
 	const { loadModels } = await import("./catalog.js");
 	const { NodeExecutionEnv } = await import(
@@ -104,6 +123,7 @@ async function serve(
 	const models = await loadModels(
 		home,
 		piLogins(path.join(agentDir, "auth.json")),
+		contextWindows,
 	);
 	const server = await startServer({
 		home,
@@ -135,11 +155,13 @@ export async function run(argv: readonly string[]): Promise<number> {
 	const home = path.join(homedir(), ".tau");
 	const config = argv[0] === "device" ? undefined : serverConfig(argv);
 	if (config !== undefined) {
-		const { allowedHosts, excludeModels } = await readConfig(home);
+		const { allowedHosts, excludeModels, contextWindows } =
+			await readConfig(home);
 		return serve(home, {
 			...config,
 			allowedHosts: [...allowedHosts, ...config.allowedHosts],
 			excludeModels,
+			contextWindows,
 		});
 	}
 	const request = parse(argv);

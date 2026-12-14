@@ -1,0 +1,7 @@
+[
+	{
+		"id": "flake-check",
+		"argv": ["/nix/var/nix/profiles/default/bin/nix", "flake", "check", "-L"],
+		"timeoutMs": 3600000
+	}
+]

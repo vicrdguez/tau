@@ -12,13 +12,19 @@ import {
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
-import { defineExtension, wrapTool } from "@earendil-works/pi-durable";
+import {
+	type ConversationId,
+	defineExtension,
+	LiveDoc,
+	type Tx,
+	wrapTool,
+} from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj } from "@earendil-works/pi-schema";
 import { defineTool } from "tau/durable";
 import { Codemode } from "../../src/host/catalogue.js";
-import { gate, modules, Search } from "./extensions.js";
-import { newHome, type Running, start, until } from "./helpers.js";
+import { Due, gate, modules, Search } from "./extensions.js";
+import { faux, newHome, type Running, start, until } from "./helpers.js";
 
 type Seen = { model: string; tools: string[]; text: string; prompt: string };
 const seen: Seen[] = [];
@@ -571,6 +577,93 @@ test("a closed workflow with an exact tool list can classify a nested tool resul
 	}
 });
 
+test("summaries keep owned conversations and omit invalid samples, even without access to the model catalog", async (t) => {
+	const models = faux(["vendor/team/chat"]);
+	const model = "faux/vendor/team/chat";
+	const workflow = defineExtension({ name: "owners", tasks: [Due] });
+	let parent: ConversationId;
+	let taskId: number;
+	const children: ConversationId[] = [];
+	const s = await start({
+		models,
+		source: () => ({
+			failures: [],
+			modules: {
+				owners: {
+					extension: workflow,
+					entry: async (tx: Tx) => {
+						const task = await tx.createTask(
+							Due,
+							{},
+							{
+								ownership: { kind: "conversation" },
+								conversationId: parent,
+							},
+						);
+						taskId = task;
+						for (const sample of [
+							{ model, tokens: 0, estimated: true },
+							{ model: "faux/elsewhere", tokens: 5, estimated: false },
+							{ model, tokens: 7 },
+						]) {
+							const { id } = await tx.createConversation({
+								ownership: { kind: "task", taskId: task },
+							});
+							children.push(id);
+							Object.assign(await tx.doc(LiveDoc, id), {
+								contextUsage: sample,
+							});
+						}
+						return { extensions: [workflow] };
+					},
+				},
+			},
+		}),
+	});
+	t.after(() => s.close());
+	await project(s, ["owners"]);
+	parent = (await create(s, { model })) as ConversationId;
+	assert.equal(
+		(
+			await s.call("setModel", {
+				project: "p",
+				conversation: parent,
+				model,
+				thinkingLevel: "off",
+			})
+		).status,
+		200,
+	);
+	const unassigned = await create(s, { workflow: "owners" });
+	const noLookup = () =>
+		assert.fail("listing must not resolve auth or refresh catalogs");
+	t.mock.method(models.models, "getAvailable", noLookup);
+	t.mock.method(models.models, "getAuth", noLookup);
+	t.mock.method(models.models, "refresh", noLookup);
+	const rows = async () =>
+		(await s.call("conversations", { project: "p" })).body.result.items;
+	const summary = { state: "idle", model, thinkingLevel: "off" };
+	const expected = [
+		{ conversation: parent, ...summary },
+		{ conversation: unassigned, state: "idle" },
+		...children.map((conversation) => ({
+			conversation,
+			owner: { conversationId: parent, taskId },
+			...summary,
+		})),
+	];
+	assert.deepEqual(
+		await rows(),
+		expected.map((row) =>
+			"model" in row
+				? { ...row, contextUsage: { windowTokens: 128_000 } }
+				: row,
+		),
+	);
+	models.models.deleteProvider("faux");
+	assert.deepEqual(await rows(), expected);
+});
+
 test("conversations pages each one's state, leaves out the event log, and its cursor survives a restart", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
 	try {
@@ -602,14 +695,16 @@ test("conversations pages each one's state, leaves out the event log, and its cu
 		assert.ok(pages.length >= 2);
 		const all = pages.flatMap((p) => p.items);
 		assert.deepEqual(
-			all.map((c: { conversation: number; state: string }) => [
-				c.conversation,
-				c.state,
+			all.map(({ conversation, state, model, runFailureReason }) => [
+				conversation,
+				state,
+				model,
+				runFailureReason,
 			]),
 			[
-				[failed, "failed"],
-				[running, "running"],
-				[quiet, "idle"],
+				[failed, "failed", "faux/a", "model_error"],
+				[running, "running", "faux/b", undefined],
+				[quiet, "idle", "faux/a", undefined],
 			],
 		);
 		const first = { body: { result: pages[0] } };

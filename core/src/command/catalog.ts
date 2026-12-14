@@ -124,13 +124,24 @@ function mergeModels(
 	return [...byTypeAndId.values()];
 }
 
+/** Context windows that replace catalog values, keyed by `provider/model`. */
+export type ContextWindows = Readonly<Record<string, number>>;
+
 export function catalogProvider(
 	provider: Provider,
 	generatedAt: number | undefined,
+	contextWindows: ContextWindows = {},
 ): Provider {
 	if (provider.refreshModels) return provider;
 	const personalized = provider.id === "openrouter";
-	const builtins = provider.getAllModels?.() ?? provider.getModels();
+	const configured = (list: readonly AnyModel[]) =>
+		list.map((model) => {
+			const contextWindow = contextWindows[`${provider.id}/${model.id}`];
+			return contextWindow === undefined ? model : { ...model, contextWindow };
+		});
+	const builtins = configured(
+		provider.getAllModels?.() ?? provider.getModels(),
+	);
 	let models: readonly AnyModel[] = builtins;
 	return {
 		...provider,
@@ -146,10 +157,10 @@ export function catalogProvider(
 				await context.publish({
 					update: () => {
 						if (!saved?.length) models = builtins;
-						else if (personalized) models = saved;
+						else if (personalized) models = configured(saved);
 						else
 							models = newer(stored?.lastModified, generatedAt)
-								? mergeModels(builtins, saved)
+								? mergeModels(builtins, configured(saved))
 								: builtins;
 					},
 				});
@@ -163,7 +174,7 @@ export function catalogProvider(
 			if (personalized)
 				entry = { models: await personalizeOpenRouterCatalog(merged, context) };
 			if (!entry) return;
-			const next = personalized ? entry.models : merged;
+			const next = configured(personalized ? entry.models : merged);
 			signal.throwIfAborted();
 			await context.publish({
 				persist: { ...entry, checkedAt: Date.now() },
@@ -178,6 +189,7 @@ export function catalogProvider(
 export async function loadModels(
 	home: string,
 	credentials: CredentialStore,
+	contextWindows: ContextWindows = {},
 ): Promise<MutableModels> {
 	const models = createModels({
 		credentials,
@@ -185,7 +197,7 @@ export async function loadModels(
 	});
 	const generatedAt = getBuiltinModelDataGeneratedAt();
 	for (const provider of builtinProviders())
-		models.setProvider(catalogProvider(provider, generatedAt));
+		models.setProvider(catalogProvider(provider, generatedAt, contextWindows));
 	await models.refresh({ allowNetwork: false });
 	return models;
 }

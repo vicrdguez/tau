@@ -18,6 +18,16 @@ let
   manifests = lib.filterAttrs (
     directory: _: directory != "" && !(lib.hasInfix "node_modules" directory)
   ) lock.packages;
+  patchPiDurable =
+    assert lib.assertMsg
+      ((lock.packages."node_modules/@earendil-works/pi-durable".version or null) == "1.10.0")
+      "Review the pi-durable window read and context usage patches on upgrade; remove them once supported upstream";
+    ''
+      ${pkgs.patch}/bin/patch -d "$out/node_modules/@earendil-works/pi-durable" \
+        --batch --fuzz=0 -p1 < ${./pi-durable-reads.patch}
+      ${pkgs.patch}/bin/patch -d "$out/node_modules/@earendil-works/pi-durable" \
+        --batch --fuzz=0 -p1 < ${./pi-durable-context.patch}
+    '';
   npmDeps = pkgs.importNpmLock.buildNodeModules {
     packageLock = lock;
     npmRoot = lib.fileset.toSource {
@@ -35,7 +45,9 @@ let
           cp ${pkgs.writeText "workspace-manifest.json" (builtins.toJSON manifest)} "${directory}/package.json"
         '') manifests
       );
-      postInstall = "find $out/node_modules -maxdepth 2 -type l \\( -lname '*extensions/*' -o -lname '*core' -o -lname '*e2e' \\) -delete";
+      postInstall = patchPiDurable + ''
+        find "$out/node_modules" -maxdepth 2 -type l \( -lname '*extensions/*' -o -lname '*core' -o -lname '*e2e' \) -delete
+      '';
     };
   };
   coreManifest = lib.importJSON (root + "/core/package.json");
@@ -73,6 +85,7 @@ let
         installPhase = ''
           mkdir -p "$out"
           mv node_modules "$out/"
+          ${patchPiDurable}
           find "$out/node_modules" -name .package-lock.json -delete
         '';
         disallowedRequisites = [ nodejs ];

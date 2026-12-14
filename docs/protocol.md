@@ -16,6 +16,8 @@ JSON replies have `Content-Type: application/json`, `Cache-Control: no-store`, a
 | `{ "refused": { "code": ..., "message": ..., ... } }` | 400, 401, 404, 409, 413, or 503 | The call was refused. Other fields can give details. |
 | `{ "unknown": { "code": "storage_failed", "message": ... } }` | 500 | The outcome is unknown. |
 
+For large successful `conversations` and `models` replies, Tau can send `Content-Encoding: gzip`. The request must explicitly accept `gzip` in `Accept-Encoding`, for example `Accept-Encoding: gzip`. Neither `gzip;q=0` nor a wildcard alone opts in. Large replies from these calls carry `Vary: Accept-Encoding` whether compressed or not, and still use `Cache-Control: no-store`. Tau does not compress small replies, refusals, other calls, or event streams.
+
 The body determines the outcome. A missing, unreadable, or unrecognized body leaves the outcome unknown regardless of HTTP status. The `code` field identifies a refusal, while `message` is for a person. A retry needs care because `create` can create a second conversation and `stop` can stop a newer run.
 
 Every refusal has string `code` and `message` fields. The table lists all additional fields. `errors` is an array of `{ path: string, keyword: string, message: string }`. Each `path` is a JSON pointer, with `""` for the root.
@@ -138,11 +140,43 @@ An end frame has the form `data: {"end":{"reason":"stopping"}}`, followed by a b
 
 ### Conversation windows
 
-`open` returns a pi-durable `ConversationView` with an optional top-level `name` alongside the conversation, entries, `before`, and documents. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries are a window rather than the complete transcript. The window starts with the newest 50 entries and drops old entries when it would exceed 100. If an `after` ID has at most 100 entries after it, the window starts after that ID. Otherwise, it starts with the newest 50 entries. The documents still show current state.
+`open` returns a pi-durable `ConversationView` with current documents and an optional top-level `name`. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries form a window in ascending ID order, not the complete transcript.
 
-Clients keep entries by ID. If `before` is newer than the newest entry the client holds, `history` can fetch the gap with inclusive bounds `minEntryId: lastHeld + 1` and `maxEntryId: before`. On reconnect, the newest held entry ID in `after` requests entries after that ID.
+With neither `initialEntryLimit` nor `after`, the first frame includes up to the newest 50 entries. Only `open` accepts `initialEntryLimit`, an integer from 0 to 100. It sets the first frame's entry limit without changing the documents or name. For example, these `POST /v1/open` bodies request live state alone or live state with up to six recent entries:
 
-`timeline` watches the event log with the same window and gap rule. Its value contains the log's conversation ID for `history`. `inbox` maps each project name to its open decisions by subject. A project bound during the watch arrives in an operation. A failed project watch ends the inbox stream.
+```json
+{"project":"p","conversation":123,"initialEntryLimit":0}
+```
+
+```json
+{"project":"p","conversation":123,"initialEntryLimit":6}
+```
+
+A successful stream confirms support. The protocol version does not distinguish servers with this option from older servers, which reject the unknown field with `bad_request`. If an otherwise valid request using `initialEntryLimit` gets that refusal, retry without the field. Do not use an invented `after` ID as a substitute.
+
+`after` is an exclusive resume boundary and cannot be combined with `initialEntryLimit`. If at most 100 entries follow `after`, the first frame includes them all. If more follow it, the first frame includes only the newest 50. Later frames follow the same rule for every open: append new entries and trim back to the newest 50 when the window would exceed 100.
+
+`before`, when present, is the ID of the actual visible entry just before the window, not the first entry ID minus one. In a live-only first frame it is the newest visible entry, if any. It can move forward as older entries drop out of the live window.
+
+#### Page back while watching
+
+Save the **first** frame's `before` separately from the live window. If it is absent, there is no earlier history to fetch. Otherwise, use it as the inclusive `maxEntryId` in a bounded `POST /v1/history` request. For example, if the first `before` is `417`:
+
+```json
+{"project":"p","conversation":123,"maxEntryId":417,"order":"descending","limit":20}
+```
+
+Follow the page's `next` as `cursor` until it is absent. Keep the same conversation, bounds, and order. Continue applying stream operations to the live window while pages arrive. Merge entries from both into a separate transcript keyed by ID, displayed in ascending ID order. A stream trim does not delete entries from that transcript.
+
+#### Recover gaps and reconnect
+
+Track the newest entry held without a gap in the live transcript, separately from any older history still paging in. Do not advance that checkpoint past an unfilled gap just because a newer ID arrived. Entry IDs need not be consecutive. Reconnect with `after` set to this checkpoint, without `initialEntryLimit`.
+
+If the current stream's `before` is newer than the checkpoint, fetch the missing range with `history`. Use inclusive bounds `minEntryId: checkpoint + 1` and `maxEntryId: before`. Capture that upper bound for the cursor pages. Merge by ID, then check the latest `before` for further gaps. The same procedure covers a reconnect that falls back to 50 entries after a gap of more than 100. The moving `before` is for gap recovery, not a replacement for the first frame's paging boundary.
+
+If a live-only open has no held entry yet, its `before` is not a resume checkpoint. For a reconnect with no checkpoint, omit `after`. If you reopen live-only, save the new first `before` too. With no held entry to bound a gap from below, page through `history` up to the relevant `before` without `minEntryId`. Merge with any earlier pages and live entries by ID.
+
+`timeline` watches the event log with the same default window, `after`, and gap rules, but without `initialEntryLimit` or a top-level `name`. Use the log's conversation ID for `history`. `inbox` maps each project name to its open decisions by subject. A project bound during the watch arrives in an operation. A failed project watch ends the inbox stream.
 
 Closing a stream stops its watch, not the work. After a lost stream, the client reconnects and obtains a fresh snapshot.
 
@@ -178,7 +212,7 @@ sequenceDiagram
 
 The path and reply header identify protocol version 1. Clients ignore fields they do not know and display unknown refusal codes as refusals. The server rejects unknown request fields with `bad_request`.
 
-Tau uses pi-durable 1.8.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
+Tau uses pi-durable 1.10.0. Times are Unix epoch milliseconds unless a field states otherwise. Conversation, entry, task, and submission IDs are numbers scoped to the project store. A decision ID is a string of the form `subject#n`. The [decision and event reference](primitives.md) defines `Decision` and `OpenDecisions`. The [host reference](host.md#calls) defines `ProjectView`.
 
 The following shapes are the JSON records sent by the host. JSON values can be objects, arrays, strings, numbers, booleans, or null.
 
@@ -474,7 +508,7 @@ type Message =
 
 ### Conversation documents
 
-Only present documents appear in `docs`. `pi.agent` holds stored settings. `pi.inbox` holds queued submissions. `pi.live` holds the current run and presentation. `pi.usage` holds usage totals keyed by `provider/modelId` or tool name. `pi.provider` holds a provider-facing session identity as `{ sessionId: string }`.
+Only present documents appear in `docs`. `pi.agent` holds stored settings. `pi.inbox` holds queued submissions. `pi.live` holds the current run and presentation and can include a persisted `contextUsage` sample. Its `model` is a `provider/modelId` string, and `estimated` distinguishes an estimate from a provider count. See [conversation summaries](host.md#conversation-summaries) for when Tau reports the sample. `pi.usage` holds separate usage totals keyed by `provider/modelId` or tool name. `pi.provider` holds a provider-facing session identity as `{ sessionId: string }`.
 
 A parked tool slot has status `sleeping` or `waiting` and no `output`. Tool result `durationMs` measures elapsed time from the tool task's first run, including parked time and downtime across restarts. Older records retain their original durations.
 
@@ -554,6 +588,7 @@ type NestedToolSlot = Omit<ToolSlot, "taskId" | "unoffered" | "entry"> & {
 	}
 };
 type LiveState = {
+	contextUsage?: { model: string; tokens: number; estimated: boolean };
 	run?: {
 		taskId: number;
 		inputs: number[];

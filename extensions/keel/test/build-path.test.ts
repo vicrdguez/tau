@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -997,6 +997,51 @@ const upload = async (s: Scenario, file = checksFile) => {
 	await s.settle();
 };
 
+test("the designer can add, but not replace, checks pinned for this build", async (t) => {
+	const s = await setup(t);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("ground", { name: "Book", playbook: "feature", route: "precedent" }),
+		idle,
+	);
+	await s.settle();
+	assert.match(JSON.stringify(await s.toolReplies("ground")), /book-proof/);
+	const extra = {
+		id: "go",
+		argv: ["sh", "-c", "test -f book"],
+		timeoutMs: 5000,
+	};
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("checks", {
+			file: JSON.stringify([{ ...extra, id: "book-proof" }]),
+			extend: true,
+		}),
+		idle,
+	);
+	await s.settle();
+	assert.match(
+		(await s.toolReplies("checks"))[0]!.text,
+		/override pinned check/,
+	);
+	await s.send(
+		s.desk.id,
+		"designer",
+		call("checks", { file: JSON.stringify([extra]), extend: true }),
+		call("propose", { document: "Build the book." }),
+	);
+	await s.settle();
+	assert.match((await s.opened("design")).text, /go/);
+	s.providers.coordinator!.setResponses([idle]);
+	await s.choice("design", "approve");
+	assert.deepEqual(
+		(await s.build()).checks.map((c) => c.id),
+		["book-proof", "go"],
+	);
+});
+
 test("invalid JSON and invalid manifest format are refused without recording checks", async (t) => {
 	const s = await setup(t, false);
 	const before = await s.work();
@@ -1505,13 +1550,15 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.deepEqual(basis.split("\n\n"), [
 		`# ${name} · hand-over`,
 		`Landed ${d.landed.sha.slice(0, 7)} on trunk from ${b.trunk.slice(0, 7)}.`,
+		"## Coordinator's report",
+		report,
+		"## Decisions",
 		`Design: settled by reference in "${name}" (#${s.desk.id}).`,
+		"This handover stays local. Keel will not open a pull request.",
 		`Arenas\n- implementation by coordinator · implementation_seat_1 (worker/${s.providers.worker!.getModel().id}), implementation_seat_2 (verifier/${s.providers.verifier!.getModel().id}) · judge pick A\n- explore by designer · explorer (worker/${s.providers.worker!.getModel().id}) · answers only`,
 		"Checks at landing: book-proof pass.",
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
-		"## Coordinator's report",
-		report,
 	]);
 	const closing = await holdRoles(t, s, b.coordinator, round.id);
 	try {
@@ -1525,6 +1572,73 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
 });
+test("full verification runs only carried checks on the exact head and blocks tracked writes", {
+	timeout: 30000,
+}, async (t) => {
+	const s = await setup(t);
+	const scoped = join(s.root, "scoped-runs");
+	const always = s.counter;
+	const flag = join(s.root, "mutate");
+	const spec = (id: string, log: string) => ({
+		id,
+		argv: [
+			"sh",
+			"-c",
+			'git rev-parse HEAD | tee -a "$1"; if test -f "$2"; then echo dirty > book; fi',
+			"check",
+			log,
+			flag,
+		],
+		timeoutMs: 5000,
+	});
+	await writeFiles(s.root, {
+		".keel/checks.json": JSON.stringify([
+			{ ...spec("rust", scoped), inputs: ["book"] },
+			spec("always", always),
+		]),
+	});
+	git(s.root, "commit", "-am", "declare inputs");
+	await s.begin();
+	const { tree } = await s.assign("Edit book");
+	await writeFiles(tree.path, { book: "edition two" });
+	git(tree.path, "commit", "-am", "edit");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	const first = (await s.build()).head;
+	s.providers.worker!.setResponses([idle]);
+	await s.coord("assign", { task: "Add notes" });
+	const next = (await s.build()).workers.w2!.worktree!;
+	await writeFiles(next.path, { notes: "commentary" });
+	git(next.path, "add", "notes");
+	git(next.path, "commit", "-m", "notes");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w2" });
+	const final = (await s.build()).head;
+	assert.notEqual(first, final);
+	assert.equal(await readFile(scoped, "utf8"), first + "\n");
+	assert.equal(await readFile(always, "utf8"), first + "\n" + final + "\n");
+	await writeFiles(s.root, { mutate: "yes" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "build");
+	assert.match(await s.messages((await s.build()).coordinator), /book/);
+	assert.equal(await readFile(scoped, "utf8"), first + "\n" + final + "\n");
+	assert.equal(await readFile(always, "utf8"), first + "\n" + final + "\n");
+	await unlink(flag);
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	assert.equal((await s.work()).delivery.at, "handover");
+	const receipt = (await s.build()).receipts!.reports.find(
+		(r) => r.id === "rust",
+	)!;
+	assert.equal(receipt.reusedFrom, undefined);
+	assert.equal(receipt.tail.trim(), final);
+	assert.equal(
+		await readFile(scoped, "utf8"),
+		first + "\n" + final + "\n" + final + "\n",
+	);
+});
+
 async function mergedBook(t: TestContext, sqlite = false) {
 	const s = await setup(t, true, sqlite);
 	await s.begin();
@@ -1787,6 +1901,158 @@ test("interrupted merge phases reuse the verifier, proof, and Git update", async
 		git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
 			?.length,
 		2,
+	);
+});
+test("a changed binding returns the stale attempt and keeps the old merge unpublished", {
+	timeout: 15000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const b = await s.build();
+	const { tree } = await s.assign("Edit page one.");
+	await writeFiles(tree.path, { book: "first change" });
+	git(tree.path, "commit", "-am", "edit");
+	const entered = latch<void>(),
+		release = latch<void>();
+	s.providers.verifier!.setResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return call("verdict", {
+				outcome: "pass",
+				text: "Checked only page one.",
+			});
+		},
+		idle,
+	]);
+	await s.coord("merge", { worker: "w1" }, false);
+	await entered.promise;
+	try {
+		await (
+			await s.send(
+				s.desk.id,
+				"designer",
+				call("ground", {
+					name: "Edit",
+					playbook: "feature",
+					route: "reference",
+					reference: "git:" + b.head + ":book",
+				}),
+				call("propose", { document: "Also check the index." }),
+			)
+		).wait(ctx);
+		assert.equal((await s.work()).design.bindings.length, 2);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	const after = await s.build();
+	assert.equal(after.head, b.head);
+	assert.equal(after.workers.w1!.merged, null);
+	const result = after.workers.w1!.lastReturn;
+	assert.ok(result?.kind === "blocked");
+	assert.match(result.text, /design changed/i);
+	assert.match(result.text, /Checked only page one/);
+});
+
+test("grouped merges check and publish only the reviewed combination", async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const b = await s.build();
+	await s.assign(
+		"Revise page one.",
+		undefined,
+		fauxAssistantMessage("First page done."),
+	);
+	await s.assign(
+		"Add an index.",
+		undefined,
+		fauxAssistantMessage("Index done."),
+	);
+	const { w1, w2 } = (await s.build()).workers;
+	const first = w1!.worktree!.path,
+		second = w2!.worktree!.path;
+	for (const [path, book] of [
+		[first, "page one"],
+		[second, "competing edit"],
+	] as const) {
+		await writeFiles(path, { book });
+		git(path, "commit", "-am", "edit book");
+	}
+	const group = { worker: "w1", companions: ["w2"] };
+	await s.coord("merge", group);
+	const results = async () =>
+		(await s.inputTexts(b.coordinator)).filter((text) =>
+			text.startsWith("Merge of "),
+		);
+	assert.match((await results())[0]!, /w1.*w2.*conflict.*book/s);
+	assert.equal(git(s.root, "rev-parse", b.branch), b.head);
+	await assert.rejects(readFile(s.counter), { code: "ENOENT" });
+
+	git(second, "restore", "--source=HEAD^", "book");
+	await writeFiles(second, { index: "the index" });
+	git(second, "add", ".");
+	git(second, "commit", "--amend", "--no-edit");
+	const heads = [first, second].map((path) => git(path, "rev-parse", "HEAD"));
+	s.providers.verifier!.setResponses([
+		call("verdict", { outcome: "block", text: "Review the index." }),
+	]);
+	await s.coord("merge", group);
+	assert.ok(
+		(await results()).some((text) =>
+			/w1.*w2.*blocked.*Review the index/s.test(text),
+		),
+	);
+	assert.equal(git(s.root, "rev-parse", b.branch), b.head);
+	const blockedCheck = await readFile(s.counter, "utf8");
+	assert.match(blockedCheck, /^[a-f0-9]{40}\n$/);
+	const blocked = await s.build();
+	assert.equal(blocked.workers.w1!.merged, null);
+	assert.equal(blocked.workers.w2!.merged, null);
+
+	let reviewed = "";
+	s.providers.verifier!.setResponses([
+		async () => {
+			const verifier = (await s.work()).agents.at(-1)!;
+			const cwd = (await s.h.snapshot(AgentDoc, verifier, ctx))!.cwd!;
+			reviewed = git(cwd, "rev-parse", "HEAD");
+			git(
+				second,
+				"commit",
+				"--allow-empty",
+				"-m",
+				"later commit outside this merge",
+			);
+			return pass;
+		},
+	]);
+	await s.coord("merge", group);
+	const messages = await results();
+	assert.equal(messages.length, 3);
+	assert.ok(messages.some((text) => /w1.*w2.*"kind":"merged"/s.test(text)));
+	const verifier = (await s.work()).agents.at(-1)!;
+	const evidence = await s.messages(verifier);
+	for (const text of [
+		"Revise page one.",
+		"First page done.",
+		"Add an index.",
+		"Index done.",
+	])
+		assert.ok(evidence.includes(text), evidence);
+	const tip = git(s.root, "rev-parse", b.branch);
+	assert.equal(tip, reviewed);
+	assert.equal(await readFile(s.counter, "utf8"), blockedCheck + tip + "\n");
+	assert.equal(git(s.root, "rev-parse", tip + "^1^2"), heads[0]);
+	assert.equal(git(s.root, "rev-parse", tip + "^2"), heads[1]);
+	assert.equal(git(s.root, "show", tip + ":book"), "page one");
+	assert.equal(git(s.root, "show", tip + ":index"), "the index");
+	const built = await s.build();
+	assert.deepEqual([built.workers.w1!.merged, built.workers.w2!.merged], heads);
+	assert.equal(built.proofs!.length, 2);
+	assert.equal(
+		git(s.root, "worktree", "list", "--porcelain").match(/^worktree /gm)
+			?.length,
+		3,
 	);
 });
 test("queued merges use successive build heads", async (t) => {

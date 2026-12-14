@@ -5,3 +5,5 @@
 - `principles/`: guidance for making decisions.
 
 `playbooks/` and `principles/` began as copies from [pstack](https://github.com/backnotprop/pstack), under the licence in `LICENSE-pstack`.
+
+The module design guidance draws on [Codebase Design](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md) and [Deepening](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/DEEPENING.md) by Matt Pocock.

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
 	createModels,
@@ -10,7 +13,7 @@ import {
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { radiusProvider } from "@earendil-works/pi-ai/providers/radius";
-import { catalogProvider } from "../../src/command/catalog.js";
+import { catalogProvider, loadModels } from "../../src/command/catalog.js";
 
 const generatedAt = Date.UTC(2026, 0, 1);
 const modified = "Fri, 02 Jan 2026 00:00:00 GMT";
@@ -23,6 +26,7 @@ async function registry(
 	provider: Provider,
 	store = new InMemoryModelsStore(),
 	timestamp = generatedAt,
+	contextWindows: Record<string, number> = {},
 ) {
 	const credentials = new InMemoryCredentialStore();
 	await credentials.modify(provider.id, async () => ({
@@ -30,7 +34,7 @@ async function registry(
 		key: "secret-key",
 	}));
 	const models = createModels({ credentials, modelsStore: store });
-	models.setProvider(catalogProvider(provider, timestamp));
+	models.setProvider(catalogProvider(provider, timestamp, contextWindows));
 	return models;
 }
 
@@ -98,6 +102,58 @@ test("refresh merges a versioned provider shard by model type and revalidates th
 	);
 	await upgraded.refresh({ allowNetwork: false });
 	assert.equal(upgraded.getModel("openai", future.id), undefined);
+});
+
+test("configured context windows replace catalog values through load, refresh and restart", async (t) => {
+	const [, other] = openaiProvider().getModels();
+	assert.ok(other);
+	const windows = {
+		[`openai/${builtin.id}`]: 500000,
+		[`openai/${future.id}`]: 777000,
+	};
+	const store = new InMemoryModelsStore();
+	const models = await registry(openaiProvider(), store, generatedAt, windows);
+	await models.refresh({ allowNetwork: false });
+	assert.equal(models.getModel("openai", builtin.id)?.contextWindow, 500000);
+	assert.equal(
+		models.getModel("openai", other.id)?.contextWindow,
+		other.contextWindow,
+	);
+
+	t.mock.method(globalThis, "fetch", async () =>
+		Response.json(
+			[
+				{ ...builtin, contextWindow: 272000 },
+				{ ...future, contextWindow: 272000 },
+			],
+			{ headers: { "last-modified": modified } },
+		),
+	);
+	assert.equal((await models.refresh({ force: true })).errors.size, 0);
+	assert.equal(models.getModel("openai", builtin.id)?.contextWindow, 500000);
+	assert.equal(models.getModel("openai", future.id)?.contextWindow, 777000);
+
+	const restarted = await registry(
+		openaiProvider(),
+		store,
+		generatedAt,
+		windows,
+	);
+	await restarted.refresh({ allowNetwork: false });
+	assert.equal(restarted.getModel("openai", builtin.id)?.contextWindow, 500000);
+	assert.equal(restarted.getModel("openai", future.id)?.contextWindow, 777000);
+});
+
+test("loadModels applies configured context windows to the built-in catalog", async () => {
+	const home = await mkdtemp(path.join(tmpdir(), "tau-catalog-"));
+	try {
+		const models = await loadModels(home, new InMemoryCredentialStore(), {
+			[`openai/${builtin.id}`]: 500000,
+		});
+		assert.equal(models.getModel("openai", builtin.id)?.contextWindow, 500000);
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
 });
 
 test("an undated shard or one no newer than the built-ins cannot override them", async (t) => {

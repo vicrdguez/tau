@@ -2,7 +2,7 @@
 
 Tau runs a durable agent on a server so you can leave, reconnect elsewhere, and continue delegated work. It records events and requests for human decisions. A client connects to inspect and direct that work.
 
-The core is the `tau` package, built on pi-durable 1.8.0. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
+The core is the `tau` package, built on pi-durable 1.10.0. Extensions load at run time and supply workflows without the core knowing any extension by name. A client speaks the [protocol](protocol.md) and lives outside this repository.
 
 ## Core layers
 
@@ -47,6 +47,12 @@ When pi-durable gains a feature that the core provides, remove the core's copy. 
 A bare conversation must be able to select an installed Claude Code model on the stock server, without a custom launcher or project-specific tool. pi-durable's `Extension` registers tools and tasks, not model providers. Its harness receives models from the host. Only the host can register the provider before projects resume and validate a reload before changing the shared registry.
 
 Admit the [chat provider export](extensions.md#add-a-model-provider) for this requirement even with Claude Code as its only user. Model selection uses the existing client protocol. The extension owns authentication, inference, and model mapping. This exception does not cover other provider operations or change the rules for other additions.
+
+### Conversation loading
+
+A large tool result in a bare conversation can delay the first live frame. A client that knows no extension needs to see the assigned model, run outcome, and context usage without opening a stream for every conversation. An extension cannot change the host's list reply or the initial watch window. The host owns [conversation summaries](host.md#conversation-summaries) and the [initial window option](protocol.md#conversation-windows). It yields during large lists and starts concurrent history reads on separate event-loop turns.
+
+Stock pi-durable 1.10.0 lacks a separate initial limit and a persisted model-context sample. It can load entry payloads that the watch discards. The [guarded patches](../nix/README.md#pi-durable-patches) keep window selection and history reads in Pi's storage path. Pi records context at model calls and invalidates the sample when context is rewritten. Tau adds no separate transcript reader, extra watches, cache, or schema migration.
 
 ## Admission of a helper
 

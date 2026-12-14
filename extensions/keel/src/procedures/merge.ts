@@ -1,38 +1,56 @@
-import { converge, layout, nodeExec, readPublishable } from "../repo/index.ts";
-import type { Build } from "../work.ts";
+import { mergeMembers } from "../machine.ts";
+import {
+	converge,
+	layout,
+	nodeExec,
+	readPublishable,
+	type Sha,
+} from "../repo/index.ts";
+import type { Build, MergeGroup } from "../work.ts";
 import type { Job } from "./job.ts";
 import { verifyCommit } from "./verify.ts";
 
-export async function merge(j: Job, b: Build, label: string) {
-	const key = j.key,
+export async function merge(j: Job, b: Build, group: MergeGroup) {
+	const members = mergeMembers(group),
+		key = j.key,
 		integration = layout.integration(b.repo, String(j.input.work), key);
 	async function publish() {
 		const plan = await j.remember("plan", async () => {
-			const r = await readPublishable(
-				nodeExec,
-				b.repo,
-				b.workers[label]!.worktree!,
-				b.takeTrunk,
-			);
-			switch (r.kind) {
-				case "ok":
-					return {
-						kind: "merge_item" as const,
-						key,
-						integration,
-						into: b.branch,
-						expected: b.head,
-						item: r.sha,
-						checks: b.checks,
-						message: `Merge ${label}`,
-					};
-				case "dirty":
-					return { kind: r.kind, files: [...r.files] };
-				case "not_descendant":
-					return r;
-				default:
-					return { kind: "obstructed" as const, reason: JSON.stringify(r) };
+			const heads: Sha[] = [];
+			for (const label of members) {
+				const r = await readPublishable(
+					nodeExec,
+					b.repo,
+					b.workers[label]!.worktree!,
+					b.takeTrunk,
+				);
+				switch (r.kind) {
+					case "ok":
+						heads.push(r.sha);
+						break;
+					case "dirty":
+						return { kind: r.kind, files: [...r.files] };
+					case "not_descendant":
+						return r;
+					default:
+						return { kind: "obstructed" as const, reason: JSON.stringify(r) };
+				}
 			}
+			return {
+				kind: "merge_item" as const,
+				key,
+				integration,
+				into: b.branch,
+				expected: b.head,
+				item: heads[0]!,
+				...(heads.length > 1 && { companions: heads.slice(1) }),
+				checks: b.checks,
+				pin: b.trunk,
+				...(b.receipts &&
+					!b.takeTrunk &&
+					b.checks.some((c) => c.inputs) && { previous: b.receipts }),
+				message: `Merge ${members.join(", ")}`,
+			};
 		});
 		if (plan.kind !== "merge_item") return plan;
 		const checked = await converge(nodeExec, b.repo, { ...plan, hold: true });
@@ -57,7 +75,7 @@ export async function merge(j: Job, b: Build, label: string) {
 		}
 		const v = await verifyCommit(j, b, {
 			scope: "item",
-			worker: label,
+			workers: members,
 			base: plan.expected,
 			sha: checked.sha,
 			reports: checked.checks,
@@ -80,6 +98,7 @@ export async function merge(j: Job, b: Build, label: string) {
 			kind: r.kind,
 			sha: r.sha,
 			workerHead: plan.item,
+			...(plan.companions && { companionHeads: plan.companions }),
 			reports: [...r.checks],
 			verdict: v.text,
 		};

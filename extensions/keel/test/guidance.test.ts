@@ -236,6 +236,30 @@ test("every bundled document parses, and playbook references resolve by name", a
 	);
 });
 
+test("the prompt index exposes the module principle and both optional playbooks", () => {
+	const standing = index(null).split("\n");
+	for (const [kind, name] of [
+		["principle", "design-deep-modules"],
+		["playbook", "deepen"],
+		["playbook", "component-decisions"],
+	] as const) {
+		assert.equal(
+			standing.filter((line) => line.startsWith(name + ": ")).length,
+			1,
+			name,
+		);
+		assert.ok(body(null, kind, name), name);
+	}
+	const admission = body(null, "playbook", "component-decisions")!;
+	assert.match(admission, /ARCHITECTURE\.md/);
+	assert.match(admission, /ADMISSION\.md/);
+	for (const name of ["design-guide", "prototype/designer"]) {
+		const guide = body(null, "playbook", name)!;
+		assert.match(guide, /figures/);
+		assert.match(guide, /mockup/i);
+	}
+});
+
 test("the design guide leaves slices and estimates to the coordinator", () => {
 	const guide = body(null, "playbook", "design-guide") ?? "";
 	assert.match(
@@ -245,22 +269,83 @@ test("the design guide leaves slices and estimates to the coordinator", () => {
 	assert.doesNotMatch(guide, /Put delivery plans|State estimates as targets/);
 });
 
-test("the design guide keeps its sections and adds writing and principle guidance", () => {
+test("the design guide is decision-first with seams under How it works and visible principles", () => {
 	const guide = body(null, "playbook", "design-guide") ?? "";
 	assert.deepEqual(
-		[...guide.matchAll(/^## (.+)$/gm)].map(([, heading]) => heading),
+		[...guide.matchAll(/^##+ (.+)$/gm)].map(([heading]) => heading),
 		[
-			"Write it",
-			"What you get",
-			"Seams",
-			"Modules",
-			"How it fits",
-			"Tradeoffs and alternatives",
-			"Choices the owner may want to change",
-			"Principles that shaped this",
-			"Builder details",
+			"## Write it",
+			"## The decision",
+			"## How it works",
+			"### Seams and modules",
+			"## Alternatives",
+			"## Choices the owner may want to change",
+			"## Principles that shaped this",
+			"## Builder details",
 		],
 	);
+	for (const rule of [
+		/soft/i,
+		/100 to 200 words/,
+		/150 to 300 words/,
+		/about 500 words/,
+		/about 1,000 words/,
+		/revision[^.]*100 to 300 words/i,
+		/one example call/i,
+		/accidental access/i,
+		/hide[s]? .*from callers/i,
+		/change together/i,
+		/builder details/i,
+	])
+		assert.match(guide, rule);
+	assert.doesNotMatch(guide, /Minos|CheckedProgram|compiler\.Check/);
+});
+
+test("role prompts match the ground, challenge and revision API without a mandatory arena", async () => {
+	const agent = (name: string) =>
+		readFile(
+			new URL(`../src/prose/agents/${name}.md`, import.meta.url),
+			"utf8",
+		);
+	const designer = await agent("designer");
+	const feature = body(null, "playbook", "feature/designer") ?? "";
+	for (const text of [
+		designer,
+		feature,
+		body(null, "playbook", "design-guide") ?? "",
+	])
+		assert.doesNotMatch(
+			text,
+			/arena[^.]*(?:is required|needs an architecture arena)|needs an architecture arena/,
+		);
+	for (const rule of [
+		/route `reference`/,
+		/route `decide`/,
+		/route `question`/,
+		/route `precedent`/,
+		/approve, revise or decline/,
+		/`challenge: true`/,
+		/resolution/,
+		/`base`[^.]*`edits`/,
+		/two viable alternatives/,
+		/scratch directory[^.]*never in the checkout/,
+		/explicit review/i,
+	])
+		assert.match(designer, rule);
+	const coordinator = await agent("coordinator");
+	for (const rule of [
+		/primary product assumption/,
+		/companions/,
+		/integration queue/,
+		/`status`[^.]*evidence/,
+		/action `build`/,
+		/action `apply`[^.]*reason/,
+		/action `design`/,
+		/relevant evidence/i,
+	])
+		assert.match(coordinator, rule);
+	assert.doesNotMatch(coordinator, /pasted in full|action `take`/);
+	assert.doesNotMatch(designer, /action `build`|action `design`/);
 });
 
 for (const [name, title] of [

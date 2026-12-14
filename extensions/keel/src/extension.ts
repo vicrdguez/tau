@@ -1,4 +1,9 @@
-import { defineExtension, type Extension, type Tx } from "tau/durable";
+import {
+	defineExtension,
+	type Extension,
+	type JsonObject,
+	type Tx,
+} from "tau/durable";
 import {
 	answer,
 	enqueueName,
@@ -31,7 +36,19 @@ export const extension: Extension = defineExtension({
 		arenaAttempt,
 		challenge,
 	],
-	hooks: [nameDesignerHook],
+	hooks: [
+		nameDesignerHook,
+		{
+			task: "pi.tool",
+			handlers: {
+				beforeTool(call: { name: string; arguments: JsonObject }) {
+					if (call.name === "bash" && call.arguments.timeout === undefined)
+						return { arguments: { ...call.arguments, timeout: 300 } };
+					return undefined;
+				},
+			},
+		},
+	],
 	tools: [...tools, principleTool, playbookTool],
 	sections: [guidanceSection],
 });

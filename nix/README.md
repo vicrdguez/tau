@@ -32,6 +32,14 @@ The private `packages.tauRuntime` copies compiled core and manifests from `tau`,
 
 `nix build .#standalone` archives the compiled core and production dependencies from `tauRuntime`. It uses an official Node 24 binary with a pinned checksum instead of the Nix-built Node and wrapper. It replaces the Nix Node shebangs in dependency commands, and Nix rejects store references in the unpacked tree before archiving it. The users who download the archive do not need Nix. Release runners verify the extracted archive outside the Nix sandbox.
 
+### pi-durable patches
+
+[`workspace.nix`](workspace.nix) applies the same pi-durable patches to `npmDeps` and `runtimeModules`. The read patch selects window boundaries and page lookahead by entry ID, then loads only the records it returns. The context patch stores the model sample in the existing `pi.live` document. Neither patch changes the database schema or requires a migration.
+
+The lockfile version guard requires pi-durable 1.10.0 in both trees. On upgrade, check for upstream support and remove patches or hunks that upstream replaces. Review and port what remains before updating the guard. Run `nix flake check -L`, including installed verification against both the public `tau` and private runtime. Use `nix run .#verify-build` for focused public installed verification. Check that a live-only open returns current documents and the history boundary without entries, and that a scripted run exposes the context sample in the list.
+
+Re-run the [conversation-loading benchmark](../tools/bench-conversations.mjs) using the commands in its header before accepting a patch change. Compare baseline and candidate on the same machine with the same store, client, and request workload. Measure the first complete live-only frame with a large omitted entry, a foreground call during concurrent history reads, and list response sizes with and without gzip. Check that paged history plus stream updates and reconnects preserves entry order without loss or duplication. Timings are comparison evidence, not test assertions.
+
 ## Run Tau directly from a flake
 
 From a checkout, either command starts the installed server without checkout preparation.

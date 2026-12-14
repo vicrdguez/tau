@@ -1,11 +1,12 @@
 import { defineSignal } from "tau/durable";
-import { arr, compile, int, lit, obj, str } from "tau/schema";
+import { arr, compile, int, lit, obj, opt, str } from "tau/schema";
 import { checksPath, type Exec, Git, oid } from "./repo/git.ts";
 import type { Check, RepoInfo } from "./repo/types.ts";
 
 const check = obj({
 	id: str({ pattern: "\\S" }),
 	argv: arr(str(), { minItems: 1 }),
+	inputs: opt(arr(str(), { minItems: 1 })),
 	timeoutMs: int({ minimum: 1, maximum: 2_147_483_647 }),
 });
 const manifest = compile(arr(check, { minItems: 1 }));
@@ -46,6 +47,25 @@ export async function readChecks(
 	return parseChecks(await g.output("cat-file", "blob", blob[1]!));
 }
 
+export function buildChecks(
+	pinned: readonly Check[],
+	extra: readonly Check[] = [],
+) {
+	const commands = new Map(pinned.map((c) => [c.id, c]));
+	for (const c of extra) {
+		const previous = commands.get(c.id);
+		if (previous) {
+			if (
+				JSON.stringify(previous.argv) !== JSON.stringify(c.argv) ||
+				previous.timeoutMs !== c.timeoutMs ||
+				JSON.stringify(previous.inputs) !== JSON.stringify(c.inputs)
+			)
+				throw Error(`Cannot override pinned check ${c.id}.`);
+		} else commands.set(c.id, c);
+	}
+	return Array.from(commands.values(), (c) => ({ ...c, argv: [...c.argv] }));
+}
+
 export function parseChecks(file: string) {
 	let list: unknown;
 	try {
@@ -59,7 +79,18 @@ export function parseChecks(file: string) {
 		return invalid(`${path} ${message}`);
 	}
 	const ids = new Set<string>();
-	for (const { id, argv } of result.value) {
+	for (const { id, argv, inputs } of result.value) {
+		for (const input of inputs ?? []) {
+			const parts = input.replace(/\/$/, "").split("/");
+			if (
+				!input.trim() ||
+				/^[A-Za-z]:|[\\*?[\]{}\p{Cc}]/u.test(input) ||
+				parts.some((p) => !p || p === "." || p === "..")
+			)
+				return invalid(
+					`${id} has invalid inputs path ${JSON.stringify(input)}`,
+				);
+		}
 		if (ids.has(id)) return invalid(`duplicate id ${id}`);
 		ids.add(id);
 		if (!argv[0]!.trim() || argv.some((arg) => arg.includes("\0")))

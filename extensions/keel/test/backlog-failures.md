@@ -1,5 +1,8 @@
 # Backlog and design change failure cases
 
+- A direct build must show the principles that changed the decision at handover, not a list of names the designer happened to read. Applied choices stay visible to workers without rebinding.
+- Routing in-scope build work must not echo back to the coordinator. Applying an existing decision must reach the coordinator and handover without changing the design or opening a review. An unresolved design escalation must block finish.
+
 - An active filing must produce one immutable entry in the filer's conversation. A replay must return that item's number without creating another entry or delivery.
 - Every worker and verifier finding must reach the build's coordinator with the text, role, and history pointer. None may send Keel input to the designer. A lead's own filing sends no message.
 - The coordinator can build, park, drop or escalate its build's findings, but cannot route a designer's own or already escalated item. Escalation sends the designer the item and the coordinator's note. The designer can take, park or drop an escalation or its own filing, but cannot route a finding that still belongs to the coordinator. Refuse wrong role/action pairs, taken or closed items and the removed split action without changing the item.

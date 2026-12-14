@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { ConversationId, EntryRecord } from "@earendil-works/pi-durable";
 import { calls } from "../../src/host/calls.js";
 import { requestAdmin } from "../../src/host/index.js";
 import { Projects } from "../../src/host/projects.js";
@@ -250,6 +252,62 @@ test("a stream refused by the revoke recheck stops its opened watch", async (t) 
 	}
 });
 
+test("lightweight open checks auth before taking a snapshot and stops if revoked before streaming", async (t) => {
+	const s = await start();
+	try {
+		const phone = await s.pair("phone");
+		await s.call("bind", { project: "p", workdir: "/tmp", extensions: [] });
+		const created = await s.call("create", { project: "p", model: "faux/a" });
+		assert.equal(created.status, 200);
+		const open = calls.open;
+		assert.ok(open?.stream);
+		const dispatch = open.dispatch;
+		let stopped = false;
+		const gated = t.mock.method(
+			open,
+			"dispatch",
+			async (...args: Parameters<typeof dispatch>) => {
+				const opened = await dispatch(...args);
+				assert.ok("result" in opened);
+				void opened.result.closed.then((end) => {
+					stopped = end.kind === "stopped";
+				});
+				await requestAdmin(s.home, { command: "revoke", device: "phone" });
+				return opened;
+			},
+		);
+		const body = {
+			project: "p",
+			conversation: created.body.result.conversation,
+			initialEntryLimit: 0,
+		};
+		const denied = s.watch("open", body, "");
+		await denied.until(
+			(w) => w.closed || w.value !== undefined,
+			"the initial auth check",
+		);
+		assert.equal(denied.status, 401);
+		assert.equal(denied.refused?.refused?.code, "unauthorized");
+		assert.equal(
+			gated.mock.callCount(),
+			0,
+			"unauthorized open must not take a snapshot",
+		);
+
+		const reply = s.watch("open", body, phone);
+		await reply.until(
+			(w) => w.closed || w.value !== undefined,
+			"the revoke recheck",
+		);
+		assert.equal(reply.status, 401);
+		assert.equal(reply.refused?.refused?.code, "unauthorized");
+		assert.equal(reply.frames, 0);
+		assert.ok(stopped, "the unconsumed watch is stopped");
+	} finally {
+		await s.close();
+	}
+});
+
 test("revoking a device while its stream body is pending refuses the stream", async () => {
 	const s = await start();
 	const phone = await s.pair("phone");
@@ -422,6 +480,150 @@ test("a client that stopped reading gets folded frames, and history fills the ga
 	}
 });
 
+test("lightweight open joins cursor history, live appends and reconnects without losing entries", async (t) => {
+	const s = await start();
+	try {
+		await s.call("bind", { project: "p", workdir: "/tmp", extensions: [] });
+		const created = await s.call("create", { project: "p", model: "faux/a" });
+		assert.equal(created.status, 200);
+		const conversation: ConversationId = created.body.result.conversation;
+		const target = { project: "p", conversation };
+		const history = async (
+			query: object,
+		): Promise<{ items: EntryRecord[]; next?: string }> => {
+			const reply = await s.call("history", { ...target, ...query });
+			assert.equal(reply.status, 200, JSON.stringify(reply.body));
+			return reply.body.result;
+		};
+		let append!: (count: number) => Promise<EntryRecord[]>;
+		let past!: EntryRecord[];
+		let atAttach!: EntryRecord[];
+		let detached: string | undefined;
+		let index = 0;
+		const open = calls.open;
+		assert.ok(open?.stream);
+		const dispatch = open.dispatch;
+		const hook = t.mock.method(
+			open,
+			"dispatch",
+			async (...args: Parameters<typeof dispatch>) => {
+				const project = args[0].projects.get(target.project);
+				assert.ok(project);
+				const { harness } = project.store;
+				append = (count) =>
+					harness.commit(async (tx) => {
+						const notes: EntryRecord[] = [];
+						for (let i = 0; i < count; i++) {
+							notes.push(
+								await tx.appendEntry(conversation, {
+									kind: "stream.note",
+									data: { index: index++ },
+								}),
+							);
+						}
+						return notes;
+					}, context);
+				past = await append(15);
+				const opened = await dispatch(...args);
+				assert.ok("result" in opened);
+				void opened.result.closed.then((end) => {
+					detached = end.kind;
+				});
+				// Publish after the snapshot attaches, before HTTP starts consuming the watch.
+				atAttach = await append(1);
+				assert.equal(
+					(await s.call("rename", { ...target, name: "During attach" })).status,
+					200,
+				);
+				return opened;
+			},
+		);
+		const live = s.watch("open", { ...target, initialEntryLimit: 6 });
+		await live.until(
+			(w) => w.value?.name === "During attach",
+			"the attach-time rename",
+		);
+		hook.mock.restore();
+		const before = live.value.before;
+		assert.equal(before, past.at(-7)?.id);
+
+		const older: EntryRecord[] = [];
+		const appended = [...atAttach];
+		let page = await history({
+			maxEntryId: before,
+			order: "descending",
+			limit: 3,
+		});
+		assert.ok(
+			page.next,
+			"the client must follow a cursor while the head advances",
+		);
+		for (;;) {
+			older.push(...page.items);
+			assert.ok(
+				older.length <= past.length - 6,
+				"history must stay behind the saved boundary",
+			);
+			if (page.next === undefined) break;
+			const [next, notes] = await Promise.all([
+				history({ cursor: page.next, limit: 3 }),
+				append(1),
+			]);
+			page = next;
+			appended.push(...notes);
+			await live.until(
+				(w) => w.newest === notes.at(-1)?.id,
+				"the append between pages",
+			);
+		}
+		const merged = [...older.reverse(), ...live.value.entries];
+		assert.deepEqual(merged, [...past, ...appended]);
+		const after = live.newest;
+		live.close();
+		await until(
+			"the disconnected client's watch to stop",
+			() => detached !== undefined,
+		);
+		assert.equal(detached, "stopped");
+		const offline = await append(2);
+		const resumed = s.watch("open", { ...target, after });
+		await resumed.until((w) => w.value !== undefined, "the resumed view");
+		assert.equal(resumed.value.before, after);
+		assert.deepEqual(resumed.value.entries, offline);
+		const missed: EntryRecord[] = resumed.value.entries;
+		resumed.close();
+		await resumed.until((w) => w.closed, "the resumed client to disconnect");
+
+		const zero = s.watch("open", { ...target, initialEntryLimit: 0 });
+		await zero.until((w) => w.value !== undefined, "the live-only reopen");
+		const lastHeld = missed.at(-1)?.id;
+		assert.ok(lastHeld);
+		assert.equal(zero.value.before, lastHeld);
+		assert.deepEqual(zero.value.entries, []);
+		// One publication crosses the window cap before the client can see its dropped prefix.
+		const rollover = await append(101);
+		await zero.until(
+			(w) => w.newest === rollover.at(-1)?.id,
+			"the rolled-over window",
+		);
+		assert.equal(zero.value.before, rollover.at(-51)?.id);
+		const gap = await history({
+			minEntryId: lastHeld + 1,
+			maxEntryId: zero.value.before,
+			order: "ascending",
+			limit: 100,
+		});
+		assert.equal(gap.next, undefined);
+		assert.deepEqual(
+			[...merged, ...missed, ...gap.items, ...zero.value.entries],
+			[...past, ...appended, ...offline, ...rollover],
+		);
+		zero.close();
+	} finally {
+		await s.close();
+	}
+});
+
 test("a client that leaves ends only its watch, and the run goes on", async () => {
 	const s = await start({ source: () => ({ modules, failures: [] }) });
 	try {
@@ -444,6 +646,68 @@ test("a client that leaves ends only its watch, and the run goes on", async () =
 		);
 	} finally {
 		gate.release();
+		await s.close();
+	}
+});
+
+test("lightweight open follows the event log without changing timeline or its device lifetime", async () => {
+	const s = await start({ source: () => ({ modules, failures: [] }) });
+	try {
+		const d = await designer(s);
+		const phone = await s.pair("phone");
+		const timeline = s.watch("timeline", { project: "p" });
+		s.faux.setResponses([
+			toolCall("ask", { key: "first" }),
+			fauxAssistantMessage("Asked first."),
+			toolCall("ask", { key: "second" }),
+			fauxAssistantMessage("Asked second."),
+		]);
+		assert.equal((await ops(s, d, "First?")).status, 200);
+		await timeline.until(
+			(w) => w.value?.entries.length === 1,
+			"the first event",
+		);
+		const first = timeline.value.entries[0];
+		const target = {
+			project: "p",
+			conversation: timeline.value.conversation.id,
+			initialEntryLimit: 0,
+		};
+		const log = s.watch("open", target, phone);
+		await log.until(
+			(w) => w.value !== undefined || w.closed,
+			"the lightweight log",
+		);
+		assert.equal(log.status, 200);
+		assert.deepEqual(log.value, {
+			...timeline.value,
+			entries: [],
+			before: first.id,
+		});
+
+		assert.equal((await ops(s, d, "Second?")).status, 200);
+		await timeline.until(
+			(w) => w.value.entries.length === 2,
+			"the second event on timeline",
+		);
+		await log.until(
+			(w) => w.value.entries.length === 1,
+			"the second event on open",
+		);
+		assert.deepEqual(log.value.entries, timeline.value.entries.slice(1));
+		assert.equal(log.value.before, first.id);
+
+		assert.deepEqual(
+			await requestAdmin(s.home, { command: "revoke", device: "phone" }),
+			{ done: true },
+		);
+		await log.until((w) => w.closed, "the revoked log stream to close");
+		assert.equal(log.end, "revoked");
+		assert.equal(timeline.closed, false);
+		await s.close();
+		await timeline.until((w) => w.closed, "timeline to stop");
+		assert.equal(timeline.end, "stopping");
+	} finally {
 		await s.close();
 	}
 });

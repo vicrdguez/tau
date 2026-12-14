@@ -5,10 +5,14 @@ const readGuidance = [
 ];
 
 export const toolPrompts = {
+	status: {
+		promptSnippet:
+			"Read current decisions, worker progress, check plan and merge queue",
+	},
 	ground: {
 		promptSnippet: "Choose the work's playbook and route before designing",
 		promptGuidelines: [
-			"Use ground before you propose. Choose the reference route only when an approved design, decision or file already settles the work.",
+			"Use ground before you propose. Follow settled evidence with reference. Use decide with a reason for reversible work, question for one owner choice, and precedent for design review.",
 		],
 	},
 	checks: {
@@ -17,7 +21,7 @@ export const toolPrompts = {
 	propose: {
 		promptSnippet: "Propose the design for owner review or binding",
 		promptGuidelines: [
-			"Use propose when the design follows design-guide. Put builder details in its details field, not in the document.",
+			"Keep builder details separate. Use base and edits to revise. Request a private challenge only when an independent objection could change the decision.",
 		],
 	},
 	request_cancel: {
@@ -33,9 +37,9 @@ export const toolPrompts = {
 		],
 	},
 	route: {
-		promptSnippet: "Route a finding to build, park, drop or design",
+		promptSnippet: "Route a finding or record an in-scope decision at handover",
 		promptGuidelines: [
-			"Use route for every finding you own. Route with action design only when the approved design itself must change.",
+			"Use apply to record a consequential choice within the current design. Escalate with design only when the owner's intent does not settle it.",
 		],
 	},
 	assign: {

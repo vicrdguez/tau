@@ -1,5 +1,6 @@
 import { done, once } from "../agent.ts";
 import {
+	buildChecks,
 	checksPin,
 	parseChecks,
 	readChecks,
@@ -7,6 +8,7 @@ import {
 } from "../checks.ts";
 import type { Event } from "../machine.ts";
 import { options } from "../options.ts";
+import { Git } from "../repo/git.ts";
 import {
 	checkWorkerCheckout,
 	layout,
@@ -14,6 +16,7 @@ import {
 	readRepo,
 	type Worker,
 } from "../repo/index.ts";
+import { prove } from "../repo/integrate.ts";
 import { claimStart } from "../shell.ts";
 import { WorkDoc } from "../work.ts";
 import { type Input, type Job, job } from "./job.ts";
@@ -32,6 +35,7 @@ async function run(j: Job): Promise<Event | undefined> {
 				forBuild: true,
 			}),
 		);
+		const upstream = checksPin(repo).at;
 		let checks = await readChecks(nodeExec, repo);
 		const { runtime, ctx } = j;
 		let input: { file: string | null } | undefined;
@@ -67,6 +71,7 @@ async function run(j: Job): Promise<Event | undefined> {
 			repo = { ...repo, ...published };
 			checksAdded = { ids: checks.map(({ id }) => id) };
 		}
+		const plan = buildChecks(checks, w.extraChecks);
 		const branch = layout.buildBranch(id),
 			{ at: trunk } = checksPin(repo);
 		const r = await j.apply(repo, {
@@ -84,8 +89,8 @@ async function run(j: Job): Promise<Event | undefined> {
 				repo,
 				branch,
 				head: trunk,
-				trunk,
-				checks: checks.map((c) => ({ ...c, argv: [...c.argv] })),
+				trunk: repo.github ? upstream : trunk,
+				checks: plan,
 				coordinator,
 				receipts: null,
 				workers: {},
@@ -129,19 +134,50 @@ async function run(j: Job): Promise<Event | undefined> {
 	}
 	if (p.kind === "land") return land(j, b, p.run);
 	if (p.kind === "merge")
-		return { kind: "merged", id: p.id, result: await merge(j, b, p.worker) };
+		return { kind: "merged", id: p.id, result: await merge(j, b, p) };
 	if (p.kind === "verify") {
 		const receipts = b.receipts;
 		if (receipts?.sha !== b.head)
 			throw Error("No receipts on this build head.");
+		let reports = receipts.reports;
+		const pending = reports.filter((r) => r.reusedFrom);
+		if (pending.length) {
+			const target = {
+				kind: "checkout" as const,
+				key: j.key,
+				path: layout.integration(b.repo, id, j.key),
+				sha: b.head,
+			};
+			const fresh = await j.remember("full-checks", async () => {
+				const checks = pending.map((r) => {
+					const spec = b.checks.find((c) => c.id === r.id);
+					if (!spec) throw Error(`Missing check: ${r.id}`);
+					return spec;
+				});
+				const proof = await prove(
+					new Git(nodeExec, b.repo.commonDir),
+					b.repo,
+					target,
+					checks,
+				);
+				return proof.kind === "checked"
+					? { reports: proof.checks }
+					: { failure: JSON.stringify(proof) };
+			});
+			await j.remove(b.repo, target);
+			if (!fresh.reports) throw Error(fresh.failure);
+			const replacements = new Map(fresh.reports.map((r) => [r.id, r]));
+			reports = reports.map((r) => replacements.get(r.id) ?? r);
+		}
 		return {
 			kind: "verified",
 			run: p.run,
+			...(pending.length && { reports }),
 			...(await verifyCommit(j, b, {
 				scope: "full",
 				sha: b.head,
 				base: b.trunk,
-				reports: receipts.reports,
+				reports,
 			})),
 		};
 	}

@@ -200,6 +200,119 @@ async function setup(t: TestContext) {
 	};
 }
 
+test("a reasoned build and a resolved finding reach handover without a new design", async (t) => {
+	const s = await setup(t);
+	s.responses("coordinator");
+	await s.send(
+		s.desk,
+		"designer",
+		call("ground", {
+			name: "Edit the book",
+			playbook: "feature",
+			route: "decide",
+			reason: "Use native pagination to avoid a custom layout.",
+		}),
+		call("principle", { name: "laziness-protocol" }),
+		call("propose", {
+			document:
+				"Keep page breaks.\n\n## Principles that shaped this\n\n- `laziness-protocol` kept the native page counter.",
+			details: "Check internal line wrapping.",
+		}),
+	);
+	const b = await s.build();
+	const { coordinator } = b;
+	assert.equal((await s.work()).asked.design, undefined);
+	await s.send(
+		coordinator,
+		"coordinator",
+		file("Which header?"),
+		route(1, "design", "Need a header choice."),
+	);
+	await s.send(
+		s.desk,
+		"designer",
+		route(1, "apply", "Use the native header under the pagination rule."),
+	);
+	assert.match(await s.inbox(coordinator), /Use the native header/);
+	assert.equal((await s.work()).design.bindings.length, 1);
+	await s.send(coordinator, "coordinator", call("design"));
+	assert.match(
+		(await s.reply(coordinator, "design")).text,
+		/Use the native header/,
+	);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("assign", { task: "Change page one." }),
+	);
+	const tree = (await s.build()).workers.w1!.worktree!;
+	await writeFiles(tree.path, { book: "Revised\n" });
+	git(tree.path, "commit", "-am", "Edit");
+	s.responses("verifier", pass);
+	await s.send(coordinator, "coordinator", call("merge", { worker: "w1" }));
+	await s.send(coordinator, "coordinator", call("status"));
+	const status = (await s.reply(coordinator, "status")).text;
+	assert.match(status, /w1.*merged/i);
+	assert.match(status, /book/);
+	s.responses("verifier", pass);
+	await s.send(
+		coordinator,
+		"coordinator",
+		call("finish", { report: "One page revised." }),
+	);
+	const review = await s.basis(await s.opened("handover"));
+	assert.match(review, /Use native pagination/);
+	assert.match(
+		review,
+		/## Principles that shaped this[\s\S]*kept the native page counter/,
+	);
+	assert.doesNotMatch(review, /internal line wrapping/);
+	assert.match(review, /Use the native header/);
+	assert.match(review, /pull request/i);
+});
+
+test("a focused question preserves prior requirements, private guidance and owner notes", async (t) => {
+	const s = await setup(t);
+	const b = await s.begin();
+	const approved = (await s.work()).design.bindings.at(-1);
+	for (const alternative of [
+		{ route: "decide", reason: "Try something different" },
+		{ route: "reference", reference: `git:${b.head}:book` },
+	]) {
+		await s.send(
+			s.desk,
+			"designer",
+			call("ground", { name: "Edit", playbook: "feature", ...alternative }),
+		);
+		assert.equal((await s.reply(s.desk, "ground")).error, true);
+		assert.deepEqual((await s.work()).design.bindings.at(-1), approved);
+	}
+	await s.send(
+		s.desk,
+		"designer",
+		call("ground", {
+			name: "Edit the book",
+			playbook: "feature",
+			route: "question",
+		}),
+		call("propose", {
+			document: "Use a header instead of a footer?",
+			details: "Review the print view.",
+		}),
+	);
+	const d = await s.opened("design");
+	const body = await s.basis(d);
+	assert.match(body, /Use a header/);
+	assert.doesNotMatch(body, /Keep the first page|Review the print view/);
+	await s.answer(d, "approve", "Keep the date.");
+	await s.send(b.coordinator, "coordinator", call("design"));
+	const contract = (await s.reply(b.coordinator, "design")).text;
+	assert.match(contract, /Keep the first page/);
+	assert.match(contract, /Keep the date/);
+	assert.match(contract, /Use a header/);
+	assert.doesNotMatch(contract, /Review the print view/);
+});
+
 test("a burst of worker findings reaches only the coordinator and stays with its filer", async (t) => {
 	const s = await setup(t);
 	const { coordinator } = await s.begin();
@@ -266,7 +379,7 @@ test("the leads route their own findings and only the coordinator can escalate a
 		"coordinator",
 		route(1, "build", "Covered by Pages"),
 	);
-	assert.match(await s.inbox(coordinator), /First.*Covered by Pages/);
+	assert.equal(await s.inbox(coordinator), before[1]);
 	await s.send(
 		coordinator,
 		"coordinator",
@@ -584,7 +697,7 @@ test("a design change gates landing and hand-over accounts for the backlog befor
 		release.resolve();
 	}
 	await s.settle();
-	assert.match(await s.inbox(coordinator), /Still within Pages/);
+	assert.doesNotMatch(await s.inbox(coordinator), /Still within Pages/);
 	s.responses("verifier", pass);
 	await s.send(coordinator, "coordinator", finish);
 	const d = await s.opened("handover");

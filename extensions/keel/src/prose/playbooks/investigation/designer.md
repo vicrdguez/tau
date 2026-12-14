@@ -11,4 +11,4 @@ An investigation is read-only. It produces a cited explanation or a recommendati
 
 Run the `architect` playbook only when the investigation precedes a code change. If it does, Ground again with the `bug-fix` or `feature` playbook.
 
-**Reply:** the investigation output, proposed with `propose`. For an "are we sure?" question, give your real judgment with reasons. Push back if the premise is wrong.
+**Reply:** the cited answer. Do not call `propose` for a read-only request. For an "are we sure?" question, give your real judgment with reasons. Push back if the premise is wrong.

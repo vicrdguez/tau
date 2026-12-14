@@ -52,6 +52,49 @@ async function post(url: string, name: string, body: object, token?: string) {
 	return reply.result;
 }
 
+async function checkLiveOpen(
+	url: string,
+	target: { project: string; conversation: number },
+	token: string,
+	latest: number,
+) {
+	const stream = new AbortController();
+	try {
+		const response = await fetch(`${url}/v1/open`, {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${token}`,
+			},
+			body: JSON.stringify({ ...target, initialEntryLimit: 0 }),
+			signal: stream.signal,
+		});
+		assert.equal(response.status, 200, "live-only open");
+		assert.equal(response.headers.get("content-type"), "text/event-stream");
+		assert.ok(response.body);
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let frame = "";
+		while (!frame.includes("\n\n")) {
+			const { done, value } = await reader.read();
+			assert.ok(!done, "open ended before the initial frame");
+			frame += decoder.decode(value, { stream: true });
+		}
+		assert.ok(frame.startsWith("data: "));
+		const { ops } = JSON.parse(frame.slice(6, frame.indexOf("\n\n")));
+		assert.equal(ops[0][0], "r");
+		const initial = ops[0][1];
+		assert.equal(initial.before, latest);
+		assert.deepEqual(initial.entries, []);
+		assert.deepEqual(initial.docs["pi.agent"].model, {
+			provider: "faux",
+			modelId: "smoke",
+		});
+	} finally {
+		stream.abort();
+	}
+}
+
 async function check(
 	initial: "empty" | "writable" | "file" | "codemode" = "empty",
 ) {
@@ -109,47 +152,61 @@ async function check(
 				{ project, workdir: root, extensions: ["memory"] },
 				token,
 			);
+			const model = "faux/smoke";
 			const { conversation } = await post(
 				url,
 				"create",
-				{ project, model: "faux/smoke" },
+				{ project, model },
 				token,
 			);
+			const target = { project, conversation };
+			const thinkingLevel = "low";
+			await post(url, "setModel", { ...target, model, thinkingLevel }, token);
 			await post(
 				url,
 				"input",
 				{
-					project,
-					conversation,
+					...target,
 					text: "Run the smoke script",
 					requestId: "smoke",
 				},
 				token,
 			);
 			const deadline = Date.now() + 10_000;
+			let latest: number;
+			let usedTokens: number;
 			for (;;) {
-				const { items } = await post(
-					url,
-					"history",
-					{ project, conversation },
-					token,
-				);
+				const { items } = await post(url, "history", target, token);
 				type Message = {
 					role: string;
 					toolName?: string;
 					content?: { text?: string }[];
+					usage?: { totalTokens: number };
 				};
-				const memory = (items as { model?: Message[] }[])
-					.flatMap((item) => item.model ?? [])
-					.find(
-						(message) =>
-							message.role === "toolResult" &&
-							message.toolName === "memory_list",
-					);
-				if (memory && JSON.stringify(items).includes("codemode-smoke=42")) {
+				const messages = (items as { model?: Message[] }[]).flatMap(
+					(item) => item.model ?? [],
+				);
+				const memory = messages.find(
+					(message) =>
+						message.role === "toolResult" && message.toolName === "memory_list",
+				);
+				const final = messages.find(
+					(message) =>
+						message.role === "assistant" &&
+						message.content?.[0]?.text === "Done",
+				);
+				if (
+					final &&
+					memory &&
+					JSON.stringify(items).includes("codemode-smoke=42")
+				) {
 					const result = memory.content?.[0]?.text;
 					assert.ok(result);
 					assert.equal(JSON.parse(result).current, conversation);
+					assert.ok(final.usage && final.usage.totalTokens > 0);
+					usedTokens = final.usage.totalTokens;
+					latest = items[0].id;
+					assert.equal(typeof latest, "number");
 					break;
 				}
 				assert.ok(
@@ -161,6 +218,23 @@ async function check(
 			process.stdout.write(
 				"default conversation ran memory_list and codemode: codemode-smoke=42\n",
 			);
+			await checkLiveOpen(url, target, token, latest);
+			const { items } = await post(url, "conversations", { project }, token);
+			const summary = items.find(
+				(item: { conversation: number }) => item.conversation === conversation,
+			);
+			assert.ok(summary, "expected the scripted conversation in the list");
+			assert.equal(summary.model, model, "listed model assignment");
+			assert.equal(
+				summary.thinkingLevel,
+				thinkingLevel,
+				"listed thinking level",
+			);
+			assert.deepEqual(summary.contextUsage, {
+				windowTokens: 128_000, // Default window of the installed faux model.
+				usedTokens,
+				estimated: false,
+			});
 			return;
 		}
 		if (initial === "file") {

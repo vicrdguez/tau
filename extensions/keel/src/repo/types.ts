@@ -11,15 +11,23 @@ export type RepoInfo = Readonly<{
 	trunk: BranchName;
 	baseHead: Sha;
 	trunkHead: Sha | null;
+	github?: string;
 }>;
 
 /** Designer-written, replay-safe commands stored in the Mandate, never merge-time tool arguments. */
 export type Check = Readonly<{
 	id: string;
 	argv: readonly string[];
+	inputs?: string[];
 	timeoutMs: number;
 }>;
-export type CheckReport = Readonly<{ id: string; code: number; tail: string }>;
+export type CheckReport = Readonly<{
+	id: string;
+	code: number;
+	tail: string;
+	policy?: string;
+	reusedFrom?: Sha;
+}>;
 export type ProofChanges = Readonly<{
 	paths: readonly string[];
 	headChanged: boolean;
@@ -49,11 +57,14 @@ export type Integrate =
 	| Readonly<{
 			kind: "merge_item";
 			hold?: true;
+			pin?: Sha;
+			previous?: { sha: Sha; reports: readonly CheckReport[] };
 			key: string;
 			integration: string;
 			into: BranchName;
 			expected: Sha;
 			item: Sha;
+			companions?: readonly Sha[];
 			checks: readonly Check[];
 			message: string;
 	  }>
