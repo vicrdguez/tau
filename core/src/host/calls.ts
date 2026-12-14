@@ -1,3 +1,4 @@
+import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -10,12 +11,15 @@ import {
 	ConversationBusy,
 	type ConversationId,
 	ConversationIdle,
+	type ConversationWindow,
 	type Cursor,
 	configure,
 	DURABLE_TELEMETRY_SCHEMA,
 	type EntryId,
 	type EntryQuery,
 	LiveDoc,
+	type LiveState,
+	type ModelRef,
 	type ScanOrder,
 	StorageRequestError,
 	type SubmissionDraft,
@@ -192,13 +196,15 @@ function inConversation<T extends { project: string; conversation: number }, R>(
 			: run(host, device, input, conversation, open);
 	});
 }
+const resumeWindow = (
+	after: number | undefined,
+): ConversationWindow | undefined =>
+	after === undefined ? undefined : { from: (after + 1) as EntryId };
 const watchOf = async (
 	open: OpenProject,
 	conversation: Conversation,
-	after: number | undefined,
+	window: ConversationWindow | undefined,
 ): Promise<Outcome<WatchHandle<JsonValue>>> => {
-	const window =
-		after === undefined ? undefined : { from: (after + 1) as EntryId };
 	const watch =
 		conversation.id === open.log
 			? await conversation.watch(context, window)
@@ -217,6 +223,35 @@ const modelRefreshFailed = () =>
 const hasImageInput = (model: Model<Api> | undefined) =>
 	model?.input.includes("image") === true;
 const DEFAULT_LIMIT = 50;
+const SUMMARY_BATCH_SIZE = 100;
+
+function modelSummary(
+	models: Models,
+	assignment: ModelRef | undefined,
+	sample: LiveState["contextUsage"],
+) {
+	if (assignment === undefined) return {};
+	const { provider, modelId } = assignment;
+	const model = `${provider}/${modelId}`;
+	const windowTokens = models.getModel(provider, modelId)?.contextWindow;
+	if (
+		windowTokens === undefined ||
+		!Number.isSafeInteger(windowTokens) ||
+		windowTokens <= 0
+	)
+		return { model };
+	const valid =
+		sample?.model === model &&
+		Number.isSafeInteger(sample.tokens) &&
+		sample.tokens > 0 &&
+		typeof sample.estimated === "boolean";
+	return {
+		model,
+		contextUsage: valid
+			? { windowTokens, usedTokens: sample.tokens, estimated: sample.estimated }
+			: { windowTokens },
+	};
+}
 
 const project = str({ pattern: PROJECT });
 const requestIdSchema = str({
@@ -226,6 +261,15 @@ const requestIdSchema = str({
 const id = int({ minimum: 1 });
 const cursor = opt(str());
 const limit = opt(int({ minimum: 1 }));
+
+let historyTurn = Promise.resolve();
+function nextHistoryTurn(): Promise<void> {
+	// Chain only the yield; the store still owns session ordering.
+	historyTurn = historyTurn.then(
+		() => new Promise<void>((resolve) => setImmediate(resolve)),
+	);
+	return historyTurn;
+}
 
 // The one list of calls. HTTP routes and `unknown_call` both read its keys.
 export const calls: Readonly<Record<string, Call>> = {
@@ -415,7 +459,7 @@ export const calls: Readonly<Record<string, Call>> = {
 	),
 	conversations: unary(
 		obj({ project, cursor, limit }),
-		inProject(async (_host, _device, input, open) => {
+		inProject(async (host, _device, input, open) => {
 			const { harness } = open.store;
 			let position: Cursor | undefined;
 			if (input.cursor !== undefined) {
@@ -432,23 +476,33 @@ export const calls: Readonly<Record<string, Call>> = {
 					tx.scanConversations({}, input.limit ?? DEFAULT_LIMIT, position),
 				context,
 			);
+			const models = host.models();
 			const items = [];
 			for (const record of scanned.items) {
 				if (record.id === open.log) continue;
-				const [live, name] = await Promise.all([
+				// Yield between batches, not from the session line.
+				if (items.length > 0 && items.length % SUMMARY_BATCH_SIZE === 0)
+					await scheduler.yield();
+				const [live, name, agent] = await Promise.all([
 					harness.snapshot(LiveDoc, record.id, context),
 					conversationName(harness, record.id, context),
+					harness.snapshot(AgentDoc, record.id, context),
 				]);
+				const state =
+					live?.run !== undefined
+						? "running"
+						: live?.runFailure !== undefined
+							? "failed"
+							: "idle";
 				items.push({
 					conversation: record.id,
 					...(name === undefined ? {} : { name }),
 					...(record.owner === undefined ? {} : { owner: record.owner }),
-					state:
-						live?.run !== undefined
-							? "running"
-							: live?.runFailure !== undefined
-								? "failed"
-								: "idle",
+					state,
+					thinkingLevel: agent?.thinkingLevel,
+					runFailureReason:
+						state === "failed" ? live?.runFailure?.reason : undefined,
+					...modelSummary(models, agent?.model, live?.contextUsage),
 				});
 			}
 			const next =
@@ -480,9 +534,22 @@ export const calls: Readonly<Record<string, Call>> = {
 		}),
 	),
 	open: stream(
-		obj({ project, conversation: id, after: opt(int({ minimum: 0 })) }),
+		union([
+			obj({ project, conversation: id, after: opt(int({ minimum: 0 })) }),
+			obj({
+				project,
+				conversation: id,
+				initialEntryLimit: int({ minimum: 0, maximum: 100 }),
+			}),
+		]),
 		inConversation(false, (_host, _device, input, conversation, open) =>
-			watchOf(open, conversation, input.after),
+			watchOf(
+				open,
+				conversation,
+				"initialEntryLimit" in input
+					? { initial: input.initialEntryLimit }
+					: resumeWindow(input.after),
+			),
 		),
 	),
 	history: unary(
@@ -528,6 +595,7 @@ export const calls: Readonly<Record<string, Call>> = {
 					? { order: query.order as ScanOrder }
 					: {}),
 			};
+			await nextHistoryTurn();
 			const entries = await conversation.entries(
 				bounds,
 				input.limit ?? DEFAULT_LIMIT,
@@ -796,7 +864,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			const log = await open.store.harness.conversation(open.log, context);
 			if (log === undefined)
 				throw new Error(`${input.project} has lost its event log`);
-			return watchOf(open, log, input.after);
+			return watchOf(open, log, resumeWindow(input.after));
 		}),
 	),
 	telemetry: unary(obj({}), async (host) => ({

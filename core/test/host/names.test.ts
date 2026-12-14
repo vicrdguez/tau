@@ -12,7 +12,13 @@ test("another device renames an open conversation; list, deltas and a fresh open
 	const target = { project: "p", conversation };
 	const rows = async () =>
 		(await s.call("conversations", { project: "p" })).body.result.items;
-	assert.deepEqual(await rows(), [{ conversation, state: "idle" }]);
+	const summary = {
+		conversation,
+		state: "idle",
+		model: "faux/a",
+		contextUsage: { windowTokens: 128_000 },
+	};
+	assert.deepEqual(await rows(), [summary]);
 	const live = s.watch("open", target);
 	await live.until((w) => w.value !== undefined);
 	assert.equal("name" in live.value, false);
@@ -67,7 +73,7 @@ test("another device renames an open conversation; list, deltas and a fresh open
 	const applied = live.value;
 	live.close();
 	s = await s.restart();
-	assert.deepEqual(await rows(), [{ conversation, state: "idle", name }]);
+	assert.deepEqual(await rows(), [{ ...summary, name }]);
 	const fresh = s.watch("open", { ...target, after: 999 });
 	await fresh.until((w) => w.value !== undefined);
 	assert.deepEqual(fresh.value, applied);

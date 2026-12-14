@@ -1,0 +1,272 @@
+diff --git a/dist/harness/view.d.ts b/dist/harness/view.d.ts
+index a03f238a..8afe93ff 100644
+--- a/dist/harness/view.d.ts
++++ b/dist/harness/view.d.ts
+@@ -16,9 +16,9 @@ export type ConversationView = {
+     readonly docs: Readonly<Record<string, JsonObject>>;
+ };
+ /**
+- * Which entries a view's window holds (spec §9.3). The window holds between `min` and `max` entries: it starts with
+- * the newest `min` entries, takes appends, and once it would hold more than `max`, drops its oldest in one splice down
+- * to `min`. With `from`, it starts at `from` instead when at most `max` entries are at or after it.
++ * Which entries a view's window holds (spec §9.3). It starts with up to the newest `initial` entries and takes appends.
++ * Once it would hold more than `max`, it drops its oldest in one splice down to `min`. With `from`, it starts at `from`
++ * instead when at most `max` entries are at or after it.
+  */
+ export type ConversationWindow = {
+     /**
+@@ -31,6 +31,8 @@ export type ConversationWindow = {
+     readonly min?: number;
+     /** Default `2 * min`; an integer, at least `min`. */
+     readonly max?: number;
++    /** Newest entries for the first window when not resuming from `from`; an integer from 0 to `max`. Defaults to `min`. */
++    readonly initial?: number;
+ };
+ /** Receives each next revision of one observer's window, and the Session's close. */
+ export type ViewObserver = {
+diff --git a/dist/harness/view.js b/dist/harness/view.js
+index fac01410..1ccb4bd5 100644
+--- a/dist/harness/view.js
++++ b/dist/harness/view.js
+@@ -41,7 +41,10 @@ function resolveWindow(window) {
+     if (from !== undefined && !Number.isSafeInteger(from)) {
+         throw new RangeError(`Window from must be an entry ID, got ${from}`);
+     }
+-    return { from, min, max };
++    const initial = window?.initial ?? min;
++    if (!Number.isSafeInteger(initial) || initial < 0 || initial > max)
++        throw new RangeError("Window initial must be an integer from 0 to max");
++    return { from, min, max, initial };
+ }
+ /**
+  * The Harness's conversation view mounts: at most one per conversation, built on the Session line by its first
+@@ -165,32 +168,50 @@ function view(conversation, entries, before, docs) {
+ }
+ /**
+  * A new observer's window, read on the Session line with bounded scans: the entries from `from` when at most `max` are
+- * at or after it, otherwise the newest `min`, and the entry before them.
++ * at or after it, otherwise the newest `initial`, and the entry before them.
+  */
+ async function loadWindow(storage, conversationId, bounds, context) {
+-    const { from, min, max } = bounds;
++    const { from, initial, max } = bounds;
++    const scanEntries = storage.scanEntries.bind(storage);
++    if (storage.scanEntryIds !== undefined) {
++        // A descending scan finds both the window and its predecessor without
++        // hydrating either, even across a resume gap that exceeds max.
++        const ids = await scanUpTo(storage.scanEntryIds.bind(storage), { conversationId }, (from === undefined ? initial : max) + 1, context);
++        let count = Math.min(initial, ids.length);
++        if (from !== undefined) {
++            const older = ids.findIndex((id) => id < from);
++            if (older >= 0)
++                count = older;
++            else if (ids.length <= max)
++                count = ids.length;
++        }
++        const entries = count === 0
++            ? []
++            : await scanUpTo(scanEntries, { conversationId, minEntryId: ids[count - 1], maxEntryId: ids[0] }, count, context);
++        return { entries: entries.reverse(), before: ids[count] };
++    }
+     if (from !== undefined) {
+-        const since = await scanUpTo(storage, { conversationId, minEntryId: from, order: "ascending" }, max + 1, context);
++        const since = await scanUpTo(scanEntries, { conversationId, minEntryId: from, order: "ascending" }, max + 1, context);
+         if (since.length <= max) {
+             const query = { conversationId, maxEntryId: idFromNumber(from - 1) };
+-            const previous = (await storage.scanEntries(query, 1, undefined, context)).items[0];
++            const [previous] = await scanUpTo(scanEntries, query, 1, context);
+             return { entries: since, before: previous?.id };
+         }
+     }
+-    const newest = await scanUpTo(storage, { conversationId }, min + 1, context);
+-    const before = newest.length > min ? newest.pop().id : undefined;
++    const newest = await scanUpTo(scanEntries, { conversationId }, initial + 1, context);
++    const before = newest.length > initial ? newest.pop().id : undefined;
+     return { entries: newest.reverse(), before };
+ }
+-/** Up to `limit` entries of `query`, following cursors past short pages. */
+-async function scanUpTo(storage, query, limit, context) {
+-    const entries = [];
++/** Up to `limit` items of `query`, following cursors past short pages. */
++async function scanUpTo(scan, query, limit, context) {
++    const items = [];
+     let cursor;
+     do {
+-        const page = await storage.scanEntries(query, Math.min(SCAN_PAGE_SIZE, limit - entries.length), cursor, context);
+-        entries.push(...page.items);
++        const page = await scan(query, Math.min(SCAN_PAGE_SIZE, limit - items.length), cursor, context);
++        items.push(...page.items);
+         cursor = page.next;
+-    } while (cursor !== undefined && entries.length < limit);
+-    return entries;
++    } while (cursor !== undefined && items.length < limit);
++    return items;
+ }
+ /**
+  * Derive the mount's operations from one publication and hand each observer the next revision of its window; one that
+diff --git a/dist/session/cached-storage.d.ts b/dist/session/cached-storage.d.ts
+index 54f906bc..6f33cf38 100644
+--- a/dist/session/cached-storage.d.ts
++++ b/dist/session/cached-storage.d.ts
+@@ -44,6 +44,7 @@ export declare class CachedStorage implements Storage {
+         readonly head: EntryId;
+     }) | undefined>;
+     scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
++    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
+     task(id: TaskId, context: Context): Promise<AnyTaskRecord | undefined>;
+     scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<AnyTaskRecord, Cursor>>;
+     /** Cached as written only: this process writes every submission it settles, and a read one is usually settled. */
+diff --git a/dist/session/cached-storage.js b/dist/session/cached-storage.js
+index 90d13356..3374858e 100644
+--- a/dist/session/cached-storage.js
++++ b/dist/session/cached-storage.js
+@@ -33,6 +33,8 @@ export class CachedStorage {
+     #reads = new Map();
+     constructor(storage) {
+         this.#storage = storage;
++        if (storage.scanEntryIds)
++            this.scanEntryIds = (query, limit, cursor, context) => storage.scanEntryIds(query, limit, cursor, context);
+     }
+     /** The backend's own scope for a publication (`Storage.publishing`), when it has one. */
+     get publishing() {
+diff --git a/dist/session/keys.d.ts b/dist/session/keys.d.ts
+index 048f2ba7..8e8221b7 100644
+--- a/dist/session/keys.d.ts
++++ b/dist/session/keys.d.ts
+@@ -55,6 +55,7 @@ export declare class GatedStorage implements Storage {
+         readonly head: EntryId;
+     }) | undefined>;
+     scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
++    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
+     task(id: TaskId, context: Context): Promise<TaskRecord<JsonValue, JsonValue, JsonValue> | undefined>;
+     scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<TaskRecord<JsonValue, JsonValue, JsonValue>, Cursor>>;
+     submission(id: SubmissionId, context: Context): Promise<SubmissionRecord | undefined>;
+diff --git a/dist/session/keys.js b/dist/session/keys.js
+index 9e13d1e9..8e35104d 100644
+--- a/dist/session/keys.js
++++ b/dist/session/keys.js
+@@ -89,6 +89,8 @@ export class GatedStorage {
+     constructor(storage, touch) {
+         this.#storage = storage;
+         this.#touch = touch;
++        if (storage.scanEntryIds)
++            this.scanEntryIds = (query, limit, cursor, context) => this.#afterEntries(query.conversationId, () => storage.scanEntryIds(query, limit, cursor, context));
+     }
+     commit(batches, receive, context) {
+         return this.#storage.commit(batches, receive, context);
+diff --git a/dist/session/session.js b/dist/session/session.js
+index 91679483..7a997d78 100644
+--- a/dist/session/session.js
++++ b/dist/session/session.js
+@@ -1586,6 +1586,8 @@ class GuardedStorage {
+     constructor(storage, latch) {
+         this.#storage = storage;
+         this.#latch = latch;
++        if (storage.scanEntryIds)
++            this.scanEntryIds = (query, limit, cursor, context) => this.#call(context, () => storage.scanEntryIds(query, limit, cursor, context));
+     }
+     /** The backend's own scope for a publication (`Storage.publishing`), when it has one; not a call to guard. */
+     get publishing() {
+diff --git a/dist/storage/sqlite/storage.d.ts b/dist/storage/sqlite/storage.d.ts
+index e08d2f72..24678bf5 100644
+--- a/dist/storage/sqlite/storage.d.ts
++++ b/dist/storage/sqlite/storage.d.ts
+@@ -55,11 +55,14 @@ export declare class SqliteStorage implements Storage {
+         readonly head: EntryId;
+     }) | undefined>;
+     scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<EntryRecord, Cursor>>;
++    scanEntryIds(query: EntryQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<EntryId, Cursor>>;
+     private readEntry;
+     private readLatestHeadMarker;
+     private readEntries;
++    private readEntryIds;
++    private readEntryKeys;
+     /** Oldest first: the fork chain's segments from the root conversation forward, each up to its fork point. */
+-    private readEntriesAscending;
++    private readEntryKeysAscending;
+     task(id: TaskId, _context: Context): Promise<StoredTask | undefined>;
+     scanTasks(query: TaskQuery, limit: number, cursor: Cursor | undefined, _context: Context): Promise<Page<StoredTask, Cursor>>;
+     submission(id: SubmissionId, _context: Context): Promise<SubmissionRecord | undefined>;
+diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
+index 047a2a4e..9bc95803 100644
+--- a/dist/storage/sqlite/storage.js
++++ b/dist/storage/sqlite/storage.js
+@@ -7,6 +7,7 @@ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./c
+ import { applySqliteMigrationsForSchema } from "./migrations.js";
+ import { addressParts, isCurrentOnly, parseJson, scopeColumns } from "./rows.js";
+ import { createSqliteSchema } from "./schema.js";
++import { readRows } from "./statements.js";
+ const cursorId = (cursor) => {
+     const after = cursor?.after;
+     if (after === undefined)
+@@ -255,10 +256,25 @@ export class SqliteStorage {
+             conversation = (await this.readConversation(conversation.parent.conversationId));
+         }
+     }
++    scanEntryIds(query, limit, cursor, _context) {
++        return this.admitRead(() => this.readEntryIds(query, limit, cursor));
++    }
+     async readEntries(query, limit, cursor) {
++        const page = await this.readEntryIds(query, limit, cursor);
++        // Entry records are immutable. Reuse the ID scan's fork visibility and
++        // ordering, leaving the lookahead on the covering index.
++        const rows = await readRows(this.db, `SELECT id, record FROM ${this.schema.tables.entries} WHERE id IN (SELECT value FROM json_each(?))`, page.items);
++        const records = new Map(rows.map(row => [row.id, row.record]));
++        return { ...page, items: page.items.map(id => parseJson(records.get(id))) };
++    }
++    async readEntryIds(query, limit, cursor) {
++        const result = await this.readEntryKeys(query, limit, cursor);
++        return { ...result, items: result.items.map(row => row.id) };
++    }
++    async readEntryKeys(query, limit, cursor) {
+         const { order, after } = scanStart(query.order, cursor, "descending");
+         if (order === "ascending")
+-            return this.readEntriesAscending(query, limit, after);
++            return this.readEntryKeysAscending(query, limit, after);
+         let conversation = await this.readConversation(query.conversationId);
+         if (conversation === undefined)
+             throw new StorageRequestError(`Unknown conversation: ${query.conversationId}`);
+@@ -278,8 +294,8 @@ export class SqliteStorage {
+                 params.push(upper);
+             }
+             params.push(limit + 1 - values.length);
+-            const rows = await this.db.all(`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id DESC ${BOUND_LIMIT}`, ...params);
+-            values.push(...rows.map((row) => parseJson(row.record)));
++            const rows = await this.db.all(`SELECT id FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id DESC ${BOUND_LIMIT}`, ...params);
++            values.push(...rows);
+             if (values.length > limit || conversation.parent === undefined)
+                 break;
+             upper = upper === undefined ? conversation.parent.at : Math.min(upper, conversation.parent.at);
+@@ -290,7 +306,7 @@ export class SqliteStorage {
+         return page(values, limit, "descending");
+     }
+     /** Oldest first: the fork chain's segments from the root conversation forward, each up to its fork point. */
+-    async readEntriesAscending(query, limit, after) {
++    async readEntryKeysAscending(query, limit, after) {
+         const segments = [];
+         let conversation = await this.readConversation(query.conversationId);
+         if (conversation === undefined)
+@@ -321,8 +337,8 @@ export class SqliteStorage {
+                 params.push(segment.upper);
+             }
+             params.push(limit + 1 - values.length);
+-            const rows = await this.db.all(`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id ASC ${BOUND_LIMIT}`, ...params);
+-            values.push(...rows.map((row) => parseJson(row.record)));
++            const rows = await this.db.all(`SELECT id FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id ASC ${BOUND_LIMIT}`, ...params);
++            values.push(...rows);
+             if (values.length > limit)
+                 break;
+         }
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index d8435c74..85e08e24 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -1224,6 +1224,8 @@ export interface Storage {
+     }) | undefined>;
+     /** Scan the inclusive visible range in `query.order` (default descending), returning at most `limit` entries. */
+     scanEntries(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryRecord, Cursor>>;
++    /** When supported, the same visible range, order and cursor as scanEntries, without reading entry payloads. */
++    scanEntryIds?(query: EntryQuery, limit: number, cursor: Cursor | undefined, context: Context): Promise<Page<EntryId, Cursor>>;
+     /** Look up the latest complete record for one task. */
+     task(id: TaskId, context: Context): Promise<TaskRecord<JsonValue, JsonValue, JsonValue> | undefined>;
+     /** Scan task records matching every supplied filter in `query.order` (default ascending) by ID. */

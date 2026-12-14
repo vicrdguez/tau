@@ -3,12 +3,21 @@ import type {
 	RequestListener,
 	ServerResponse,
 } from "node:http";
+import { promisify } from "node:util";
+import { constants, gzip } from "node:zlib";
 import { compile, obj, str } from "@earendil-works/pi-schema";
 import { type Call, calls, type Host } from "./calls.js";
 import { type Outcome, refuse, statusOf } from "./refusals.js";
 import { pipe } from "./streams.js";
 
 const BODY_LIMIT = 1024 * 1024;
+const GZIP_THRESHOLD = 8 * 1024;
+const compress = promisify(gzip);
+const JSON_HEADERS = {
+	"Content-Type": "application/json",
+	"Cache-Control": "no-store",
+	"Tau-Protocol": "1",
+};
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
 const checkPair = compile(obj({ code: str() }));
 type Unknown = {
@@ -22,12 +31,42 @@ function reply(response: ServerResponse, body: Outcome<unknown> | Unknown) {
 			: "refused" in body
 				? statusOf[body.refused.code]
 				: 500;
-	response.writeHead(status, {
-		"Content-Type": "application/json",
-		"Cache-Control": "no-store",
-		"Tau-Protocol": "1",
-	});
+	response.writeHead(status, JSON_HEADERS);
 	response.end(JSON.stringify(body));
+}
+
+function acceptsGzip(header: string | undefined): boolean {
+	let accepted = false;
+	for (const item of header?.split(",") ?? []) {
+		const match =
+			/^[ \t]*gzip(?:[ \t]*;[ \t]*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?[ \t]*$/i.exec(
+				item,
+			);
+		if (match === null) continue;
+		// An explicit refusal wins even if gzip appears more than once.
+		if (match[1] !== undefined && Number(match[1]) === 0) return false;
+		accepted = true;
+	}
+	return accepted;
+}
+
+async function replyMetadata(
+	response: ServerResponse,
+	body: { result: unknown },
+	acceptEncoding: string | undefined,
+) {
+	const json = JSON.stringify(body);
+	const large = Buffer.byteLength(json) >= GZIP_THRESHOLD;
+	const encoded =
+		large && acceptsGzip(acceptEncoding)
+			? await compress(json, { level: constants.Z_BEST_SPEED })
+			: undefined;
+	response.writeHead(200, {
+		...JSON_HEADERS,
+		...(large ? { Vary: "Accept-Encoding" } : {}),
+		...(encoded === undefined ? {} : { "Content-Encoding": "gzip" }),
+	});
+	response.end(encoded ?? json);
 }
 
 const hostname = (value: string) => value.replace(/:\d+$/, "").toLowerCase();
@@ -129,8 +168,13 @@ export function handler(
 			name === "putAttachment" ? 24 * BODY_LIMIT : BODY_LIMIT,
 		);
 		if ("refused" in body) return reply(response, body);
-		if (!call.stream)
-			return reply(response, await call.dispatch(host, device, body.result));
+		if (!call.stream) {
+			const outcome = await call.dispatch(host, device, body.result);
+			return (name === "conversations" || name === "models") &&
+				"result" in outcome
+				? replyMetadata(response, outcome, request.headers["accept-encoding"])
+				: reply(response, outcome);
+		}
 		const opened = await call.dispatch(host, device, body.result);
 		if ("refused" in opened) return reply(response, opened);
 		if (

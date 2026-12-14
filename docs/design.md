@@ -48,6 +48,12 @@ A bare conversation must be able to select an installed Claude Code model on the
 
 Admit the [chat provider export](extensions.md#add-a-model-provider) for this requirement even with Claude Code as its only user. Model selection uses the existing client protocol. The extension owns authentication, inference, and model mapping. This exception does not cover other provider operations or change the rules for other additions.
 
+### Conversation loading
+
+A large tool result in a bare conversation can delay the first live frame. A client that knows no extension needs to see the assigned model, run outcome, and context usage without opening a stream for every conversation. An extension cannot change the host's list reply or the initial watch window. The host owns [conversation summaries](host.md#conversation-summaries) and the [initial window option](protocol.md#conversation-windows). It yields during large lists and starts concurrent history reads on separate event-loop turns.
+
+Stock pi-durable 1.10.0 lacks a separate initial limit and a persisted model-context sample. It can load entry payloads that the watch discards. The [guarded patches](../nix/README.md#pi-durable-patches) keep window selection and history reads in Pi's storage path. Pi records context at model calls and invalidates the sample when context is rewritten. Tau adds no separate transcript reader, extra watches, cache, or schema migration.
+
 ## Admission of a helper
 
 A proposal for a helper exported to extension authors must name its call sites and meet four checks:
