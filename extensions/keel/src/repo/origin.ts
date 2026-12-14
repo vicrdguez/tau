@@ -42,8 +42,8 @@ export async function origin(
 	if (repo.github && name !== repo.github)
 		throw Error("The GitHub origin changed during the build.");
 	const ref = `refs/heads/${repo.trunk}`;
-	async function heads() {
-		const base = `refs/heads/${repo.base}`;
+	const base = `refs/heads/${repo.base}`;
+	async function listHeads() {
 		const listing = success(
 			await run("git", "ls-remote", "--refs", "origin", base, ref),
 		);
@@ -57,9 +57,14 @@ export async function origin(
 					return [branch, oid(sha!) as Sha];
 				}),
 		);
-		const baseHead = refs.get(base);
+		return {
+			baseHead: refs.get(base) ?? null,
+			trunkHead: refs.get(ref) ?? null,
+		};
+	}
+	async function heads() {
+		const { baseHead, trunkHead } = await listHeads();
 		if (!baseHead) throw Error(`Missing origin/${repo.base}.`);
-		const trunkHead = refs.get(ref) ?? null;
 		// Fetch the advertised objects without sharing FETCH_HEAD or moving local branches.
 		success(
 			await run(
@@ -76,7 +81,26 @@ export async function origin(
 		);
 		return { baseHead, trunkHead };
 	}
-	return { github: name, run, heads, ref };
+	async function verifyHeads(expected: { baseHead: Sha; trunkHead: Sha }) {
+		const { baseHead, trunkHead } = await listHeads().catch(
+			(error: unknown) => {
+				throw Error(
+					`Could not read origin refs: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			},
+		);
+		for (const [branch, actual, want] of [
+			[repo.trunk, trunkHead, expected.trunkHead],
+			[repo.base, baseHead, expected.baseHead],
+		] as const) {
+			if (!actual) throw Error(`Missing origin/${branch}.`);
+			if (actual !== want)
+				throw Error(
+					`origin/${branch} moved (expected ${want}, found ${actual}).`,
+				);
+		}
+	}
+	return { github: name, run, heads, ref, verifyHeads };
 }
 
 export async function conflicts(g: Git, base: Sha, head: Sha) {

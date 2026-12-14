@@ -83,14 +83,7 @@ export async function publishHandover(
 			(await conflicts(g, baseHead, head)) !== null
 		)
 			throw Error(`origin/${repo.trunk} conflicts with origin/${repo.base}.`);
-		const url = await promotion(
-			g,
-			remote.github,
-			repo,
-			baseHead,
-			head,
-			remote.run,
-		);
+		const url = await promotion(g, repo, baseHead, head, remote);
 		return {
 			kind: "published",
 			sha,

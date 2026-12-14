@@ -122,6 +122,8 @@ Acceptance authorizes one commit. If another change reaches trunk first, Keel in
 
 Keel opens or updates one pull request from `trunk` into `main`. Each acceptance replaces the PR body with a table of pending first-parent commits, links to their diffs and line counts. Merge when you want to promote all pending changes. Use a merge commit and keep the trunk branch so Git can identify which handoffs reached main. The next acceptance starts a new PR. Keel does not monitor the PR or merge it.
 
+Keel identifies the open PR by its same-repository branch pair and validated URL, not GitHub's reported head commit. After lookup and immediately before each create or edit, Keel checks both origin refs against the exact trunk and base used for the changelog. This is a point-in-time Git check, not an atomic operation with GitHub. If either ref moved, is missing or cannot be read, Keel skips the PR write. If a create fails but lookup finds the PR, Keel checks the refs again and refreshes the body before reporting success.
+
 The server needs Git read and push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. A failed PR update does not undo a successful push. The close event and `status` report the PR URL or error.
 
 The [Nix-managed macOS LaunchAgent](../../nix/README.md#run-tau-directly-from-a-flake) appends a pinned `gh` to the server's PATH without overriding commands already on it. It does not change GitHub authentication. After updating the checkout, rerun `nix run .#install-launchagent` when it is safe to restart Tau. For other deployments, put `gh` on the server's PATH yourself.
