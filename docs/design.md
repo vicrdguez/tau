@@ -60,6 +60,14 @@ Design #30331 admits the optional [`projectActivity`](protocol.md#project-activi
 
 Tau owns one lightweight commit observer per project, independent of device count. It sends stamps, not project contents. The host coalesces updates outside the commit callback without scanning stores or running client code in the callback. The existing calls remain authoritative. This adds no durable index, host poller, or workflow knowledge. Neither this admission nor compact reads relaxes the general admission rules.
 
+### Published decision detail
+
+Design #45693 uses the client exception for [decision publication](primitives.md#publication). In a Keel review experiment, a one-word edit left the saved proposal intact but the decision reply showed only the changed section. Keel can publish complete text on its own. A client that knows no workflow still needs to identify the proposal and its predecessor in that exact review.
+
+An extension-only experiment put publication fields on a W1 basis entry. Pi-durable 1.10.0 preserved the fields as entry data but provides no decision-detail contract. Tau returned only the decision record and basis text. Exposing arbitrary entry data would also attach the same evidence to every decision that uses the entry.
+
+The store owns an optional, immutable value per decision. The host returns it with the exact basis in the existing authenticated detail call. Publishers own the document and what counts as a revision. This adds no history store, migration, or workflow dependency and does not change the admission rules.
+
 ### Permanent chat and durable starts
 
 A client that knows no workflow needs one stable [server chat address](protocol.md#server-chat) and a separate model setting. Pi supplies a durable root, tasks, and request IDs within a store. It does not resolve Tau projects or workflow entries. An extension tried against two projects created work in its own store instead of the named destination. Only the host can use another live store without giving the model a paired device's credentials.

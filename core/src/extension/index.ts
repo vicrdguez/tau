@@ -24,6 +24,7 @@ export type {
 	AttachmentRef,
 	Decision,
 	DecisionId,
+	DecisionPublication,
 	DeviceId,
 	EventData,
 } from "../store/types.js";

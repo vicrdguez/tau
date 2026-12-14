@@ -515,7 +515,7 @@ test("only the owner can start a parked item, even from a different desk", async
 	const review = await s.basis(design);
 	assert.equal(
 		review.split("\n").filter(Boolean)[1],
-		`Started from parked item 1 at the owner's request, filed by the designer of "Edit the book" (#${s.desk}).`,
+		`> Started from parked item 1 at the owner's request, filed by the designer of "Edit the book" (#${s.desk}).`,
 	);
 	await s.send(spawned[0]!.id, "designer", call("request_cancel"));
 	await s.answer(await s.opened("cancel", spawned[0]!.id), "cancel");

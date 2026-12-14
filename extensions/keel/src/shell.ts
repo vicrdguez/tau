@@ -36,11 +36,12 @@ import { deferredProposal, type Event, mergeMembers, step } from "./machine.ts";
 import {
 	buildDocument,
 	buildStatus,
+	composeReview,
 	designChanges,
 	designPrinciples,
+	type RenderedBasis,
 	renderBasis,
 	renderMessage,
-	reviewText,
 } from "./messages.ts";
 import {
 	choosingKind,
@@ -72,6 +73,7 @@ import {
 	routeActions,
 	SeatDoc,
 	TaskEntry,
+	type Work,
 	WorkDoc,
 	type WorkId,
 } from "./work.ts";
@@ -488,34 +490,31 @@ export async function publish(
 		...(details !== undefined && { details }),
 	};
 	const route = work.design.route?.route;
-	const delta =
-		work.design.pending?.at === "resolve"
-			? undefined
-			: edits
-					?.map(
-						({ before, after }) =>
-							`Before\n\n${before}\n\nAfter\n\n${after || "(removed)"}`,
-					)
-					.join("\n\n");
 	// Read prior decisions and any origin filing before the first transcript write.
-	const basis =
-		route === "reference" || route === "decide"
-			? [
-					await designChanges(
-						tx,
-						work.design.bindings.at(-1)?.document,
-						proposal,
-					),
-					buildDocument(proposal),
-				]
-					.filter(Boolean)
-					.join("\n\n")
-			: await reviewText(tx, id, work, proposal, {
+	let review: (RenderedBasis & { name: string }) | undefined;
+	let bindingText: string | undefined;
+	if (!challenge) {
+		if (route === "reference" || route === "decide") {
+			bindingText = [
+				await designChanges(
+					tx,
+					work.design.bindings.at(-1)?.document,
+					proposal,
+				),
+				buildDocument(proposal),
+			]
+				.filter(Boolean)
+				.join("\n\n");
+		} else if (route === "question" || route === "precedent") {
+			const name = (await conversationName(tx, id)) ?? "";
+			review = {
+				name,
+				...(await composeReview(tx, id, work, name, proposal, {
 					...(resolution && { resolution }),
-					...(delta !== undefined && {
-						delta: delta && placeFigures(delta, figures),
-					}),
-				});
+				})),
+			};
+		}
+	}
 	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,
@@ -524,12 +523,13 @@ export async function publish(
 			kind: "propose",
 			document: entry.id,
 			stamp,
-			text: basis,
+			...(bindingText !== undefined && { text: bindingText }),
 			...(challenge && { challenge }),
 			...(resolution && { resolution }),
 		},
 		now,
 		current,
+		review,
 	);
 }
 export async function transition(
@@ -538,9 +538,10 @@ export async function transition(
 	event: Event,
 	now: number,
 	stamp: number | null = null,
+	preparedReview?: RenderedBasis & { name: string },
 ) {
 	const doc = await tx.doc(WorkDoc, id);
-	const before = JSON.parse(JSON.stringify(doc));
+	const before: Work = JSON.parse(JSON.stringify(doc));
 	let running: ConversationId | null = null;
 	if ("worker" in event && event.worker !== undefined) {
 		const b = "build" in doc.delivery && doc.delivery.build;
@@ -566,8 +567,19 @@ export async function transition(
 	if ("refused" in result) throw new Refused(result.refused);
 	if (result.work === before) return;
 	const { work, actions } = result;
+	// Tau can record an answer before Keel's continuation consumes asked.design.
+	const replacing = before.asked.design;
+	if (
+		replacing &&
+		!work.asked.design &&
+		(event.kind === "propose" || event.kind === "routed") &&
+		(await decision(tx, replacing))?.status !== "open"
+	)
+		throw new Refused(
+			"The review is no longer open. Wait for the owner's answer to be processed.",
+		);
 	if (event.kind === "ground") await setConversationName(tx, id, event.name);
-	work.name = (await conversationName(tx, id)) ?? "";
+	work.name = preparedReview?.name ?? (await conversationName(tx, id)) ?? "";
 	const place = background(id);
 
 	// Park open items before rendering the hand-over basis.
@@ -591,11 +603,22 @@ export async function transition(
 						: undefined;
 				return { ...a, text: await renderMessage(tx, id, work, a), tauReplyTo };
 			}
-			if (a.do === "ask")
-				return {
-					...a,
-					...(await renderBasis(tx, id, work, a.basis)),
-				};
+			if (a.do === "ask") {
+				const b = a.basis;
+				const rendered =
+					b.kind === "design"
+						? (preparedReview ??
+							(await composeReview(
+								tx,
+								id,
+								before,
+								work.name,
+								(await tx.entry(DocumentEntry, b.proposal))!.data,
+								b.reopened ? { reopened: true } : {},
+							)))
+						: await renderBasis(tx, id, work, b);
+				return { ...a, ...rendered };
+			}
 			if (a.do === "take_parked") {
 				const row = await itemAt(tx, a.item);
 				return {
@@ -640,9 +663,14 @@ export async function transition(
 					choices: a.choices,
 					then: answer,
 					requestedAt: now,
+					...(a.publication && { publication: a.publication }),
 				});
 				doc.asked[a.key] = asked;
-				if (a.key === "design") doc.lastReview = asked;
+				if (a.key === "design") {
+					doc.lastReview = asked;
+					if (doc.design.route?.route === "precedent")
+						doc.designHead = { decision: asked, basis: basis.id };
+				}
 				break;
 			}
 			case "withdraw":
@@ -948,6 +976,7 @@ export async function recordGuidance(
 }
 export async function adopt(tx: Tx, id: WorkId, cwd: string, now: number) {
 	const doc = await tx.doc(WorkDoc, id);
+	if (!doc.root) doc.designHead = null;
 	doc.root = cwd;
 	doc.started = now;
 	Object.assign(await tx.doc(SeatDoc, id), {

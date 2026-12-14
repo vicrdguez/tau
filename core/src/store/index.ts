@@ -9,6 +9,7 @@ export type {
 	AttachmentRef,
 	Decision,
 	DecisionId,
+	DecisionPublication,
 	DeviceId,
 	EventData,
 } from "./types.js";

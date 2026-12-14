@@ -1,0 +1,9 @@
+# Published design review failure cases
+
+- An edit, an unchanged resubmission or a details-only change opens a fragment instead of the whole saved proposal. Context repeats a heading or a passage, or contains CRLF, bare CR, blank lines, a list or an open fence; it must remain quoted and cannot shift or swallow the UTF-16 body span. Preserve the title, checks, guidance, summary, resolution and builder word count outside the body; never publish private material.
+- Owner notes on a Unicode passage or on a legacy `Before` fragment refer to the actual issued basis, not to the saved proposal. Legacy text stays untouched. Approval binds the saved revision, not its decorated basis.
+- A reopen appends the saved illustrated body with original alt text and attachment ID, even after restart and file deletion. It points to the last publication, retains deferral notes and does not capture again.
+- First publication certifies no predecessor only for new work. An old approved precedent can be linked with an exact binding/decision match and no intervening round. An unknown predecessor omits proof once; the next review links to the newly remembered pair, without rewriting the gap.
+- Supersession, scope take and declined amendments must not reset the head to the approved binding or lose it when rounds clear. Revised, approved, deferred and reopened questions never enter history, even when they consume display numbers. Private challenges, direct bindings and cancellation also cannot advance it.
+- If the owner answers before a replacement or scope take can commit, refuse that change and let the queued continuation handle the original answer. An open review may still be replaced, and stale answers cannot bind it.
+- A failed edit, failed capture or a replayed tool receipt cannot append a proposal or advance the published chain. A subsequent successful request links to the correct prior exact decision and basis.

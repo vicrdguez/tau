@@ -1,4 +1,9 @@
-import { conversationName, type DecisionId, decision } from "tau";
+import {
+	conversationName,
+	type DecisionId,
+	type DecisionPublication,
+	decision,
+} from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
 import { addedChecks, parseChecks } from "./checks.ts";
@@ -27,6 +32,11 @@ import {
 } from "./work.ts";
 
 type Basis = Extract<Action, { do: "ask" }>["basis"];
+export type RenderedBasis = {
+	title: string;
+	text: string;
+	publication?: DecisionPublication;
+};
 type Tell = Extract<Action, { do: "tell" }>;
 function* documentLines(text: string) {
 	let fence = "";
@@ -125,8 +135,6 @@ export async function feedback(tx: Tx, id: DecisionId) {
 }
 const reviewNumber = (id: DecisionId | null | undefined) =>
 	id ? Number(id.slice(id.lastIndexOf("#") + 1)) : 0;
-const reviewTitle = (w: Work, name: string) =>
-	`${name} · ${w.design.route?.route === "question" ? "decision" : "review"} ${reviewNumber(w.lastReview) + 1}`;
 const list = new Intl.ListFormat("en");
 function reviewGuidance(w: Work) {
 	const reads = w.guidance.filter((g) => g.role === "designer");
@@ -179,17 +187,39 @@ async function arenaSummary(tx: Tx, w: Work) {
 	);
 	return lines.length ? ["Arenas", ...lines].join("\n") : "";
 }
-export async function reviewText(
+async function previousPublication(tx: Tx, id: WorkId, w: Work) {
+	if (w.designHead !== undefined) return w.designHead;
+	// Legacy work only proves a predecessor through its last approved precedent.
+	const binding = bound(w.design);
+	if (
+		binding?.route !== "precedent" ||
+		!binding.decision ||
+		w.lastReview !== binding.decision ||
+		w.design.rounds.length
+	)
+		return undefined;
+	const d = await decision(tx, binding.decision);
+	if (
+		d?.status !== "answered" ||
+		d.choice !== "approve" ||
+		d.id !== binding.decision ||
+		d.subject !== `keel:${id}:design` ||
+		d.conversation !== id
+	)
+		return undefined;
+	const basis = await tx.entry(BasisEntry, d.basis);
+	if (basis?.conversationId === id) return { decision: d.id, basis: d.basis };
+}
+
+const quote = (text: string) => `> ${text.replace(/\r\n|\r|\n/g, "$&> ")}`;
+export async function composeReview(
 	tx: Tx,
 	work: WorkId,
 	w: Work,
+	name: string,
 	proposal: Proposal,
-	{
-		resolution,
-		delta,
-		reopened,
-	}: { resolution?: string; delta?: string; reopened?: true } = {},
-) {
+	{ resolution, reopened }: { resolution?: string; reopened?: true } = {},
+): Promise<RenderedBasis> {
 	const last = w.design.rounds.at(-1),
 		pending = w.design.pending;
 	const prior =
@@ -197,18 +227,21 @@ export async function reviewText(
 			? { proposal: pending.proposal, decision: w.asked.design }
 			: last;
 	const binding = bound(w.design),
-		previous = prior?.proposal ?? binding?.document,
+		previousProposal = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
 	const question = w.design.route?.route === "question";
 	const changes =
-		!question && !reopened && (await designChanges(tx, previous, proposal));
+		!question &&
+		!reopened &&
+		(await designChanges(tx, previousProposal, proposal));
 	const notes = (!question || prior) && id && (await feedback(tx, id));
 	const checks =
 		w.delivery.at === "unbuilt" && w.checksFile !== undefined
 			? parseChecks(w.checksFile)
 			: undefined;
-	return [
-		`# ${reviewTitle(w, await workTitle(tx, work))}`,
+	const number = reviewNumber(w.lastReview) + 1;
+	const title = `${name || "Work"} · ${question ? "decision" : "review"} ${number}`;
+	const context = [
 		reopened &&
 			"Reopened from the backlog. This is the complete saved revision.",
 		w.checksAdded
@@ -224,29 +257,38 @@ export async function reviewText(
 		changes,
 		notes && `${reopened ? "Owner's deferral notes" : "Owner notes"}\n${notes}`,
 		resolution && `Challenge resolved\n${resolution}`,
-		delta ?? proposal.text,
 		proposal.details &&
 			`Builder details (${proposal.details.trim().split(/\s+/).length} words) go to the build with this design.`,
-	]
-		.filter(Boolean)
-		.join("\n\n");
+	];
+	let text = `# ${title}\n\n`;
+	for (const block of context) if (block) text += `${quote(block)}\n\n`;
+	const start = text.length;
+	text += proposal.text;
+	const previous =
+		w.design.route?.route === "precedent"
+			? await previousPublication(tx, work, w)
+			: undefined;
+	return {
+		title,
+		text,
+		...(previous !== undefined && {
+			publication: {
+				document: `keel:design:${work}`,
+				number,
+				body: { start, end: text.length },
+				previous,
+			},
+		}),
+	};
 }
-export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
+export async function renderBasis(
+	tx: Tx,
+	id: WorkId,
+	w: Work,
+	b: Exclude<Basis, { kind: "design" }>,
+): Promise<RenderedBasis> {
 	const name = await workTitle(tx, id);
 	switch (b.kind) {
-		case "design":
-			return {
-				title: reviewTitle(w, name),
-				text:
-					b.text ??
-					(await reviewText(
-						tx,
-						id,
-						w,
-						(await tx.entry(DocumentEntry, b.proposal))!.data,
-						b.reopened ? { reopened: true } : {},
-					)),
-			};
 		case "handover": {
 			if (w.delivery.at !== "handover") throw Error("No landed build");
 			const { build, landed } = w.delivery;

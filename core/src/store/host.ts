@@ -7,7 +7,7 @@ import {
 import { createDecisionDocs } from "./decisions.js";
 import { createEventLog } from "./events.js";
 
-export { answer, watchOpen } from "./decisions.js";
+export { answer, decisionDetail, watchOpen } from "./decisions.js";
 export { NameDoc, renameConversation } from "./names.js";
 export type { AnswerInput, AnswerResult, OpenDecisions } from "./types.js";
 

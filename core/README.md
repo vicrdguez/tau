@@ -13,6 +13,7 @@ These names are re-exports. They do not shield an extension from changes in pi-a
 | `Decision` | type | `../store/types.js` |
 | `DecisionId` | type | `../store/types.js` |
 | `DecisionInput` | type | `../store/decisions.js` |
+| `DecisionPublication` | type | `../store/types.js` |
 | `DeviceId` | type | `../store/types.js` |
 | `ExtensionModule` | type | `../host/index.js` |
 | `EventData` | type | `../store/types.js` |

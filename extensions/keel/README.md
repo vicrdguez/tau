@@ -47,11 +47,23 @@ An open review, a requested revision or an approved design cannot become an auto
 
 The designer starts from the owner's prompt. `read_design` returns the saved revision and private builder details to the designer, or says there is no saved design yet without starting work. Build roles read the binding requirements and owner notes without the private details.
 
-To revise, the designer uses the revision from `read_design` as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+To revise, the designer uses the revision from `read_design` as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the revised proposal. Omitted builder details carry forward.
 
 If there's no change to make or the owner explicitly rules out a proposal, the designer uses `request_cancel` after Ground, with the reason and findings. The owner sees them in the cancellation decision. Before a build, with no pending design, **Continue** on a reasoned recommendation returns it and any owner notes to the designer in the same conversation, without a new prompt. **Cancel** closes the work; other cancellation decisions continue unchanged.
 
 For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
+
+### Review text and history
+
+A new design review shows the title and quoted public context, then the complete saved Markdown through the end of the basis. This applies to edits and backlog reopens. Quoting the context and ending it with a blank line keeps an unfinished code fence in a note from swallowing the proposal. Guidance, checks, the change summary, owner notes, any public resolution, and the builder word count sit outside the proposal. Keel shows no Before/After stack and rejects blank proposals. Private builder details, challenge reports, and draft text stay out of the review.
+
+Feedback and answers still address the whole public basis. Approval binds the corresponding proposal, not the surrounding context. [Decision publication evidence](../../docs/protocol.md#decision-publications) lets a client find the proposal within that basis and look back without changing what the owner can answer.
+
+Each `precedent` review advances the work's design history, even if it replaces an open review or leaves the wording unchanged. Full rewrites and amendments count too. Keel tracks the last published decision and basis separately from drafts, answer rounds, and bindings. Approval, decline, withdrawal, and supersession do not erase a publication. Deferral and tool replay add no steps. Reopening a saved `precedent` review publishes the same proposal with a fresh basis linked to the deferred review.
+
+A focused `question` review shows the complete question. It can consume a display number but never joins the design history. Private challenges, direct bindings, handovers, cancellation, stuck decisions, and unpark decisions do not join it either. Keel never infers history from numbering or wording.
+
+On upgrade, Keel links back to a legacy review only with explicit proof of its identity and design-review role. The missing evidence on the legacy reply stops the history walk. If the prior role is unknown, the first upgraded review shows the full proposal without `publication`. Keel remembers its exact reference so the next review can link to it, and the third can compare with the second. Old bases and receipts stay unchanged.
 
 ### Visual reviews
 
@@ -69,7 +81,15 @@ propose({
 
 Use a separate paragraph for each numbered marker. Unplaced figures appear at the end. Keel captures static PNG files from the designer's workspace and stores ordinary `![alt](attachment:<id>)` Markdown. Do not use absolute paths, symlinks or remote URLs. A proposal can supply up to 128 figures totaling 16 MiB. If a capture fails, Keel leaves the previous review intact.
 
-When revising, use `read_design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
+When revising, use `read_design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original alt text and project attachment IDs. The decision reply contains the Markdown links, not PNG bytes.
+
+For the server handoff to **tau-app #311**, after *Design Revision Review Workflow Mockups* #151720, use the [JSON decision replies](../../docs/protocol.md#decision-publications) and run the real-server figure scenario from the Tau checkout:
+
+```sh
+nix develop -c test e2e/test/keel-figures.test.ts
+```
+
+Desktop adapter integration and verification of folds, matching, identical-wording collapse, and read-only preview belong to #311.
 
 ### Module design
 
@@ -135,7 +155,7 @@ Choose **send to backlog** to set the review aside without approving it, startin
 1. Ask a Keel designer in the project, "Find the saved design about exporting books." The designer uses `backlog({query: "export books"})` to search titles and public design text. A match looks like `Item 17 · Saved design · Export books (#42)`, followed by an excerpt. Searching does not reopen a review or start work.
 2. To pick it up, say "Reopen backlog item 17." The designer calls `unpark({item: 17})` with that exact item number, not the conversation number. Keel opens a fresh review in the original conversation, `#42`, without extra confirmation or new work. Reopening leaves any active build unchanged. A saved design has no start reference, does not appear in `workflow_records`, and cannot be sent, routed or taken as a finding.
 
-Keel keeps the saved revision across restarts. The new review shows the full revision, including figures and any deferral notes, even if the last review showed only edits. Private builder details stay out of the backlog and the review. You can approve the saved design to build it, revise it with the original designer, decline it, or send it to the backlog again. If you save it again, use the new item number. An old number cannot reopen a later round.
+Keel keeps the saved revision across restarts. The reopened [review](#review-text-and-history) includes its saved figures and any deferral notes. Private builder details stay out of the backlog. You can approve the saved design to build it, revise it with the original designer, decline it, or send it to the backlog again. If you save it again, use the new item number. An old number cannot reopen a later round.
 
 ## Project setup
 

@@ -6,7 +6,12 @@ import type {
 	TypedEntry,
 } from "@earendil-works/pi-durable";
 import { defineEntry, defineTask } from "@earendil-works/pi-durable";
-import { type DecisionInput, emit, request } from "tau";
+import {
+	type DecisionInput,
+	type DecisionPublication,
+	emit,
+	request,
+} from "tau";
 import { type AnswerInput, fauxAnswer, type Store } from "tau/testing";
 
 // tsc checks these cases. An `@ts-expect-error` line that compiles fails the build.
@@ -41,11 +46,20 @@ export async function cases() {
 		conversation,
 		requestedAt: 0,
 	} as const;
+	const publication: DecisionPublication = {
+		document: "design",
+		number: 1,
+		body: { start: 0, end: 20 },
+		previous: null,
+	};
 	const asked = await request(tx, {
 		...draft,
 		choices: ["approve", "revise", "abort"],
 		then: DesignAnswer,
+		publication,
 	});
+	// @ts-expect-error Publication is not part of the Decision returned to extensions.
+	void asked.publication;
 	void (asked.choices satisfies readonly [
 		"approve" | "revise" | "abort",
 		...("approve" | "revise" | "abort")[],

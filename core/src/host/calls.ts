@@ -39,8 +39,8 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import { answer, renameConversation } from "../store/host.js";
-import { type DecisionId, decision } from "../store/index.js";
+import { answer, decisionDetail, renameConversation } from "../store/host.js";
+import type { DecisionId } from "../store/index.js";
 import {
 	attachmentRefs,
 	decodeUpload,
@@ -789,33 +789,20 @@ export const calls: Readonly<Record<string, Call>> = {
 		obj({ project, decision: str() }),
 		inProject(async (_host, _device, input, open) => {
 			const { harness } = open.store;
-			const found = await harness.commit(async (tx) => {
-				const record = await decision(tx, input.decision as DecisionId);
-				if (record === undefined) return undefined;
-				const data = (await tx.entry(record.basis))?.data as
-					| { text?: unknown }
-					| undefined;
-				return {
-					record,
-					text: typeof data?.text === "string" ? data.text : "",
-				};
-			}, context);
+			const found = await harness.commit(
+				(tx) => decisionDetail(tx, input.decision),
+				context,
+			);
 			if (found === undefined)
 				return refuse(
 					"unknown_decision",
 					`${input.project} has no decision ${input.decision}.`,
 				);
 			const then =
-				found.record.status === "answered"
-					? (await harness.getTask(found.record.continuation, context))?.state
+				found.decision.status === "answered"
+					? (await harness.getTask(found.decision.continuation, context))?.state
 					: undefined;
-			return {
-				result: {
-					decision: found.record,
-					text: found.text,
-					...(then === undefined ? {} : { then }),
-				},
-			};
+			return { result: { ...found, ...(then === undefined ? {} : { then }) } };
 		}),
 	),
 	answer: unary(

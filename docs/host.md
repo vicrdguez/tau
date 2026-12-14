@@ -171,7 +171,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `stop` | `project, conversation` | `{}` | `unknown_project`, `unknown_conversation`, `event_log` |
 | `setModel` | `project, conversation, model, thinkingLevel?` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `unknown_model` |
 | `inbox` | `{}` | stream | `busy` |
-| `decision` | `project, decision` | `decision, text, then?` | `unknown_project`, `unknown_decision` |
+| `decision` | `project, decision` | `decision, text, then?, publication?` | `unknown_project`, `unknown_decision` |
 | `answer` | `project, decision, basis, choice, annotations` | `decision, repeated` | `unknown_project`, `unknown_decision`, `not_open`, `stale_basis`, `unknown_choice`, `bad_annotation`, `conflict`, `extension_not_loaded` |
 | `timeline` | `project, after?` | stream | `unknown_project` |
 | `faults` | `project, cursor?, limit?` | page of faults | `unknown_project`, `bad_cursor` |
@@ -281,7 +281,11 @@ If a selected workflow disappears before admission, Tau faults the delivery inst
 
 `inbox` watches open decisions across all projects. Subscribers share the underlying decision watch for each project. A bind during attachment appears in the first snapshot or a later update, without a gap. Slow subscribers and revocation affect only their own streams. A failed project watch still ends the inbox stream. [`projectActivity`](protocol.md#project-activity) is a separate signal to refresh project details, not a substitute for decisions.
 
-`decision` returns the record, the text of its basis entry, and the continuation task's state as `then` when available. `answer` records the answering device. The [decision and event reference](primitives.md) defines the answer rules.
+`decision` reads the record, its exact basis text, and optional [publication evidence](protocol.md#decision-publications) in one store commit. It omits malformed evidence or evidence that does not fit the stored text. The continuation task's state, `then`, is a separate read when available.
+
+The usual paired-device and project access rules apply. The 1 MiB request limit is not a reply limit. A reply carries one complete basis, which can be larger than a legacy review that showed only edits. It includes neither predecessor bodies nor embedded figure bytes. Attachment access and retention are unchanged.
+
+`answer` records the answering device. The [decision and event reference](primitives.md) defines the answer rules.
 
 `timeline` watches the project's event log. Its conversation ID can be used with `history`. The host refuses `input`, `continue`, `stop`, and `setModel` on that log.
 

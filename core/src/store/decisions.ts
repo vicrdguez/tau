@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
 	defineDoc,
 	defineDocFamily,
+	type EntryId,
 	type Task,
 	type TaskId,
 	type Tx,
@@ -20,6 +22,7 @@ import type {
 	AnswerResult,
 	Decision,
 	DecisionId,
+	DecisionPublication,
 	DeviceId,
 	OpenDecisions,
 } from "./types.js";
@@ -42,6 +45,7 @@ export type RequestDraft<
 	then: Task<DecisionInput<NoInfer<C>>, S, R, H>;
 	requestedAt: number;
 	annotationImages?: true;
+	publication?: DecisionPublication;
 };
 
 // The stored form of Decision. pi's JSON arrays are mutable, so the public readonly arrays are copied at this seam.
@@ -64,10 +68,15 @@ type Stored = Common &
 	);
 type StoredAnswer = Extract<Stored, { status: "answered" }>;
 
+const loneSurrogate = /\p{Surrogate}/u;
 const malformedIdentity = (value: string) =>
-	value.includes("\0") || /\p{Surrogate}/u.test(value);
+	value.includes("\0") || loneSurrogate.test(value);
+const decisionIdPattern = /^(.+)#([1-9][0-9]*)$/;
 const always = () => true;
-const Decisions = defineDocFamily<{ record?: Stored }, null>({
+const Decisions = defineDocFamily<
+	{ record?: Stored; publication?: DecisionPublication },
+	null
+>({
 	kind: "tau.decision",
 	version: 1,
 	scope: "session",
@@ -115,6 +124,10 @@ export async function request<
 		throw new TypeError(
 			"A decision subject must not contain NUL or lone surrogates.",
 		);
+	const publication =
+		draft.publication === undefined
+			? undefined
+			: await validatePublication(tx, draft.publication, draft.basis);
 	const open = await tx.doc(Open);
 	const slot = own(open, draft.subject);
 	const current = slot && (await tx.doc(Decisions, slot.id, null));
@@ -141,7 +154,10 @@ export async function request<
 			record.basis === draft.basis.id &&
 			record.conversation === draft.conversation &&
 			record.then.task === draft.then.definition.name &&
-			same(record.choices, draft.choices)
+			same(record.choices, draft.choices) &&
+			(publication === undefined
+				? current.publication === undefined
+				: isDeepStrictEqual(publication, parsePublication(current.publication)))
 		)
 			return opened(record.id, record.requestedAt);
 		current.record = { ...common(record), status: "superseded" };
@@ -150,10 +166,9 @@ export async function request<
 	const n = (own(next, draft.subject) ?? 0) + 1;
 	next[draft.subject] = n;
 	const decision = opened(`${draft.subject}#${n}`, draft.requestedAt);
-	(await tx.doc(Decisions, decision.id, null)).record = {
-		...decision,
-		choices: copy(decision.choices),
-	};
+	const created = await tx.doc(Decisions, decision.id, null);
+	created.record = { ...decision, choices: copy(decision.choices) };
+	if (publication !== undefined) created.publication = publication;
 	open[draft.subject] = {
 		id: decision.id,
 		title: decision.title,
@@ -181,6 +196,20 @@ export async function decision(
 ): Promise<Decision | undefined> {
 	const record = (await member(tx, id))?.record;
 	return record && toDecision(record);
+}
+
+/** Host detail: take the decision, exact basis text and optional evidence in one commit. */
+export async function decisionDetail(tx: Tx, id: string) {
+	const found = await member(tx, id);
+	if (found?.record === undefined) return undefined;
+	const { record } = found;
+	const text = basisText((await tx.entry(record.basis))?.data);
+	const publication = publicationOnBasis(found.publication, record.basis, text);
+	return {
+		decision: toDecision(record),
+		text,
+		...(publication && { publication }),
+	};
 }
 
 /**
@@ -363,7 +392,7 @@ export async function watchOpen(
 
 async function member(tx: Tx, id: string) {
 	if (malformedIdentity(id)) return undefined;
-	const match = /^(.+)#([1-9][0-9]*)$/.exec(id);
+	const match = decisionIdPattern.exec(id);
 	if (!match?.[1] || !match[2]) return undefined;
 	const last = own(await tx.doc(Next), match[1]) ?? 0;
 	if (Number(match[2]) > last) return undefined;
@@ -372,6 +401,112 @@ async function member(tx: Tx, id: string) {
 
 function own<T>(record: Record<string, T>, key: string): T | undefined {
 	return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+const positiveId = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+function parsePublication(value: unknown): DecisionPublication | undefined {
+	if (!isObject(value)) return undefined;
+	const document = own(value, "document");
+	const number = own(value, "number");
+	const body = own(value, "body");
+	const previous = own(value, "previous");
+	if (
+		typeof document !== "string" ||
+		!document.trim() ||
+		!positiveId(number) ||
+		!isObject(body)
+	)
+		return undefined;
+	const start = own(body, "start");
+	const end = own(body, "end");
+	if (
+		typeof start !== "number" ||
+		!Number.isSafeInteger(start) ||
+		start < 0 ||
+		!positiveId(end) ||
+		start >= end
+	)
+		return undefined;
+	const span = { start: start === 0 ? 0 : start, end };
+	if (previous === null) return { document, number, body: span, previous };
+	if (!isObject(previous)) return undefined;
+	const decision = own(previous, "decision");
+	const basis = own(previous, "basis");
+	if (
+		typeof decision !== "string" ||
+		malformedIdentity(decision) ||
+		!positiveId(basis)
+	)
+		return undefined;
+	const match = decisionIdPattern.exec(decision);
+	if (match?.[0] !== decision || !positiveId(Number(match[2])))
+		return undefined;
+	return {
+		document,
+		number,
+		body: span,
+		previous: { decision: decision as DecisionId, basis: basis as EntryId },
+	};
+}
+
+function publicationOnBasis(value: unknown, basis: EntryId, text: string) {
+	const publication = parsePublication(value);
+	if (
+		publication === undefined ||
+		!positiveId(basis) ||
+		publication.body.end > text.length ||
+		loneSurrogate.test(text)
+	)
+		return undefined;
+	// In well-formed text, a low surrogate starts only in the middle of a pair.
+	const splitsPair = (at: number) => {
+		const unit = text.charCodeAt(at);
+		return unit >= 0xdc00 && unit <= 0xdfff;
+	};
+	return splitsPair(publication.body.start) || splitsPair(publication.body.end)
+		? undefined
+		: publication;
+}
+
+async function validatePublication(
+	tx: Tx,
+	value: DecisionPublication,
+	basis: TypedEntry<{ text: string }>,
+) {
+	const publication = publicationOnBasis(
+		value,
+		basis.id,
+		basisText(basis.data),
+	);
+	if (publication === undefined)
+		throw new TypeError(
+			"Decision publication does not fit its basis text or has invalid fields.",
+		);
+	const previous = publication.previous;
+	if (previous === null) return publication;
+	// request can follow appendEntry in the same commit. Only consult documents here.
+	const prior = await member(tx, previous.decision);
+	if (
+		prior?.record?.id !== previous.decision ||
+		prior.record.basis !== previous.basis
+	)
+		throw new TypeError(
+			"Decision publication predecessor does not match a local decision and basis.",
+		);
+	const evidence = parsePublication(prior.publication);
+	if (
+		evidence &&
+		(evidence.document !== publication.document ||
+			evidence.number >= publication.number)
+	)
+		throw new TypeError(
+			"Decision publication predecessor must be an earlier publication of the same document.",
+		);
+	return publication;
 }
 
 function refused(refusal: AnswerRefusal): AnswerResult {

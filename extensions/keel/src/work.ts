@@ -1,4 +1,9 @@
-import type { DecisionId, EventData, WorkflowInputData } from "tau";
+import type {
+	DecisionId,
+	DecisionPublication,
+	EventData,
+	WorkflowInputData,
+} from "tau";
 import {
 	type ConversationId,
 	defineDoc,
@@ -225,6 +230,8 @@ export type Work = {
 	name: string;
 	origin?: Origin;
 	lastReview?: DecisionId;
+	// Absent for legacy work with unknown history; null before the first publication.
+	designHead?: DecisionPublication["previous"];
 	checksFile?: string;
 	extraChecks?: (Check & { argv: string[] })[];
 	checksAdded?: { ids: string[] };

@@ -184,10 +184,9 @@ type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
 	| Of<"unpark">
 	| (Of<"request_cancel"> & { resumeDesigner?: true })
-	| ({ kind: "design"; proposal: EntryId } & ReviewContext)
+	| { kind: "design"; proposal: EntryId; reopened?: true }
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
-type ReviewContext = { text?: string; reopened?: true };
 export type Action =
 	| { do: "stamp"; stamp: number }
 	| ({ do: "tell"; stamp: number } & (
@@ -421,16 +420,20 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 	const designChoices: Choices = canDefer
 		? ["approve", "revise", "decline", "send to backlog"]
 		: ["approve", "revise", "decline"];
-	function review(proposal: EntryId, context: ReviewContext = {}) {
+	function review(proposal: EntryId, reopened?: true) {
 		stampDesigner();
 		design.pending = { at: "review", proposal };
-		ask("design", { kind: "design", proposal, ...context }, designChoices);
+		ask(
+			"design",
+			{ kind: "design", proposal, ...(reopened && { reopened }) },
+			designChoices,
+		);
 	}
 	if (e.kind === "reopen_design") {
 		const proposal = deferredProposal(w, e.decision);
 		if (proposal === undefined)
 			return refuse("This saved design is no longer available.");
-		review(proposal, { reopened: true });
+		review(proposal, true);
 		return { work: w, actions };
 	}
 	const unparking =
@@ -585,7 +588,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				delete w.asked.design;
 			}
 			rescope();
-			review(e.document, e.text === undefined ? {} : { text: e.text });
+			review(e.document);
 			break;
 		}
 		case "arena": {

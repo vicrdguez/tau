@@ -25,6 +25,7 @@ import {
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { ArenaEntry, DocumentEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import { expectReviewPublication } from "./fixtures/design-review.ts";
 import { checkedRepo } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
 
@@ -689,11 +690,21 @@ test("a designer can request a private challenge without an arena", async (t) =>
 		});
 	});
 	await s.settle();
-	const review = (await s.review()).text;
-	assert.ok(review.includes(proposal.trim()));
-	assert.match(review, /The existing action is the fallback\./);
-	assert.doesNotMatch(review, /Private fallback setup|Explain the fallback/);
-	assert.equal((await s.review()).title, "Export books · review 1");
+	const review = await s.review();
+	assert.match(
+		review.text,
+		/> Challenge resolved\n> The existing action is the fallback\./,
+	);
+	assert.doesNotMatch(
+		review.text,
+		/Private fallback setup|Explain the fallback/,
+	);
+	assert.equal(review.title, "Export books · review 1");
+	await expectReviewPublication(s, review, {
+		body: proposal,
+		number: 1,
+		previous: null,
+	});
 });
 
 test("gathering delivers separate answers without a judge and a feature can proceed without architecture", async (t) => {

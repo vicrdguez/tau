@@ -73,6 +73,25 @@ Tau-Protocol: 1
 
 Repeating that request returns the same project with `repeated` set to `true`. A later `POST /v1/projects` with body `{}` returns the open projects under `result.items`.
 
+## Decision publications
+
+`POST /v1/decision` takes `{project, decision}`. A successful reply is `{result: {decision, text, then?, publication?}}`. `then` is the continuation state when available. Only this detail reply carries [`publication`](primitives.md#publication), beside the exact basis `text`, not inside `decision`. The inbox, answer request, and answer reply do not change. Old clients can ignore the optional field.
+
+A publication describes only the project in the request and the decision ID, basis ID, and exact text in the reply. Use `text.slice(start, end)` on the decoded original string. Do not trim, normalize Unicode, or convert line endings. To convert either endpoint to a UTF-8 byte offset, count the UTF-8 bytes in `text.slice(0, endpoint)` after checking the endpoint does not split a surrogate pair.
+
+Example JSON replies for project `p`:
+
+- [Colour review 1](examples/colour-review-1.json), read with `{"project":"p","decision":"keel:42:design#1"}`.
+- [Colour review 2](examples/colour-review-2.json), read with `{"project":"p","decision":"keel:42:design#2"}`.
+
+The [captured legacy reply](examples/colour-review-legacy.json) has no `publication` field.
+
+Review 2's body is `[154,206)` in UTF-16 code units and `[155,209)` in UTF-8 bytes. The `·` in the title takes one UTF-16 code unit and two bytes. `🌳` takes two code units and four bytes. CRLF counts as two in both. A note on `Blue.` sends `{"start":186,"end":191}` against basis `88`, not the byte range `[189,194)` or a body-relative range. Notes and answers address the whole basis.
+
+To use a publication for history, check all four required fields and validate the body span against the exact, unclipped text. Reject a span that cuts a top-level Markdown block. Check that `previous` is present before decoding its value: only explicit `null` certifies the first publication. If `previous` is an object, read its decision on demand in the same project. Require the returned decision ID and basis to match the link, valid publication evidence on that reply, the same `document`, and a strictly lower `number`. For review 2, this means reading review 1 and matching basis `72`. Do not derive a link from a number, subject, title, or text. Status and continuation state can change without changing the published text or link.
+
+If no pair qualifies, show the ordinary decision. An old server, absent or malformed evidence, or a wrong or unavailable predecessor can all prevent a comparison. When walking further back, stop at the last verified pair. Never skip a gap. History does not affect whether the current decision can be answered.
+
 ## Server chat
 
 Call `serverChat {}` with a paired-device token to get the permanent `@tau` address and summary without opening a stream. There is no project, workflow, or model prerequisite for looking up the chat.
