@@ -13,7 +13,7 @@ const options = {
 	get: async () => ({}),
 	set: async () => {},
 };
-const refusals: [string, string, unknown, string][] = [
+const refusals: [string, string, unknown, string, "reserved"?][] = [
 	[
 		"a name outside the extension grammar",
 		"Bad",
@@ -25,24 +25,28 @@ const refusals: [string, string, unknown, string][] = [
 		"coding-tools",
 		{ extension: { name: "coding-tools" } },
 		"shape",
+		"reserved",
 	],
 	[
 		"the reserved codemode name",
 		"codemode",
 		{ extension: { name: "codemode" } },
 		"shape",
+		"reserved",
 	],
 	[
 		"the reserved agents-md name",
 		"agents-md",
 		{ extension: { name: "agents-md" } },
 		"shape",
+		"reserved",
 	],
 	[
 		"the reserved system-prompt name",
 		"system-prompt",
 		{ extension: { name: "system-prompt" } },
 		"shape",
+		"reserved",
 	],
 	["a missing extension export", "notes", {}, "shape"],
 	["a null extension", "notes", { extension: null }, "shape"],
@@ -99,6 +103,43 @@ const refusals: [string, string, unknown, string][] = [
 	["a null entry", "notes", { ...valid, entry: null }, "shape"],
 	["an array entry", "notes", { ...valid, entry: [] }, "shape"],
 	[
+		"a view on a non-workflow",
+		"notes",
+		{
+			...valid,
+			workflowView: { description: "Notes", page() {}, detail() {} },
+		},
+		"shape",
+	],
+	[
+		"a view without detail",
+		"notes",
+		{ ...valid, entry: {}, workflowView: { description: "Notes", page() {} } },
+		"shape",
+	],
+	[
+		"an undescribed view",
+		"notes",
+		{
+			...valid,
+			entry: {},
+			workflowView: { description: " ", page() {}, detail() {} },
+		},
+		"shape",
+	],
+	[
+		"a scalar start initializer",
+		"notes",
+		{ ...valid, entry: {}, startFromReference: true },
+		"shape",
+	],
+	[
+		"a start initializer on a non-workflow",
+		"notes",
+		{ ...valid, startFromReference() {} },
+		"shape",
+	],
+	[
 		"a shared task name",
 		"other",
 		{ extension: { ...Flow, name: "other" } },
@@ -118,7 +159,7 @@ const refusals: [string, string, unknown, string][] = [
 	],
 ];
 
-for (const [what, name, module, stage] of refusals) {
+for (const [what, name, module, stage, reserved] of refusals) {
 	test(`startup reports and leaves out ${what}`, async (t) => {
 		const stderr: string[] = [];
 		t.mock.method(process.stderr, "write", (chunk: string) => {
@@ -138,7 +179,12 @@ for (const [what, name, module, stage] of refusals) {
 				extensions: ["flow", name],
 			});
 			assert.equal(reply.status, 200);
-			assert.deepEqual(reply.body.result.project.missing, [name]);
+			assert.deepEqual(reply.body.result.project, {
+				project: "p",
+				workdir: s.home,
+				extensions: reserved ? ["flow"] : ["flow", name],
+				missing: reserved ? [] : [name],
+			});
 			assert.deepEqual(
 				(await s.call("extensions", {})).body.result.items.map(
 					(item: { name: string }) => item.name,
@@ -236,7 +282,7 @@ test("startup calls an async source once and reports its failures once", async (
 	}
 });
 
-test("startup checks do not execute entry, get, set, or migrations", async () => {
+test("startup checks do not execute workflow, view, option, or migration code", async () => {
 	const called = () => {
 		throw new Error("validation executed author code");
 	};
@@ -253,6 +299,12 @@ test("startup checks do not execute entry, get, set, or migrations", async () =>
 				flow: {
 					extension,
 					entry: called,
+					workflowView: {
+						description: "Fixture records",
+						page: called,
+						detail: called,
+					},
+					startFromReference: called,
 					options: { ...options, get: called, set: called },
 				},
 				notes: { ...valid, entry: {} },

@@ -2,7 +2,7 @@ import { type Exec, Git, oid, success } from "../repo/git.ts";
 import { conflicts, origin } from "../repo/origin.ts";
 import type { RepoInfo, Sha } from "../repo/types.ts";
 import { advanceTrunk } from "../repo/worktrees.ts";
-import type { Landed, Outcome } from "../work.ts";
+import type { Landed, Outcome, Publication } from "../work.ts";
 import { promotion } from "./promotion.ts";
 
 async function mirror(g: Git, repo: RepoInfo, head: Sha) {
@@ -24,11 +24,15 @@ export async function publishHandover(
 		landed: Landed | null;
 		build: { repo: RepoInfo } | null;
 	},
-) {
-	if (outcome !== "accepted" || !landed?.changed || !build) return;
+): Promise<Publication> {
+	if (outcome !== "accepted")
+		return { kind: "skipped", reason: "not_accepted" };
+	if (!landed || !build) throw Error("Missing accepted landing.");
+	if (!landed.changed) return { kind: "skipped", reason: "unchanged" };
 	const { repo } = build;
+	if (!repo.github) return { kind: "skipped", reason: "local" };
 	const remote = await origin(exec, repo);
-	if (!remote || !repo.github) throw Error("No matching GitHub destination.");
+	if (!remote) throw Error("No matching GitHub destination.");
 	const g = new Git(exec, repo.commonDir);
 	const { sha, from } = landed;
 	const { baseHead, trunkHead } = await remote.heads();
@@ -39,7 +43,7 @@ export async function publishHandover(
 			(head ?? baseHead) !== from ||
 			(await conflicts(g, baseHead, sha)) !== null
 		)
-			return null;
+			return { kind: "skipped", reason: "upstream_moved" };
 		if ((await g.output("show", "-s", "--format=%P", oid(sha))).trim() !== from)
 			throw Error(
 				"The accepted commit is not a single child of upstream trunk.",
@@ -59,7 +63,8 @@ export async function publishHandover(
 		if (pushed.code !== 0) {
 			const current = (await remote.heads()).trunkHead;
 			if (current === trunkHead) success(pushed);
-			if (!current || !(await g.ancestor(sha, current))) return null;
+			if (!current || !(await g.ancestor(sha, current)))
+				return { kind: "skipped", reason: "upstream_moved" };
 			head = current;
 		}
 	}
@@ -67,7 +72,12 @@ export async function publishHandover(
 	const published = `Published ${sha} to origin/${repo.trunk}.${warning ? ` ${warning}` : ""}`;
 	try {
 		if (await g.ancestor(head, baseHead))
-			return `${published} Already promoted.`;
+			return {
+				kind: "published",
+				sha,
+				promotion: { kind: "already_promoted" },
+				text: `${published} Already promoted.`,
+			};
 		if (
 			(replay || head !== sha) &&
 			(await conflicts(g, baseHead, head)) !== null
@@ -81,8 +91,17 @@ export async function publishHandover(
 			head,
 			remote.run,
 		);
-		return `${published} PR: ${url}`;
+		return {
+			kind: "published",
+			sha,
+			promotion: { kind: "pr", url },
+			text: `${published} PR: ${url}`,
+		};
 	} catch (error) {
-		return `${published} PR publication failed. ${error instanceof Error ? error.message : String(error)}`;
+		return {
+			kind: "pr_failed",
+			sha,
+			text: `${published} PR publication failed. ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }

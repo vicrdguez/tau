@@ -289,6 +289,7 @@ export const CALLS = [
 	"setOptions",
 	"create",
 	"conversations",
+	"serverChat",
 	"rename",
 	"open",
 	"history",

@@ -8,9 +8,9 @@ import { constants, gzip } from "node:zlib";
 import { compile, obj, str } from "@earendil-works/pi-schema";
 import { type Call, calls, type Host } from "./calls.js";
 import { type Outcome, refuse, statusOf } from "./refusals.js";
+import { BODY_LIMIT } from "./request-limits.js";
 import { pipe } from "./streams.js";
 
-const BODY_LIMIT = 1024 * 1024;
 const GZIP_THRESHOLD = 8 * 1024;
 const compress = promisify(gzip);
 const JSON_HEADERS = {

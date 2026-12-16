@@ -1,4 +1,3 @@
-import { scheduler } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -13,13 +12,10 @@ import {
 	ConversationIdle,
 	type ConversationWindow,
 	type Cursor,
-	configure,
 	DURABLE_TELEMETRY_SCHEMA,
 	type EntryId,
 	type EntryQuery,
 	LiveDoc,
-	type LiveState,
-	type ModelRef,
 	type ScanOrder,
 	StorageRequestError,
 	type SubmissionDraft,
@@ -41,7 +37,7 @@ import {
 	unknown,
 } from "@earendil-works/pi-schema";
 import { answer, renameConversation } from "../store/host.js";
-import { conversationName, type DecisionId, decision } from "../store/index.js";
+import { type DecisionId, decision } from "../store/index.js";
 import {
 	attachmentRefs,
 	decodeUpload,
@@ -49,26 +45,40 @@ import {
 	namedBlocks,
 	snapshotId,
 } from "./attachments.js";
-import { type Catalogue, withRequiredBuiltIns } from "./catalogue.js";
+import type { Catalogue } from "./catalogue.js";
+import {
+	conversationSummary,
+	readConversationPage,
+} from "./conversation-summary.js";
+import {
+	checkCreationOptions,
+	createConversation,
+	creationPolicy,
+} from "./creation.js";
 import {
 	decodeCursor,
 	encodeCursor,
 	telemetryBounds,
 	traceFilters,
 } from "./cursors.js";
+import { listedModels } from "./destinations.js";
 import type { Devices } from "./devices.js";
+import { DELIVERY_KIND } from "./dispatch-names.js";
 import { type Positions, scanFaults } from "./faults.js";
 import { watchInbox } from "./inbox.js";
 import { modelRef, thinkingLevels } from "./model-choice.js";
 import { watchNamed } from "./named-view.js";
 import { hasModel } from "./options.js";
-import { type OpenProject, PROJECT, type Projects } from "./projects.js";
+import { PROJECT, SERVER_CHAT } from "./project-binding.js";
+import type { OpenProject, Projects } from "./projects.js";
 import { type Outcome, refuse } from "./refusals.js";
+import type { ServerChat } from "./server-chat.js";
 import type { StructuralQueue } from "./structural.js";
 import { TAU_TELEMETRY_SCHEMA, type Telemetry } from "./telemetry.js";
 
 /** What every call reaches, bound once when the server starts. */
 export type Host = {
+	readonly chat: ServerChat;
 	readonly projects: Projects;
 	readonly devices: Devices;
 	readonly structural: StructuralQueue;
@@ -196,17 +206,41 @@ function inConversation<T extends { project: string; conversation: number }, R>(
 			: run(host, device, input, conversation, open);
 	});
 }
+/** Only the six chat calls opt into this route. It never consults the project catalogue for @tau. */
+function inChat<T extends { project: string; conversation: number }, R>(
+	writes: boolean,
+	run: (
+		host: Host,
+		device: string,
+		input: T,
+		conversation: Conversation,
+		open: OpenProject | ServerChat,
+	) => Promise<Outcome<R>>,
+): Run<T, R> {
+	const inProjectConversation = inConversation(writes, run);
+	return (host, device, input) => {
+		if (input.project !== SERVER_CHAT)
+			return inProjectConversation(host, device, input);
+		const { chat } = host;
+		return input.conversation === chat.address.conversation
+			? run(host, device, input, chat.conversation, chat)
+			: Promise.resolve(
+					refuse("unknown_conversation", "@tau has only one conversation."),
+				);
+	};
+}
+
 const resumeWindow = (
 	after: number | undefined,
 ): ConversationWindow | undefined =>
 	after === undefined ? undefined : { from: (after + 1) as EntryId };
 const watchOf = async (
-	open: OpenProject,
+	open: OpenProject | ServerChat,
 	conversation: Conversation,
 	window: ConversationWindow | undefined,
 ): Promise<Outcome<WatchHandle<JsonValue>>> => {
 	const watch =
-		conversation.id === open.log
+		!("log" in open) || conversation.id === open.log
 			? await conversation.watch(context, window)
 			: await watchNamed(open.store.harness, conversation.id, window);
 	return { result: watch as unknown as WatchHandle<JsonValue> };
@@ -223,42 +257,21 @@ const modelRefreshFailed = () =>
 const hasImageInput = (model: Model<Api> | undefined) =>
 	model?.input.includes("image") === true;
 const DEFAULT_LIMIT = 50;
-const SUMMARY_BATCH_SIZE = 100;
-
-function modelSummary(
-	models: Models,
-	assignment: ModelRef | undefined,
-	sample: LiveState["contextUsage"],
-) {
-	if (assignment === undefined) return {};
-	const { provider, modelId } = assignment;
-	const model = `${provider}/${modelId}`;
-	const windowTokens = models.getModel(provider, modelId)?.contextWindow;
-	if (
-		windowTokens === undefined ||
-		!Number.isSafeInteger(windowTokens) ||
-		windowTokens <= 0
-	)
-		return { model };
-	const valid =
-		sample?.model === model &&
-		Number.isSafeInteger(sample.tokens) &&
-		sample.tokens > 0 &&
-		typeof sample.estimated === "boolean";
-	return {
-		model,
-		contextUsage: valid
-			? { windowTokens, usedTokens: sample.tokens, estimated: sample.estimated }
-			: { windowTokens },
-	};
-}
 
 const project = str({ pattern: PROJECT });
+const chatProject = union([project, lit(SERVER_CHAT)]);
 const requestIdSchema = str({
 	minLength: 1,
 	pattern: String.raw`^[^\u0000\uD800-\uDFFF]*$`,
 });
 const id = int({ minimum: 1 });
+const textInput = {
+	conversation: id,
+	text: str(),
+	requestId: requestIdSchema,
+	whenBusy: opt(oneOf(["steer", "followUp"])),
+	whenIdle: opt(oneOf(["reject"])),
+};
 const cursor = opt(str());
 const limit = opt(int({ minimum: 1 }));
 
@@ -296,19 +309,15 @@ export const calls: Readonly<Record<string, Call>> = {
 					});
 					if (aborted || errors.size > 0) return modelRefreshFailed();
 				}
-				const items = (await models.getAvailable()).flatMap((model) => {
-					const ref = `${model.provider}/${model.id}`;
-					if (host.excludesModel(ref)) return [];
-					return [
-						{
-							model: ref,
-							name: model.name,
-							...(hasImageInput(models.getModel(model.provider, model.id))
-								? { imageInput: true }
-								: {}),
-						},
-					];
-				});
+				const items = (await listedModels(models, host.excludesModel)).map(
+					({ ref, info }) => ({
+						model: ref,
+						name: info.name,
+						...(hasImageInput(models.getModel(info.provider, info.id))
+							? { imageInput: true }
+							: {}),
+					}),
+				);
 				return { result: { items } };
 			} catch (error) {
 				if (refresh) return modelRefreshFailed();
@@ -399,68 +408,20 @@ export const calls: Readonly<Record<string, Call>> = {
 	create: structuralProject(
 		union([obj({ project, workflow: str() }), obj({ project, model: str() })]),
 		async (host, _device, input, open, catalogue) => {
-			const { harness } = open.store;
-			const cwd = open.record.workdir;
-			if ("model" in input) {
-				const model = modelRef(input.model);
-				if (model === undefined || !hasModel(host.models, model))
-					return refuse(
-						"unknown_model",
-						`This server has no model ${input.model}.`,
-					);
-				const conversation = await harness.commit(async (tx) => {
-					const created = await tx.createConversation({
-						ownership: { kind: "ownerless" },
-					});
-					await configure(tx, created.id, withRequiredBuiltIns({ cwd, model }));
-					return created.id;
-				}, context);
-				return { result: { conversation } };
-			}
-			const name = input.workflow;
-			const module = catalogue.get(name)?.module;
-			if (!open.record.extensions.includes(name))
-				return refuse(
-					"not_a_workflow",
-					`${input.project} has no workflow ${name}.`,
-				);
-			if (module === undefined)
-				return refuse(
-					"extension_not_loaded",
-					`This server has no code for ${name}.`,
-				);
-			const entry = module.entry;
-			if (entry === undefined)
-				return refuse("not_a_workflow", `${name} is not a workflow.`);
-			const options = catalogue.get(name)?.options;
-			return harness.commit(async (tx) => {
-				const errors =
-					options === undefined ? [] : (await options.view(tx)).errors;
-				if (errors.length > 0)
-					return refuse(
-						"options_invalid",
-						`The options of ${name} are not all set.`,
-						{
-							errors,
-						},
-					);
-				const created = await tx.createConversation({
-					ownership: { kind: "ownerless" },
-				});
-				const change = typeof entry === "function" ? await entry(tx) : entry;
-				await configure(
-					tx,
-					created.id,
-					withRequiredBuiltIns({ cwd, ...change }),
-				);
-				return { result: { conversation: created.id } };
+			const policy = creationPolicy(host.models, catalogue, open, input);
+			if ("refused" in policy) return policy;
+			return open.store.harness.commit(async (tx) => {
+				const invalid = await checkCreationOptions(tx, policy.result);
+				if (invalid !== undefined) return invalid;
+				return {
+					result: { conversation: await createConversation(tx, policy.result) },
+				};
 			}, context);
 		},
 	),
 	conversations: unary(
 		obj({ project, cursor, limit }),
 		inProject(async (host, _device, input, open) => {
-			const { harness } = open.store;
 			let position: Cursor | undefined;
 			if (input.cursor !== undefined) {
 				const decoded = decodeCursor(
@@ -471,45 +432,18 @@ export const calls: Readonly<Record<string, Call>> = {
 				if (decoded === undefined) return badCursor();
 				position = decoded.position as Cursor;
 			}
-			const scanned = await harness.commit(
-				(tx) =>
-					tx.scanConversations({}, input.limit ?? DEFAULT_LIMIT, position),
+			const scanned = await readConversationPage(
+				open,
+				host.models(),
+				input.limit ?? DEFAULT_LIMIT,
+				position,
 				context,
 			);
-			const models = host.models();
-			const items = [];
-			for (const record of scanned.items) {
-				if (record.id === open.log) continue;
-				// Yield between batches, not from the session line.
-				if (items.length > 0 && items.length % SUMMARY_BATCH_SIZE === 0)
-					await scheduler.yield();
-				const [live, name, agent] = await Promise.all([
-					harness.snapshot(LiveDoc, record.id, context),
-					conversationName(harness, record.id, context),
-					harness.snapshot(AgentDoc, record.id, context),
-				]);
-				const state =
-					live?.run !== undefined
-						? "running"
-						: live?.runFailure !== undefined
-							? "failed"
-							: "idle";
-				items.push({
-					conversation: record.id,
-					...(name === undefined ? {} : { name }),
-					...(record.owner === undefined ? {} : { owner: record.owner }),
-					state,
-					thinkingLevel: agent?.thinkingLevel,
-					runFailureReason:
-						state === "failed" ? live?.runFailure?.reason : undefined,
-					...modelSummary(models, agent?.model, live?.contextUsage),
-				});
-			}
 			const next =
 				scanned.next === undefined
 					? undefined
 					: encodeCursor("conversations", input.project, {}, scanned.next);
-			return { result: page(items, next) };
+			return { result: page(scanned.items, next) };
 		}),
 	),
 	rename: unary(
@@ -533,16 +467,36 @@ export const calls: Readonly<Record<string, Call>> = {
 					});
 		}),
 	),
+	serverChat: unary(obj({}), async (host) => {
+		const { chat } = host;
+		const { harness } = chat.store;
+		const id = chat.address.conversation;
+		const [live, agent] = await Promise.all([
+			harness.snapshot(LiveDoc, id, context),
+			harness.snapshot(AgentDoc, id, context),
+		]);
+		return {
+			result: {
+				...chat.address,
+				modelStatus: chat.modelStatus(agent?.model),
+				...conversationSummary(host.models(), live, agent),
+			},
+		};
+	}),
 	open: stream(
 		union([
-			obj({ project, conversation: id, after: opt(int({ minimum: 0 })) }),
 			obj({
-				project,
+				project: chatProject,
+				conversation: id,
+				after: opt(int({ minimum: 0 })),
+			}),
+			obj({
+				project: chatProject,
 				conversation: id,
 				initialEntryLimit: int({ minimum: 0, maximum: 100 }),
 			}),
 		]),
-		inConversation(false, (_host, _device, input, conversation, open) =>
+		inChat(false, (_host, _device, input, conversation, open) =>
 			watchOf(
 				open,
 				conversation,
@@ -554,7 +508,7 @@ export const calls: Readonly<Record<string, Call>> = {
 	),
 	history: unary(
 		obj({
-			project,
+			project: chatProject,
 			conversation: id,
 			cursor,
 			limit,
@@ -562,7 +516,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			maxEntryId: opt(id),
 			order: opt(oneOf(["ascending", "descending"])),
 		}),
-		inConversation(false, async (_host, _device, input, conversation) => {
+		inChat(false, async (_host, _device, input, conversation) => {
 			const asked = {
 				conversation: input.conversation,
 				minEntryId: input.minEntryId,
@@ -640,19 +594,18 @@ export const calls: Readonly<Record<string, Call>> = {
 		}),
 	),
 	input: unary(
-		obj({
-			project,
-			conversation: id,
-			text: str(),
-			attachments: opt(attachmentRefs),
-			image: opt(
-				obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
-			),
-			requestId: requestIdSchema,
-			whenBusy: opt(oneOf(["steer", "followUp"])),
-			whenIdle: opt(oneOf(["reject"])),
-		}),
-		inConversation(true, async (host, device, input, conversation, open) => {
+		union([
+			obj({ project: lit(SERVER_CHAT), ...textInput }),
+			obj({
+				project,
+				...textInput,
+				attachments: opt(attachmentRefs),
+				image: opt(
+					obj({ mimeType: lit("image/png"), data: str({ minLength: 1 }) }),
+				),
+			}),
+		]),
+		inChat(true, async (host, device, input, conversation, open) => {
 			const requestId = `client:${device}:${input.requestId}`;
 			const draft = {
 				type: "input",
@@ -662,13 +615,16 @@ export const calls: Readonly<Record<string, Call>> = {
 				...(input.whenIdle === undefined ? {} : { whenIdle: input.whenIdle }),
 			} satisfies SubmissionDraft;
 			try {
-				if (input.image === undefined && !input.attachments?.length) {
+				if ("address" in open) return await open.submit(draft);
+				const image = "image" in input ? input.image : undefined;
+				const attachments =
+					"attachments" in input ? input.attachments : undefined;
+				if (image === undefined && !attachments?.length) {
 					const submission = await conversation.submit(draft, context);
 					const { id, ...record } = await submission.status(context);
 					return { result: { submission: { id, ...record } } };
 				}
 
-				const { image } = input;
 				const inline =
 					image === undefined
 						? undefined
@@ -676,7 +632,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				if (inline !== undefined && "refused" in inline) return inline;
 				const blocks = await namedBlocks(
 					open.directory,
-					input.attachments ?? [],
+					attachments ?? [],
 					inline?.result.size,
 				);
 				if ("refused" in blocks) return blocks;
@@ -731,16 +687,15 @@ export const calls: Readonly<Record<string, Call>> = {
 		}),
 	),
 	continue: unary(
-		obj({ project, conversation: id, requestId: requestIdSchema }),
-		inConversation(true, async (_host, device, input, conversation) => {
+		obj({ project: chatProject, conversation: id, requestId: requestIdSchema }),
+		inChat(true, async (_host, device, input, conversation, open) => {
+			const draft = {
+				type: "continue",
+				requestId: `client:${device}:${input.requestId}`,
+			} satisfies SubmissionDraft;
 			try {
-				const submission = await conversation.submit(
-					{
-						type: "continue",
-						requestId: `client:${device}:${input.requestId}`,
-					},
-					context,
-				);
+				if ("address" in open) return await open.submit(draft);
+				const submission = await conversation.submit(draft, context);
 				return { result: { submission: await submission.status(context) } };
 			} catch (error) {
 				if (error instanceof ConversationBusy)
@@ -750,20 +705,20 @@ export const calls: Readonly<Record<string, Call>> = {
 		}),
 	),
 	stop: unary(
-		obj({ project, conversation: id }),
-		inConversation(true, async (_host, _device, _input, conversation) => {
+		obj({ project: chatProject, conversation: id }),
+		inChat(true, async (_host, _device, _input, conversation) => {
 			await conversation.abort(context);
 			return { result: {} };
 		}),
 	),
 	setModel: unary(
 		obj({
-			project,
+			project: chatProject,
 			conversation: id,
 			model: str(),
 			thinkingLevel: opt(oneOf(thinkingLevels)),
 		}),
-		inConversation(true, async (host, _device, input, conversation) => {
+		inChat(true, async (host, _device, input, conversation) => {
 			const model = modelRef(input.model);
 			if (model === undefined || !hasModel(host.models, model))
 				return refuse(
@@ -950,11 +905,14 @@ export const calls: Readonly<Record<string, Call>> = {
 				positions = decoded.position as Positions;
 			}
 			const catalogue = host.projects.catalogue;
-			const kinds = catalogue
-				.selected(open.record.extensions)
-				.flatMap(({ module }) =>
-					(module.extension.tasks ?? []).map((task) => task.definition.name),
-				);
+			const kinds = [
+				DELIVERY_KIND,
+				...catalogue
+					.selected(open.record.extensions)
+					.flatMap(({ module }) =>
+						(module.extension.tasks ?? []).map((task) => task.definition.name),
+					),
+			];
 			const scanned = await scanFaults(
 				open,
 				kinds,

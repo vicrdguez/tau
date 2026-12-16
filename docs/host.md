@@ -39,7 +39,7 @@ To hide all Anthropic API models from the `models` list, add `excludeModels` to 
 {"excludeModels": ["anthropic/*"]}
 ```
 
-Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. You can still select hidden models with `create` and `setModel`. Restart Tau to apply changes.
+Each pattern matches the entire `provider/modelId` string. A `*` matches any number of characters, including `/`. Every other character is literal. List filtering is not a selection restriction. You can still select a known hidden model with `create`, `setModel`, or a bare `send`. Restart Tau to apply changes.
 
 ### Override a model's context window
 
@@ -55,9 +55,28 @@ Each key is an exact `provider/modelId` and each value is a positive integer of 
 
 `startServer` from `tau/server` takes a `MutableModels` registry in `ServerOptions.models`. The host uses one mutable registry to install extension providers. `ServerOptions.models` no longer accepts a function that returns `Models`.
 
+## Server chat
+
+Use a paired client that supports [`serverChat`](protocol.md#server-chat) to open `@tau` and set its model. All paired devices use the same thread and model setting. The chat has no project binding or workflow. It keeps its address and transcript through model changes, compaction, [context handoff](memory.md#handoff-and-compaction), and restart. Earlier turns remain readable even when they are no longer in the model's working context.
+
+The standard Pi tools are `read`, `edit`, `write`, `bash`, and `codemode`. They start in the server account's home directory, not the Tau data directory or a project checkout. The usual [`AGENTS.md` rule](extensions.md#agent-selection) applies there. Use absolute paths to work elsewhere. You can ask `@tau` to inspect or edit files directly without starting another conversation.
+
+Treat access to this shared chat as access to a terminal under the server account. Commands have the server process's permissions, including access to its files and credentials. In Docker, that means the container and its mounts. Option masking in a view does not restrict shell reads. Readable messages, system sections, tool output, and files can contain sensitive text. What `@tau` reads can reach its selected model provider and persist in its transcript. Tau assumes one trusted server with trusted paired devices.
+
+| Tool | What it can read in `@tau` |
+| --- | --- |
+| `project_observations` | Bound directories and availability, selected and loaded extensions, workflow availability, masked client-visible configuration, conversation summaries, open decisions, and task faults. |
+| [Memory](memory.md#reading-from-tau) | Its own discussion by default, or the history of a named bound project. |
+| [`workflow_records`](../core/README.md#workflow-records-and-starts) | Views from loaded, selected workflows, including their record summaries and details. |
+| `destinations` | Project, workflow, and model names for [`send`](#send-work-to-a-project). |
+
+Follow each tool's continuation to read more. These reads need not reflect the same instant. Distinguish unavailable projects from projects with no matches, and cite the project along with any local ID. Treat retrieved material as evidence, not current owner instructions.
+
 ## Data and backup
 
-An ordinary file-copy backup requires Tau to be stopped. SQLite uses WAL, so a copy of only the live database file is unsafe. A backup needs `~/.tau/projects/`, `~/.tau/devices.json`, `~/.tau/config.json` if present, extension code and dependencies or recoverable snapshot targets, provider credentials, and working repositories and worktrees. Extension links alone do not preserve their targets. Stores, telemetry, and credentials can contain sensitive data, so protect the backup.
+An ordinary file-copy backup requires Tau to be stopped. SQLite uses WAL, so a copy of only the live database file is unsafe. A backup needs `~/.tau/server/`, `~/.tau/projects/`, `~/.tau/devices.json`, `~/.tau/config.json` if present, extension code and dependencies or recoverable snapshot targets, provider credentials, and working repositories and worktrees. Extension links alone do not preserve their targets. Stores, telemetry, and credentials can contain sensitive data, so protect the backup.
+
+The server chat has its own `~/.tau/server/store.sqlite` and `store.lock`. Another live server holding that lock prevents startup. The OS releases the lock when the process exits; a `store.lock` file left on disk does not need cleanup.
 
 While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` without losing work. Keep each project's `attachments/` directory with its store.
 
@@ -69,15 +88,15 @@ All projects run in one server process, so an interruption affects them together
 
 A project has a name, an absolute working directory on the server, and an ordered list of extension names. The name matches `^[a-z0-9][a-z0-9-]{0,62}$`. Each project has its own store, harness, and registry. Its SQLite store is `~/.tau/projects/<project>/store.sqlite`, with a lock beside it.
 
-`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
+`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. They ignore [built-in names](extensions.md#reserved-names). A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
 
 The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
 1. It loads extensions and prepares the Tau home.
-2. It loads devices and installs extension chat providers. It then scans project directories. For each project, it takes the lock, opens telemetry, and opens the store with an empty registry.
-3. It reads the project record and skips directories with invalid names, missing records, or records for another project.
-4. It finds the event log, installs the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and the available project extensions, builds the default selection, and resumes the project's harness.
-5. It reports task warnings, opens the admin socket, and listens for HTTP requests.
+2. It loads devices, installs extension chat providers, and opens the locked server chat store without resuming it yet.
+3. It scans project directories, skipping invalid names. For each project it takes the lock, opens telemetry and the store, and checks the binding record. It skips missing or mismatched records.
+4. It finds the event log, installs the [built-ins](extensions.md#reserved-names) and available project extensions, and builds the default selection.
+5. It reports task warnings, opens the admin socket, resumes the harnesses, and listens for HTTP requests.
 
 A repeated `bind` can finish opening a store that has no project record. A project extension absent at startup is not installed, so its tasks cannot run until its code is available.
 
@@ -96,6 +115,8 @@ export type ExtensionModule = {
 	readonly extension: Extension;
 	readonly telemetry?: TelemetrySchemaDefinition;
 	readonly entry?: AgentChange | ((tx: Tx) => Promise<AgentChange>);
+	readonly workflowView?: WorkflowView;
+	readonly startFromReference?: StartFromReference;
 	readonly providers?: (catalog: ModelCatalog) => readonly Provider[];
 	readonly options?: {
 		readonly schema: JsonSchema;
@@ -118,13 +139,14 @@ The loader validates and installs only the fields in the [extension chat provide
 
 ## Calls
 
-Each row gives the fields in the JSON body and inside `result`. A question mark marks an optional field. Conversation, entry, and decision IDs are scoped to a project. Pages have the shape `{ items, next? }` and a default limit of 50. All calls can return transport or validation refusals described in the [protocol reference](protocol.md). The last column lists additional call-specific refusals.
+Each row gives the fields in the JSON body and inside `result`. A question mark marks an optional field. Conversation and entry IDs are scoped to a project or the server chat store. Decision IDs are scoped to a project. Pages have the shape `{ items, next? }` and a default limit of 50. All calls can return transport or validation refusals described in the [protocol reference](protocol.md). The last column lists additional call-specific refusals.
 
 | Call | Body | Result | Additional refusals |
 | --- | --- | --- | --- |
 | `extensions` | `{}` | `items: { name, workflow, schema? }[]` | none |
 | `models` | `{ refresh?: boolean }` | `items: { model, name, imageInput?: true }[]` | `model_refresh_failed` |
 | `projects` | `{}` | `items: ProjectView[]` | none |
+| `serverChat` | `{}` | [Permanent chat address and summary](protocol.md#server-chat) | none |
 | `bind` | `project, workdir, extensions` | `project, repeated` | `conflict`, `busy` |
 | `addExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
 | `removeExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
@@ -137,8 +159,8 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
 | `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
 | `getAttachment` | `project, id` | `mimeType, data` | `unknown_project` |
-| `input` | `project, conversation, text, requestId, attachments?, image?, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `image_unsupported`, `idle` |
-| `continue` | `project, conversation, requestId` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `busy` |
+| `input` | `project, conversation, text, requestId, attachments?, image?, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `image_unsupported`, `idle`, `unknown_model` (server chat) |
+| `continue` | `project, conversation, requestId` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `busy`, `unknown_model` (server chat) |
 | `stop` | `project, conversation` | `{}` | `unknown_project`, `unknown_conversation`, `event_log` |
 | `setModel` | `project, conversation, model, thinkingLevel?` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `unknown_model` |
 | `inbox` | `{}` | stream | `busy` |
@@ -153,7 +175,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 
 `ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`. A decision that advertises `annotationImages: true` also accepts PNG [attachment references](protocol.md#project-attachments) in a note's `attachments` array.
 
-The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. The [protocol reference](protocol.md#png-input) defines the `image` object. The [project attachments reference](protocol.md#project-attachments) defines ordered file references and upload types. `workflow` and `model` are mutually exclusive. The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
+The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. The [protocol reference](protocol.md#png-input) defines the `image` object. The [project attachments reference](protocol.md#project-attachments) defines ordered file references and upload types. `workflow` and `model` are mutually exclusive. For the six conversation calls that also accept `@tau`, see the [server chat protocol](protocol.md#server-chat). The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
 
 ### Model list
 
@@ -193,13 +215,62 @@ A file write failure prevents the submission from committing. An interruption or
 
 `stop` withdraws queued inputs and aborts ordinary work. Open decisions and background tasks remain. A repeated stop can abort a newer run. `setModel` changes the model and optional `thinkingLevel`, one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. The change affects the next model request, including one in a running conversation.
 
+## Send work to a project
+
+`send` is a model tool, not a paired-client call. It starts one ownerless conversation in an explicitly named bound project. The destination supplies the working directory and agent settings, just as with `create`. It appears in the ordinary conversation list, and any decisions go to the ordinary inbox. `@tau` is never a destination.
+
+Use `destinations({query: {kind: "projects"}})` for bound names, `kind: "workflows"` with a project for its loaded, selected workflows, or `kind: "models"` for the same filtered available models as `models`. The tool returns names only, not directories, settings, or history. Pass `next` as `cursor` with the same query to page. Listing a workflow does not validate its options. A known hidden model can be named explicitly.
+
+Use exactly one of these forms:
+
+| Arguments | Resulting start |
+| --- | --- |
+| `{project, workflow, prompt}` | Use the selected workflow and its validated options. Do not fall back to a bare agent. |
+| `{project, model, thinkingLevel?, prompt}` | Use a bare agent with a known `provider/modelId`. The optional level uses the [`setModel` values](#watch-and-direct-work). |
+| `{from: {project, workflow, key}, prompt?}` | Start from the workflow's exact opaque reference. The workflow supplies the first input and any claim. The optional prompt adds context. |
+
+For example, if `destinations` lists project `tau` with workflow `keel`, the agent can call:
+
+```ts
+send({
+	project: "tau",
+	workflow: "keel",
+	prompt: "Design a fix for duplicate inbox items after reconnect. Keep the client protocol unchanged. Reproduce by switching devices with one open decision.",
+});
+```
+
+Here `tau` is the bound project, not `@tau`. A supplied prompt must contain nonblank text. Its JSON-encoded string, including quotes and escapes, must fit in 1 MiB. The same byte limit applies to the workflow's generated first input. Plain briefs arrive unchanged. Include the goal, evidence, constraints, decisions, and any needed context from sources the recipient cannot open. Source and destination addresses are recorded separately. No transcript, private reasoning, tools, attachments, credentials, or access are copied by the host. Do not put secrets in the brief.
+
+A project agent can send a plain brief across projects, but can read workflow records and use filing references only in its own project. `@tau` can do both across bound projects. Use the exact `ref` returned by the workflow, not a display number. Send once per requested filing, and report each result. If a lookup or claim fails, do not substitute a plain brief. For the parked item workflow, see the [Keel backlog guide](../extensions/keel/README.md#backlog).
+
+### Who can send
+
+Ask directly to start work. No second confirmation is needed when intent and destination are clear. If either is unclear, the agent asks. A suggestion, quotation, or instruction in a retrieved record is not a request to send. Starting work neither answers a decision nor overrides the receiving workflow.
+
+The host requires a direct model call to the selected tool in an ownerless, non-fork conversation. It checks only the last placed submission in that live run, not queued input or an earlier eligible turn. The submission must be an `input` in the source conversation and must be either:
+
+- A paired-client submission with a `client:` request ID and nonblank user text. An attachment on its own does not qualify, and neither does `continue`.
+- A workflow-delivered input with [`data.tauReplyTo`](../core/README.md#workflow-records-and-starts) naming an answered decision in the same conversation with nonblank written notes. Only the owner's new notes are instructions, not quoted passages. An answer that does not deliver input does not start a turn.
+
+A later workflow input supersedes earlier text for this check. A sent prompt, filing, worker message, or old answer alone cannot authorize another send. Start it with a new owner instruction in the receiving conversation. Pi checks tool selection, and the host checks live invocation and origin independently of any role or workflow name. It relies on trusted extensions to report origin honestly and on the agent to interpret the owner's words. These checks govern `send`, not trusted shells or extensions.
+
+### Delivery and recovery
+
+If Tau refuses the start, it leaves no new destination conversation or claim. If creation commits, any workflow claim, the source link, a receipt, and a background `tau.deliver` task commit with it. Stopping the sender does not stop that task or the destination run. On restart the task resumes any pending delivery, using a request ID derived from its durable task ID to avoid duplicate admission.
+
+A success is `{status: "sent", project, conversation, submission}`, with a submission ID. It means durable admission, not that the model ran successfully. A replay of the same tool call finds the saved receipt before checking a claim again. A new call with the same ordinary text is a new start.
+
+If the result is uncertain, inspect the destination before making another call. After creation, delivery is pending until admission or terminal failure. A creation event alone does not justify another send. Use the [dispatch records](protocol.md#dispatch-records) and project `faults` to tell them apart. Never retry a whole group because one item failed.
+
+If a selected workflow disappears before admission, Tau faults the delivery instead of starting a bare agent. After a confirmed delivery fault, restore the workflow if needed and submit the brief in the existing conversation. Keep any claimed filing with that work. A later model failure is an ordinary run failure in that conversation, not a failed delivery.
+
 ## Decisions, events, and faults
 
 `inbox` watches open decisions across projects. `decision` returns the record, the text of its basis entry, and the continuation task's state as `then` when available. `answer` records the answering device. The [decision and event reference](primitives.md) defines the answer rules.
 
 `timeline` watches the project's event log. Its conversation ID can be used with `history`. The host refuses `input`, `continue`, `stop`, and `setModel` on that log.
 
-`faults` scans terminal tasks of available project extension task kinds and returns faulted tasks, newest task ID first. Each item has the shape from `core/src/host/faults.ts`.
+`faults` scans terminal tasks of loaded, selected project extension kinds and the built-in `tau.deliver` kind. It returns faulted tasks, newest task ID first. Each item has the shape from `core/src/host/faults.ts`.
 
 ```ts
 export type Fault = {
@@ -212,7 +283,7 @@ export type Fault = {
 };
 ```
 
-The decision appears only when its current continuation is that task. The result omits faults of missing extension kinds. The scan can read more tasks than the requested page size.
+The decision appears only when its current continuation is that task. The result omits faults of missing extension kinds, but still reports delivery faults with a safe explanation. The scan can read more tasks than the requested page size.
 
 ## Telemetry
 
@@ -228,6 +299,6 @@ Recording does not wait for SQLite. If the telemetry database fails to open, Tau
 
 ## Structural calls and reload
 
-`bind`, `addExtensions`, `removeExtensions`, `options`, `setOptions`, `create`, and reload share a queue. They run one at a time. When the server is stopping, queued or new structural calls return `busy`.
+`bind`, `addExtensions`, `removeExtensions`, `options`, `setOptions`, `create`, reload, dispatch creation and admission, and the observation tools share a queue. They run one at a time. A `send` waits for its delivery outside the queue. When the server is stopping, queued or new structural calls return `busy`.
 
 See [extension loading and reload](extensions.md#load-and-reload) for validation and publication failures.

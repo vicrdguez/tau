@@ -2,7 +2,12 @@ import { conversationName, type DecisionId, decision } from "tau";
 import type { ConversationId, EntryId, Tx } from "tau/durable";
 import { handoverItems, originText } from "./backlog.ts";
 import { addedChecks, parseChecks } from "./checks.ts";
-import { type Action, mergeMembers } from "./machine.ts";
+import {
+	type Action,
+	cleanupLines,
+	mergeMembers,
+	publicationText,
+} from "./machine.ts";
 import { workRef, workTitle } from "./shell.ts";
 import {
 	ArenaEntry,
@@ -179,8 +184,11 @@ export async function reviewText(
 	work: WorkId,
 	w: Work,
 	proposal: Proposal,
-	resolution: string | null,
-	delta?: string,
+	{
+		resolution,
+		delta,
+		reopened,
+	}: { resolution?: string; delta?: string; reopened?: true } = {},
 ) {
 	const last = w.design.rounds.at(-1),
 		pending = w.design.pending;
@@ -192,7 +200,8 @@ export async function reviewText(
 		previous = prior?.proposal ?? binding?.document,
 		id = prior?.decision ?? binding?.decision;
 	const question = w.design.route?.route === "question";
-	const changes = !question && (await designChanges(tx, previous, proposal));
+	const changes =
+		!question && !reopened && (await designChanges(tx, previous, proposal));
 	const notes = (!question || prior) && id && (await feedback(tx, id));
 	const checks =
 		w.delivery.at === "unbuilt" && w.checksFile !== undefined
@@ -200,6 +209,8 @@ export async function reviewText(
 			: undefined;
 	return [
 		`# ${reviewTitle(w, await workTitle(tx, work))}`,
+		reopened &&
+			"Reopened from the backlog. This is the complete saved revision.",
 		w.checksAdded
 			? addedChecks(w.checksAdded)
 			: checks &&
@@ -211,7 +222,7 @@ export async function reviewText(
 		!question && reviewGuidance(w),
 		!question && (await arenaSummary(tx, w)),
 		changes,
-		notes && `Owner notes\n${notes}`,
+		notes && `${reopened ? "Owner's deferral notes" : "Owner notes"}\n${notes}`,
 		resolution && `Challenge resolved\n${resolution}`,
 		delta ?? proposal.text,
 		proposal.details &&
@@ -233,7 +244,7 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 						id,
 						w,
 						(await tx.entry(DocumentEntry, b.proposal))!.data,
-						null,
+						b.reopened ? { reopened: true } : {},
 					)),
 			};
 		case "handover": {
@@ -307,7 +318,14 @@ export async function renderBasis(tx: Tx, id: WorkId, w: Work, b: Basis) {
 		case "request_cancel":
 			return {
 				title: `${name} · cancel?`,
-				text: "Cancel this work, or continue it unchanged.",
+				text: [
+					b.resumeDesigner
+						? "Cancel this work, or return to the designer."
+						: "Cancel this work, or continue it unchanged.",
+					b.reason,
+				]
+					.filter(Boolean)
+					.join("\n\n"),
 			};
 		case "unpark":
 			return {
@@ -403,7 +421,9 @@ export function buildStatus(w: Work, now: number) {
 			lines.push(
 				`${d.build?.repo.github && d.outcome !== "accepted" ? "Prepared" : "Landed"}: ${d.landed.sha}.`,
 			);
-		if (d.publication) lines.push(d.publication);
+		const publication = publicationText(d.publication);
+		if (publication) lines.push(publication);
+		if (d.cleanup) lines.push(...cleanupLines(d.cleanup));
 	}
 	if (!b) return lines.join("\n");
 	lines.push(
@@ -564,14 +584,15 @@ export async function renderMessage(
 				.filter(Boolean)
 				.join("\n\n");
 		case "challenged":
-			return `Private challenge. No review has opened. Read \`design\`, address each finding and include your response in \`resolution\` when you resubmit.\n\n${m.report}`;
+			return `Private challenge. No review has opened. Read \`read_design\`, address each finding and include your response in \`resolution\` when you resubmit.\n\n${m.report}`;
 		case "answered": {
 			const d = await decision(tx, m.decision);
 			if (!d) throw Error("Missing decision");
-			const basis = (await tx.entry(BasisEntry, d.basis))!.data.text;
+			const basis = m.resumeDesigner
+				? (await tx.entry(BasisEntry, d.basis))!.data.text
+				: undefined;
 			const notes = await feedback(tx, d.id);
-			const context = d.title;
-			return [`Owner chose ${m.choice}: ${context}`, notes]
+			return [`Owner chose ${m.choice}: ${d.title}`, basis, notes]
 				.filter(Boolean)
 				.join("\n\n");
 		}

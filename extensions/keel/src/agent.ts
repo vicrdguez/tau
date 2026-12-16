@@ -4,6 +4,7 @@ import {
 	decision,
 	proposeConversationName,
 	setConversationName,
+	type WorkflowInputData,
 } from "tau";
 import type { Context } from "tau/chord";
 import {
@@ -23,13 +24,13 @@ import { submissionFailure } from "./dispatch/failure.ts";
 import type { About } from "./machine.ts";
 import { isDesignerEntry } from "./roles.ts";
 import { background, transition, workIsOpen } from "./shell.ts";
-import { InputEntry, SeatDoc, type WorkId } from "./work.ts";
+import { BasisEntry, InputEntry, SeatDoc, type WorkId } from "./work.ts";
 
 type Runtime = Pick<
 	TaskRuntime<unknown, unknown, unknown, object>,
 	"commit" | "conversation" | "waitForTask" | "signal"
 >;
-type Input = {
+type Input = Pick<WorkflowInputData, "tauReplyTo"> & {
 	work: WorkId;
 	to: ConversationId;
 	stamp: number;
@@ -155,13 +156,17 @@ export async function runAgent(
 					!(await tx.submissionByRequest(to, inputKey(work, stamp))))
 			)
 				throw Error("The worker no longer holds this assignment.");
+			const data = {
+				stamp: inputStamp,
+				...(input.tauReplyTo !== undefined && { tauReplyTo: input.tauReplyTo }),
+			} satisfies WorkflowInputData;
 			return handle.admit(tx, {
 				type: "input",
 				content: text,
 				requestId: key,
 				whenBusy: "steer",
 				...(input.steer && { whenIdle: "reject" as const }),
-				entry: { kind: InputEntry.kind, data: { stamp: inputStamp } },
+				entry: { kind: InputEntry.kind, data },
 			});
 		});
 		return await settlement(r, to, id, ctx);
@@ -241,10 +246,20 @@ export const answer = once<DecisionInput<string>>(
 				d.subject.startsWith(prefix)
 			) {
 				const key = d.subject.slice(prefix.length);
+				const resumeDesigner =
+					key === "cancel" &&
+					d.choice === "continue" &&
+					(await tx.entry(BasisEntry, d.basis))?.data.resumeDesigner;
 				await transition(
 					tx,
 					id,
-					{ kind: "answered", decision: d.id, choice: d.choice, key },
+					{
+						kind: "answered",
+						decision: d.id,
+						choice: d.choice,
+						key,
+						...(resumeDesigner && { resumeDesigner }),
+					},
 					r.now(),
 				);
 			}
@@ -325,7 +340,10 @@ export const nameDesignerHook = hook(GenerationTask, {
 export const stop = once<{ conversation: ConversationId }>(
 	"keel.stop",
 	async ({ input }, r, ctx) => {
-		await (await r.conversation(input.conversation, ctx))?.abort(ctx);
+		const target = await r.conversation(input.conversation, ctx);
+		if (!target)
+			throw Error(`Cannot stop missing conversation #${input.conversation}.`);
+		await target.abort(ctx);
 		await r.commit(() => done, ctx);
 	},
 );

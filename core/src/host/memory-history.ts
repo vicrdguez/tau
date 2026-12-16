@@ -1,11 +1,11 @@
-import type { Decision, DecisionId } from "tau";
 import type {
 	ConversationId,
 	Cursor,
 	EntryId,
 	EntryRecord,
 	Tx,
-} from "tau/durable";
+} from "@earendil-works/pi-durable";
+import type { Decision, DecisionId } from "../store/index.js";
 
 export const readers = {
 	list: "memory_list",
@@ -20,8 +20,9 @@ const PROSE = 3072;
 const ROWS = 6;
 
 export type Direction = "newer" | "older";
-type Place = { conversation: ConversationId; entry: EntryId };
-type ReadStart = {
+type Scope = { project?: string | undefined };
+type Place = Scope & { conversation: ConversationId; entry: EntryId };
+type ReadStart = Scope & {
 	conversation: ConversationId;
 	entry: EntryId | undefined;
 	offset: number | undefined;
@@ -246,8 +247,9 @@ async function requireConversation(history: History, id: ConversationId) {
 
 export async function list(
 	history: History,
-	current: ConversationId,
+	current: ConversationId | undefined,
 	before?: ConversationId,
+	project?: string,
 ) {
 	const rows: CatalogRow[] = [];
 	const eventLog = await history.eventLog();
@@ -262,6 +264,7 @@ export async function list(
 		if (record.owner) row.owner = record.owner.conversationId;
 		if (record.parent)
 			row.fork = {
+				project,
 				conversation: record.parent.conversationId,
 				entry: record.parent.at,
 			};
@@ -277,10 +280,17 @@ export async function list(
 		}
 		rows.push(row);
 	}
-	return { current, eventLog, rows, nextBefore };
+	const result = { current, eventLog, rows };
+	return project === undefined
+		? { ...result, nextBefore }
+		: {
+				project,
+				...result,
+				next: nextBefore === null ? null : { project, before: nextBefore },
+			};
 }
 
-export function parseQuery(query: string) {
+function parseQuery(query: string) {
 	if (query.length > 200)
 		throw new Error("Query must hold at most 200 characters.");
 	const terms = Array.from(
@@ -319,10 +329,32 @@ function matchOffset(text: string, terms: readonly RegExp[]) {
 
 export async function search(
 	history: History,
-	terms: readonly RegExp[],
-	conversation?: ConversationId,
-	before?: EntryId,
+	{
+		query,
+		conversation,
+		before,
+		project,
+	}: Scope & {
+		query: string;
+		conversation: ConversationId | undefined;
+		before: EntryId | undefined;
+	},
 ) {
+	const terms = parseQuery(query);
+	const resume = (before: number) => ({ project, query, conversation, before });
+	// The full query is part of the scoped continuation and may grow when JSON-escaped.
+	const envelopeBytes =
+		project === undefined
+			? 0
+			: byteLength({
+					project,
+					hits: [],
+					next: resume(Number.MAX_SAFE_INTEGER),
+				});
+	const hitBudget = Math.min(
+		1300,
+		Math.floor((BYTES - envelopeBytes - (ROWS - 1)) / ROWS),
+	);
 	if (conversation !== undefined)
 		await requireConversation(history, conversation);
 	const answers = await answersByBasis(history);
@@ -344,7 +376,7 @@ export async function search(
 			const offset = matchOffset(text, terms);
 			if (offset === undefined) continue;
 			const hit: Hit = {
-				from: { conversation: id, entry: row.id, offset },
+				from: { project, conversation: id, entry: row.id, offset },
 				kind: clip(row.kind, 64),
 				snippet: "",
 			};
@@ -355,7 +387,7 @@ export async function search(
 				start,
 				"newer",
 				192,
-				(snippet) => byteLength({ ...hit, snippet }) <= 1300,
+				(snippet) => byteLength({ ...hit, snippet }) <= hitBudget,
 			).slice;
 			hits.push(hit);
 			hits.sort((a, b) => b.from.entry - a.from.entry);
@@ -364,11 +396,15 @@ export async function search(
 	}
 	const more = hits.length > ROWS;
 	if (more) hits.pop();
-	return { hits, nextBefore: more ? (hits.at(-1)?.from.entry ?? null) : null };
+	const nextBefore = more ? (hits.at(-1)?.from.entry ?? null) : null;
+	return project === undefined
+		? { hits, nextBefore }
+		: { project, hits, next: nextBefore === null ? null : resume(nextBefore) };
 }
 
 export async function read(history: History, start: ReadStart) {
-	const { conversation, direction, entry, offset } = start;
+	const { project, conversation, direction, entry, offset } = start;
+	const header = project === undefined ? {} : { project, conversation };
 	await requireConversation(history, conversation);
 	const answers = await answersByBasis(history);
 	const eventLog = await history.eventLog();
@@ -387,6 +423,7 @@ export async function read(history: History, start: ReadStart) {
 	let first = true;
 	let left = PROSE;
 	const roomForNext = {
+		project,
 		conversation,
 		entry: Number.MAX_SAFE_INTEGER,
 		offset: Number.MAX_SAFE_INTEGER,
@@ -401,6 +438,7 @@ export async function read(history: History, start: ReadStart) {
 		checkOffset(text, from);
 		if (newer ? from === text.length : from === 0) continue;
 		const makeNext = (boundary: number) => ({
+			project,
 			conversation,
 			entry: row.id,
 			offset: boundary,
@@ -433,6 +471,7 @@ export async function read(history: History, start: ReadStart) {
 			left,
 			(text, at) =>
 				byteLength({
+					...header,
 					rows: [...rows, { ...slice, offset: newer ? from : at, text }],
 					next: roomForNext,
 				}) <= BYTES,
@@ -448,20 +487,23 @@ export async function read(history: History, start: ReadStart) {
 	if (first && entry !== undefined)
 		throw new Error("Entry is not visible in this conversation.");
 	if (!newer) rows.reverse();
-	return { rows, next };
+	return { ...header, rows, next };
 }
 
 export async function readDecision(
 	history: History,
 	id: DecisionId,
 	offset = 0,
+	project?: string,
 ) {
 	const { record, basis } = await history.decision(id);
 	const header = {
+		...(project === undefined ? {} : { project, id }),
 		status: record.status,
 		conversation: record.conversation,
-		basis: { conversation: basis.conversationId, entry: basis.id },
+		basis: { project, conversation: basis.conversationId, entry: basis.id },
 	};
+	const resume = (offset: number) => ({ project, id, offset });
 	const rendered = decisionText(record, body(basis));
 	checkOffset(rendered, offset);
 	const { slice: text, boundary } = fit(
@@ -469,12 +511,11 @@ export async function readDecision(
 		offset,
 		"newer",
 		PROSE,
-		(text, at) =>
-			byteLength({ ...header, text, next: { id, offset: at } }) <= BYTES,
+		(text, at) => byteLength({ ...header, text, next: resume(at) }) <= BYTES,
 	);
 	return {
 		...header,
 		text,
-		next: boundary === rendered.length ? null : { id, offset: boundary },
+		next: boundary === rendered.length ? null : resume(boundary),
 	};
 }

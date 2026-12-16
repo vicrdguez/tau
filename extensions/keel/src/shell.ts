@@ -1,9 +1,12 @@
 import {
 	conversationName,
+	type DecisionId,
+	decision,
 	emit,
 	prose,
 	request,
 	role,
+	type StartFromReference,
 	saveWorkspaceSnapshot,
 	setConversationName,
 	withdraw,
@@ -17,16 +20,19 @@ import {
 } from "tau/durable";
 import { answer, done, inputKey, message, stop } from "./agent.ts";
 import {
-	browse,
 	describeItem,
 	fileItem,
 	filing,
 	itemAt,
+	itemKey,
+	itemNumber,
+	saveDesign,
+	savedDesignAt,
 	settleItems,
 } from "./backlog.ts";
 import { checksReady } from "./checks.ts";
 import { entry as designerSettings } from "./extension.ts";
-import { type Event, mergeMembers, step } from "./machine.ts";
+import { deferredProposal, type Event, mergeMembers, step } from "./machine.ts";
 import {
 	buildDocument,
 	buildStatus,
@@ -54,6 +60,7 @@ import {
 	DocumentEntry,
 	type GuidanceKind,
 	InputEntry,
+	ItemEntry,
 	type ItemId,
 	KeelEvent,
 	type Origin,
@@ -81,6 +88,15 @@ export const workTitle = async (tx: Tx, id: WorkId) =>
 export async function workRef(tx: Tx, id: WorkId) {
 	return `${JSON.stringify(await workTitle(tx, id))} (#${id})`;
 }
+export async function savedDesignText(
+	tx: Tx,
+	work: WorkId,
+	decision: DecisionId,
+) {
+	const proposal = deferredProposal(await tx.doc(WorkDoc, work), decision);
+	if (proposal !== undefined)
+		return (await tx.entry(DocumentEntry, proposal))!.data.text;
+}
 export const background = (conversationId: WorkId) =>
 	({
 		ownership: { kind: "conversation" },
@@ -96,8 +112,7 @@ export type Command =
 	  >
 	| { kind: "file"; text: string; evidence: EntryId }
 	| { kind: "route"; item: ItemId; action: RouteAction; note: string }
-	| { kind: "backlog"; query?: string; before?: ItemId }
-	| { kind: "unpark"; item: ItemId }
+	| { kind: "unpark"; item: ItemId; cwd: string }
 	| { kind: "assign"; text: string; worker?: string }
 	| { kind: "verdict"; outcome: "pass" | "block"; text: string }
 	| { kind: "status" }
@@ -202,9 +217,37 @@ export async function publish(
 	stamp: number,
 	now: number,
 ) {
-	if (command.kind === "backlog") return browse(tx, command);
-	const work = await tx.doc(WorkDoc, id);
 	const seat = await tx.doc(SeatDoc, from);
+	if (command.kind === "unpark") {
+		const { item } = command;
+		const saved = await savedDesignAt(tx, item);
+		if (saved) {
+			await transition(
+				tx,
+				saved.work,
+				{ kind: "reopen_design", decision: saved.decision },
+				now,
+			);
+			return `Reopened saved design #${item} for owner review in ${await workRef(tx, saved.work)}.`;
+		}
+		const row = await itemAt(tx, item);
+		if (row?.routing.status !== "parked")
+			throw new Refused(`Item #${item} is not parked.`);
+		if (!seat.work) await adopt(tx, id, command.cwd, now);
+		return transition(
+			tx,
+			id,
+			{
+				kind: "unpark",
+				item,
+				stamp,
+				text: await describeItem(tx, await filing(tx, row)),
+			},
+			now,
+			seat.stamp,
+		);
+	}
+	const work = await tx.doc(WorkDoc, id);
 	if (command.kind === "file") {
 		const { entry, row } = await fileItem(
 			tx,
@@ -333,7 +376,7 @@ export async function publish(
 		if (row?.routing.status === "parked") {
 			if (action !== "take" || work.design.bindings.length)
 				throw new Refused(
-					`Item #${item} is parked. A designer can take it before approval, or the owner can start it through unpark.`,
+					`Item #${item} is parked. A designer can take it before approval, or the owner can start it with send or through unpark.`,
 				);
 		} else if (row?.routing.status !== "open")
 			throw new Refused(`Item #${item} is not open.`);
@@ -370,22 +413,6 @@ export async function publish(
 						: { status: "taken", work: id };
 		row.notes.push({ by: id, action, note });
 		return `Routed #${item} as ${action}.${action === "take" ? " The design needs owner review." : ""}`;
-	}
-	if (command.kind === "unpark") {
-		const row = await itemAt(tx, command.item);
-		if (row?.routing.status !== "parked")
-			throw new Refused(`Item #${command.item} is not parked.`);
-		return transition(
-			tx,
-			id,
-			{
-				...command,
-				stamp,
-				text: await describeItem(tx, await filing(tx, row)),
-			},
-			now,
-			current,
-		);
 	}
 	if (command.kind === "assign") {
 		const task = await tx.appendEntry(TaskEntry, from, {
@@ -426,7 +453,9 @@ export async function publish(
 			throw new Refused("Supply either document or base, not both.");
 		const latest = revision(work.design);
 		if (!latest || latest !== base)
-			throw new Refused("Stale design revision. Read design again.");
+			throw new Refused(
+				"Stale design revision. Use `read_design` for the current revision.",
+			);
 		const previous = (await tx.entry(DocumentEntry, latest))!.data;
 		text = previous.text;
 		details ??= previous.details;
@@ -434,7 +463,7 @@ export async function publish(
 			const start = text.indexOf(before);
 			if (start < 0 || start !== text.lastIndexOf(before))
 				throw new Refused(
-					"Each edit must match exactly once. Read design for the current text.",
+					"Each edit must match exactly once. Use `read_design` for the current text.",
 				);
 			text = text.slice(0, start) + after + text.slice(start + before.length);
 		}
@@ -481,14 +510,12 @@ export async function publish(
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: await reviewText(
-					tx,
-					id,
-					work,
-					proposal,
-					resolution ?? null,
-					delta && placeFigures(delta, figures),
-				);
+			: await reviewText(tx, id, work, proposal, {
+					...(resolution && { resolution }),
+					...(delta !== undefined && {
+						delta: delta && placeFigures(delta, figures),
+					}),
+				});
 	const entry = await tx.appendEntry(DocumentEntry, id, { data: proposal });
 	return transition(
 		tx,
@@ -550,11 +577,20 @@ export async function transition(
 	// Render first because transcript reads cannot follow a table write.
 	const effects = await Promise.all(
 		actions.map(async (a) => {
-			if (a.do === "tell")
-				return {
-					...a,
-					text: await renderMessage(tx, id, work, a),
-				};
+			if (a.do === "tell") {
+				const m = a.message;
+				const answered =
+					a.to === "designer" && m.kind === "answered" && m.key === "design"
+						? await decision(tx, m.decision)
+						: undefined;
+				const tauReplyTo =
+					answered?.status === "answered" &&
+					answered.conversation === id &&
+					answered.annotations.some(({ text }) => text.trim())
+						? answered.id
+						: undefined;
+				return { ...a, text: await renderMessage(tx, id, work, a), tauReplyTo };
+			}
 			if (a.do === "ask")
 				return {
 					...a,
@@ -590,7 +626,11 @@ export async function transition(
 		switch (a.do) {
 			case "ask": {
 				const basis = await tx.appendEntry(BasisEntry, id, {
-					data: { text: a.text },
+					data: {
+						text: a.text,
+						...(a.basis.kind === "request_cancel" &&
+							a.basis.resumeDesigner && { resumeDesigner: true }),
+					},
 				});
 				const { id: asked } = await request(tx, {
 					subject: `keel:${id}:${a.key}`,
@@ -649,6 +689,7 @@ export async function transition(
 						advisory: true as const,
 					}),
 					...(a.message.kind === "answered" && { failureContext: a.text }),
+					...(a.tauReplyTo !== undefined && { tauReplyTo: a.tauReplyTo }),
 				};
 				await tx.createTask(message, input, place);
 				break;
@@ -712,6 +753,15 @@ export async function transition(
 			case "emit":
 				await emit(tx, KeelEvent, { conversation: id, at: now, text: a.text });
 				break;
+			case "save_design": {
+				const item = await saveDesign(tx, id, a.decision);
+				await emit(tx, KeelEvent, {
+					conversation: id,
+					at: now,
+					text: `Design saved to backlog item #${item}. Ask a Keel designer to reopen it with unpark({item: ${item}}).`,
+				});
+				break;
+			}
 			case "take_parked":
 				if (a.seed) {
 					const next = await spawn(
@@ -805,6 +855,57 @@ export async function completeArena(
 		now,
 	);
 }
+export const startFromReference: StartFromReference = async (
+	tx,
+	{ reference, prompt },
+) => {
+	const item = itemNumber(reference.key);
+	if (item === undefined || reference.workflow !== "keel")
+		return { kind: "refused", message: "Invalid Keel filing reference." };
+	const row = await itemAt(tx, item);
+	if (!row || itemKey(item, row) !== reference.key)
+		return {
+			kind: "refused",
+			message: `The filing reference for item ${item} is missing or stale.`,
+		};
+	if (row.routing.status !== "parked")
+		return {
+			kind: "refused",
+			message: `Item ${item} is ${row.routing.status}, not parked.`,
+		};
+	const entry = await tx.entry(ItemEntry, row.entry);
+	if (!entry || entry.data.item !== item)
+		return {
+			kind: "refused",
+			message: `The filing for item ${item} is unavailable.`,
+		};
+	const text = await describeItem(tx, entry, { agent: true });
+	return {
+		kind: "ready",
+		prompt:
+			backlogInput({ item: text }) +
+			(prompt === undefined ? "" : `\nRequested context\n${prompt}`),
+		async claim(tx, { conversation, cwd, at }) {
+			const row = await itemAt(tx, item);
+			if (
+				!row ||
+				row.routing.status !== "parked" ||
+				itemKey(item, row) !== reference.key
+			)
+				throw new Refused(`Item ${item} is no longer available to claim.`);
+			const id = conversation as WorkId;
+			await adopt(tx, id, cwd, at);
+			(await tx.doc(WorkDoc, id)).origin = { item, kind: "parked" };
+			row.routing = { status: "taken", work: id };
+			await emit(tx, KeelEvent, {
+				conversation,
+				at,
+				text: `Claimed parked item ${item} for #${id} (filing entry ${entry.id} in #${entry.conversationId}).`,
+			});
+		},
+	};
+};
+
 export async function spawn(
 	tx: Tx,
 	cwd: string,

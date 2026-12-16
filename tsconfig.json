@@ -8,7 +8,7 @@
 			"path": "extensions/claude-code"
 		},
 		{
-			"path": "extensions/memory"
+			"path": "extensions/devshell"
 		},
 		{
 			"path": "extensions/w1"

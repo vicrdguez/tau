@@ -14,7 +14,7 @@
 			"tau": ["./testing"]
 		}
 	},
-	"tau-memory": {
+	"tau-devshell": {
 		"extension": true,
 		"tau": [".", "./durable", "./schema"],
 		"testOnly": {

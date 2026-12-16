@@ -2,49 +2,40 @@ import { type DecisionId, decision } from "tau";
 import { done, once } from "../agent.ts";
 import { describeItem, fileItem } from "../backlog.ts";
 import { feedback } from "../messages.ts";
-import { converge, nodeExec } from "../repo/index.ts";
+import { nodeExec } from "../repo/index.ts";
 import { spawn, transition, workRef } from "../shell.ts";
 import { WorkDoc, type WorkId } from "../work.ts";
+import { cleanClosedWork } from "./cleanup.ts";
 
 export const close = once<{ work: WorkId }>(
 	"keel.close",
 	async ({ input: { work } }, r, ctx) => {
-		const w = (await r.snapshot(WorkDoc, work, ctx))!;
-		if (w.delivery.at !== "closed")
+		const initial = await r.snapshot(WorkDoc, work, ctx);
+		if (initial?.delivery.at !== "closed")
 			throw Error("Close requires a closed work.");
-		const kept: string[] = [];
-		for (const id of w.procedures) {
-			const {
-				state: { outcome },
-			} = await r.waitForTask(id, ctx);
-			if (outcome.status !== "completed")
-				kept.push(`Task ${id} ended ${outcome.status}.`);
-		}
-		const b = w.delivery.build;
-		if (b) {
-			const drained = !kept.length;
-			for (const { worktree: target, merged } of Object.values(b.workers)) {
-				if (!target) continue;
-				if (!drained) {
-					kept.push(target.path);
-					continue;
+		const failures: string[] = [];
+		for (const id of initial.procedures) {
+			try {
+				const {
+					state: { outcome },
+				} = await r.waitForTask(id, ctx);
+				if (outcome.status !== "completed") {
+					const reason = outcome.error?.message ?? outcome.reason;
+					failures.push(
+						`Task ${id} ended ${outcome.status}${reason ? `: ${reason}` : "."}`,
+					);
 				}
-				try {
-					const result = await converge(nodeExec, b.repo, {
-						kind: "remove",
-						key: target.key,
-						target,
-						...(merged && { merged: true, mergedHead: merged }),
-					});
-					if (result.kind !== "removed")
-						kept.push(`${target.path}: ${JSON.stringify(result)}`);
-				} catch (error) {
-					kept.push(`${target.path}: ${error}`);
-				}
+			} catch (error) {
+				if (r.signal.aborted) throw error;
+				failures.push(`Could not confirm task ${id} stopped: ${error}`);
 			}
 		}
+		// A landing that claimed CAS can finish while close is draining it.
+		const w = await r.snapshot(WorkDoc, work, ctx);
+		if (!w) throw Error("Missing closed work.");
+		const cleanup = await cleanClosedWork(nodeExec, work, w, failures);
 		await r.commit(async (tx) => {
-			await transition(tx, work, { kind: "cleaned", kept }, r.now());
+			await transition(tx, work, { kind: "cleaned", ...cleanup }, r.now());
 			return done;
 		}, ctx);
 	},

@@ -9,14 +9,14 @@ Tau has two execution modes. Checkout commands validate files as you edit them. 
 - `packages.nix` builds the executable, private server runtime, and extension artifacts.
 - `image.nix` owns the Linux container image and its runtime filesystem.
 - `standalone.nix` makes a portable archive from the installed core runtime and an official Node binary.
-- `launchagent.nix` installs the built `tau` package as a macOS login service.
+- `launchagent.nix` wraps the built `tau` package and installs it as a macOS login service.
 - `dev.nix` owns checkout preparation and developer commands.
 - `checks.nix` owns isolated acceptance and installed-artifact verification.
 - `runtime-check.nix` and `image-check.nix` inspect the installed runtime and image archive.
 
 Packages do not depend on checks. Check derivations do not call checkout wrappers or invoke another Nix build. Workspace acceptance and local lint share the lint action, without sharing checkout preparation.
 
-The extension list comes from workspace records in the lockfile. Packages, extension checks, and named test commands use that list. The installed verifier explicitly covers claude-code, keel, memory, W1, W2, and webkit. Adding another extension must also account for installed verification.
+The extension list comes from workspace records in the lockfile. Packages, extension checks, and named test commands use that list. The installed verifier explicitly covers claude-code, devshell, keel, W1, W2, and webkit. Adding another extension must also account for installed verification. The same verifier runs built-in [Memory](../docs/memory.md) and codemode in a default chat with no installed extensions.
 
 ## Artifact builds
 
@@ -64,9 +64,11 @@ nix run .#tau -- device pair phone
 nix run .#tau -- device list
 ```
 
-Extensions are optional and are not installed by `nix run`. An empty extension directory starts an empty server. Use the existing extension installation workflow when needed. The CLI prints usage and exits 2 for `--help`.
+Extensions are optional and are not installed by `nix run`. Built-in tools, including Memory, are available without installing anything. Use the existing extension installation workflow when needed. The CLI prints usage and exits 2 for `--help`.
 
-On Apple Silicon macOS, `nix run .#install-launchagent` puts the already-built `tau` package in a dedicated `tau-launchagent` Nix profile. The LaunchAgent points to that profile. Rerun the command after pulling updates to switch the profile and restart the service. Pass `-- --allow-host NAME` to add a hostname to `~/.tau/config.json` before the service restarts. Repeat `--allow-host NAME` to add more than one hostname. Without the flag, the installer leaves the config file alone. The command does not build anything after it starts and does not write to the checkout.
+On Apple Silicon macOS, `nix run .#install-launchagent` puts a service-specific `bin/tau` in the dedicated `tau-launchagent` Nix profile. The wrapper appends the flake's pinned GitHub CLI (`gh`) to Tau's PATH for subprocesses and agent shells, preserving the precedence of commands already on PATH. The profile retains `gh` in its Nix store closure. The installer does not configure GitHub authentication; Keel still needs existing `gh` authentication available to the service user. Other deployments that use Keel's GitHub publication must supply `gh` on the server's PATH themselves.
+
+After updating the checkout, rerun `nix run .#install-launchagent` when it is safe to restart Tau. This switches the profile and reloads the service. Pass `-- --allow-host NAME` to add a hostname to `~/.tau/config.json` before the service restarts. Repeat `--allow-host NAME` to add more than one hostname. Without the flag, the installer leaves the config file alone. The command does not build anything after it starts and does not write to the checkout.
 
 ## Build and run the Linux image
 
@@ -119,12 +121,13 @@ Help and package listing do not link dependencies into the checkout or compile s
 | --- | --- |
 | `workspace` | Lock consistency, import boundaries, Biome, Nix formatting, and development-tool tests. |
 | `core` | Core compilation, emitted assets, and core tests. |
-| `extension-claude-code`, `extension-keel`, `extension-memory`, `extension-w1`, `extension-w2`, `extension-webkit` | Core dependency compilation and the selected extension's typechecking and tests. |
+| `extension-claude-code`, `extension-devshell`, `extension-keel`, `extension-w1`, `extension-w2`, `extension-webkit` | Core dependency compilation and the selected extension's typechecking and tests. |
 | `e2e` | Typechecking and real-server tests, including restart and extension-loading behavior. |
 | `verify-build` | Actual public installed executable and extension artifact verification. |
 | `verify-runtime` | The same real-server verifier against the private runtime and all extension artifacts. |
 | `runtime-content` | Runtime closure excludes public Tau, development dependencies, full Node, archives, hidden npm locks, TypeScript, and selected unrelated provider dependencies. |
 | `standalone-archive` | Builds the standalone archive and rejects Nix store references in its unpacked tree. |
+| `launchagent-path`, Darwin only | The LaunchAgent profile's `bin/tau` makes `gh` available to direct subprocesses and Bash while preserving incoming command precedence. Runs offline without starting Tau. |
 | `docker-image`, Linux only | Archive architecture, layers, entrypoint, user, home volume and ownership, temporary-directory mode, CA configuration, and runtime contents. |
 
 Workspace lint needs the whole tracked tree. Other checks include selected package inputs and explicit runner files, not arbitrary root files or the whole tools directory. Core's export tests read `core/README.md`, so that README remains a real input. E2E loads the extension source trees at runtime, even though its TypeScript project references only core.

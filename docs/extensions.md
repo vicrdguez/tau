@@ -71,7 +71,7 @@ Clients can select a model as `providerId/modelId` without adding the extension 
 
 ## Agent selection
 
-The project default contains the built-in `system-prompt`, `coding-tools`, `codemode`, and `agents-md` extensions and available project extensions without `entry`. A workflow is not part of the default.
+The project default contains all [built-ins](#reserved-names) and available project extensions without `entry`. A workflow is not part of the default. `coding-tools`, [`memory`](memory.md), and `tau-dispatch` are optional for roles. Exact extension and tool selections do not add their tools automatically.
 
 | Agent selection | Extensions received |
 | --- | --- |
@@ -81,11 +81,17 @@ The project default contains the built-in `system-prompt`, `coding-tools`, `code
 
 An open role follows changes to the default on its next model request. An in-flight request keeps its selection. A closed role does not acquire extensions added to the project.
 
-If a role must exclude particular tools, select both its extensions and tools exactly. An open role must remove the other roles' tools from its own extension by name. A prompt section must check its intended audience because a tool filter does not hide sections.
+To omit `send`, `destinations`, and `workflow_records` from an open role, use `extensions: { remove: [{ name: "tau-dispatch" }] }` in its `AgentChange`. This removes the optional built-in by name, without importing a host object. It does not disable the host's delivery task. Keel uses this removal for open roles other than the designer and exact selection for its closed roles. Tool selection does not grant permission to send. The host independently checks the [live call, ownership, fork, and last input](host.md#who-can-send).
+
+For a closed role, select both its extensions and tools exactly. To filter tools from its own workflow extension, an open role must remove the other roles' tools by name. A prompt section must check its intended audience because a tool filter does not hide sections.
 
 Tau gives every new agent a base system prompt with an introduction, guidance for tools offered to the model, and general response rules. The prompt ends with a `<cwd>` block if the agent has a working directory. The base prompt comes before other sections and role instructions. Tau also includes `AGENTS.md` from the agent's working directory if present. It does not search parent directories.
 
 Tau keeps the `codemode` tool and its nested model tools in every agent's tool selection, including closed roles. Closed roles still choose which coding tools (`read`, `bash`, `edit`, and `write`) to offer.
+
+### Expose workflow records and starts
+
+A module with `entry` can export `workflowView` for read-only records and `startFromReference` to start eligible records. Export these only when the workflow can render safe model-visible text and validate the exact filing in the destination transaction. See the [public workflow types and callback rules](../core/README.md#workflow-records-and-starts) for paging, claiming, and `WorkflowInputData` on delivered owner notes.
 
 ### Describe tools in the system prompt
 
@@ -495,7 +501,7 @@ test("publish and answer", async () => {
 
 ## Load and reload
 
-The server scans `~/.tau/extensions/` at startup. Each visible entry other than `node_modules` must resolve to a distinct folder with `index.ts`. The loader rejects JavaScript files outside `node_modules`, bad imports, invalid module shapes, mismatched names, invalid options, invalid or conflicting providers, and conflicting tasks. An extension supplies its own npm dependencies. The loader aliases Tau imports to the server's package.
+The server scans `~/.tau/extensions/` at startup. It ignores hidden entries and `node_modules`. It also skips entries with [reserved built-in names](#reserved-names) before resolving or importing them. Each remaining visible entry must resolve to a distinct folder with `index.ts`. The loader rejects JavaScript files outside `node_modules`, bad imports, invalid module shapes, mismatched names, invalid options, invalid or conflicting providers, and conflicting tasks. An extension supplies its own npm dependencies. The loader aliases Tau imports to the server's package.
 
 The loader checks the [chat provider fields](#add-a-model-provider) before installation. Extensions are [trusted code](design.md#limits). A provider that throws at runtime can still fail requests that reach it.
 
@@ -525,11 +531,19 @@ flowchart TB
     publish -->|"Failure partway"| stop["Stop server and require restart"]
 ```
 
+## Reserved names
+
+The built-in registry reserves the extension names `system-prompt`, `coding-tools`, `codemode`, `agents-md`, `memory`, and `tau-dispatch`. Project bindings ignore these names when listing, comparing, adding, or removing selections. At startup and reload, Tau reports same-named installation entries on the server's standard error without resolving, importing, or modifying them. A skipped entry does not fail reload.
+
+An extension that registers the task kind `tau.deliver` or a tool named `send`, `destinations`, `workflow_records`, or `project_observations` is rejected at the install stage even if it is not selected in a project. These are load failures, not skipped folders. Other tool name collisions follow the [normal selection rule](design.md#clients-and-extensions).
+
+Memory no longer needs an installation. After upgrading, even projects that never installed Memory give default agents access to [local history](memory.md#what-is-visible). Remove the obsolete `~/.tau/extensions/memory` symlink if present, not its target. If you installed a folder there instead, move it out of the extensions directory. No project rebind or transcript migration is needed.
+
 ## Install an extension
 
 To install an extension from another repository:
 
-1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not `system-prompt`, `coding-tools`, `codemode`, or `agents-md`.
+1. Choose a name that matches `^[a-z0-9][a-z0-9-]{0,62}$` and is not [reserved](#reserved-names).
 2. Place or symlink the extension folder at `~/.tau/extensions/<name>/`, with `index.ts` and its dependencies at the folder root.
 
 To install a sample from this repository:

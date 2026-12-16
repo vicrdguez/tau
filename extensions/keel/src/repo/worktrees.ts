@@ -5,6 +5,7 @@ import {
 	buildWork,
 	Git,
 	hasCode,
+	hash,
 	key,
 	layout,
 	moved,
@@ -16,6 +17,7 @@ import {
 import type {
 	BranchName,
 	Checkout,
+	DeleteBranch,
 	Remove,
 	RepoInfo,
 	Sha,
@@ -98,7 +100,12 @@ export async function freeBranch(
 		(e) => e.worktree !== integration && checksOut(ref, e),
 	);
 	if (entry) occupied(entry.worktree!);
-	if (await branchReservation(g, name)) occupied(ref);
+	const reserved = await branchReservation(g, name);
+	if (reserved)
+		occupied(
+			ref,
+			`Finish or abort the ${reserved.operation} in the checkout registered at ${reserved.admin}.`,
+		);
 }
 
 async function branchReservation(g: Git, name: BranchName) {
@@ -138,23 +145,34 @@ function creationPrefix(name: BranchName) {
 
 /** The checkouts and commits can outlive deletion/recreation of their
  * branches. Require Git's record for THIS name; a copied log isn't enough. */
-export async function ownedBranch(g: Git, name: BranchName, effect?: string) {
+export async function ownedBranch(
+	g: Git,
+	name: BranchName,
+	effect?: string,
+	base?: Sha,
+) {
 	const prefix = creationPrefix(name);
-	const log = await g.output(
-		"reflog",
-		"show",
-		"-1",
-		"--fixed-strings",
-		"--grep-reflog=" + prefix,
-		"--format=%gs",
-		"refs/heads/" + name,
-	);
-	if (
-		effect === undefined
-			? !log.startsWith(prefix)
-			: log !== prefix + effect + "\n"
+	const [sha, message] = (
+		await g.output(
+			"reflog",
+			"show",
+			"-1",
+			"--fixed-strings",
+			"--grep-reflog=" + prefix,
+			"--format=%H%x00%gs",
+			"refs/heads/" + name,
+		)
 	)
-		occupied("refs/heads/" + name);
+		.replace(/\n$/, "")
+		.split("\0");
+	if (
+		!message ||
+		(effect === undefined
+			? !message.startsWith(prefix)
+			: message !== prefix + effect) ||
+		(base !== undefined && sha !== base)
+	)
+		occupied("refs/heads/" + name, "Cannot confirm branch creation ownership.");
 }
 
 /** A creation can be interrupted between ref creation and checkout. A reflog
@@ -606,15 +624,120 @@ export async function materialize(
 	return owned;
 }
 
+async function disposableBranch(
+	g: Git,
+	name: BranchName,
+	effect: string,
+	base: Sha,
+	expected: Sha,
+	checkout?: string,
+) {
+	const at = await g.head(name);
+	if (at !== null) {
+		if (at !== expected) moved(at);
+		await ownedBranch(g, name, effect, base);
+	}
+	await freeBranch(g, name, checkout);
+	return at;
+}
+
+async function deleteRef(g: Git, ref: string, expected: Sha) {
+	const r = await g.run("update-ref", "--no-deref", "-d", ref, oid(expected));
+	if (r.code !== 0) {
+		const at = await g.directRef(ref);
+		if (at === null) return;
+		if (at !== expected) moved(at);
+		success(r);
+	}
+}
+
+export function candidateRef(work: string, effect: string) {
+	if (
+		!/^[1-9][0-9]*$/.test(work) ||
+		!new RegExp(`^keel:${work}:[1-9][0-9]*$`).test(effect)
+	)
+		throw new TypeError("invalid candidate ownership key");
+	return `refs/keel/candidates/${work}/${hash(effect)}`;
+}
+
+function pinMessage(ref: string, effect: string) {
+	return `keel pin ${ref} ${effect}`;
+}
+
+async function pinned(g: Git, ref: string, effect: string) {
+	const at = await g.directRef(ref);
+	if (at === null) return null;
+	const log = await g.output("reflog", "show", "--format=%H%x00%gs", ref);
+	const [sha, message, ...rest] = log.split("\0");
+	if (rest.length || message !== pinMessage(ref, effect) + "\n")
+		occupied(
+			ref,
+			"Cannot confirm an unchanged candidate pin from its creation reflog.",
+		);
+	if (at !== sha) moved(at);
+	return at;
+}
+
+export async function pinCandidate(
+	g: Git,
+	work: string,
+	effect: string,
+	target: Sha,
+) {
+	const ref = candidateRef(work, effect);
+	const existing = await pinned(g, ref, effect);
+	if (existing !== null) {
+		if (existing !== target) moved(existing);
+		return;
+	}
+	const r = await g.run(
+		"update-ref",
+		"--no-deref",
+		"--create-reflog",
+		"-m",
+		pinMessage(ref, effect),
+		ref,
+		oid(target),
+		"0".repeat(target.length),
+	);
+	if (r.code !== 0 && (await pinned(g, ref, effect)) !== target) success(r);
+}
+
+export async function deleteCandidate(g: Git, work: string, effect: string) {
+	const ref = candidateRef(work, effect);
+	const at = await pinned(g, ref, effect);
+	if (at === null) return false;
+	await deleteRef(g, ref, at);
+	return true;
+}
+
+export async function deleteBranch(g: Git, op: DeleteBranch) {
+	if (!/^keel\/[^/]+\/(?:build|item\/[^/]+)$/.test(op.branch))
+		throw new TypeError("not a temporary Keel branch");
+	const at = await disposableBranch(g, op.branch, op.key, op.base, op.expected);
+	if (at) await deleteRef(g, "refs/heads/" + op.branch, at);
+	return { kind: "removed" } as const;
+}
+
 export async function remove(
 	g: Git,
 	repo: RepoInfo,
-	{ target, merged, mergedHead }: Remove,
+	{ target, merged, mergedHead, exactHead }: Remove,
 ) {
 	if (target.kind === "worktree") {
 		workerSpec(repo, target);
+		if (exactHead)
+			await disposableBranch(
+				g,
+				target.branch,
+				target.key,
+				target.base,
+				exactHead,
+				target.path,
+			);
 		const owned = await inspect(g, repo, target);
 		if (!owned) return { kind: "removed" } as const;
+		if (exactHead && owned.head !== exactHead) moved(owned.head);
 		if (
 			merged === true &&
 			mergedHead !== undefined &&
@@ -635,6 +758,10 @@ export async function remove(
 				reason: "worker has changes or files Git cannot certify are disposable",
 				files,
 			} as const;
+		if (exactHead) {
+			const at = await g.head(target.branch);
+			if (at !== exactHead) moved(at);
+		}
 	} else {
 		const registration = await registered(g, repo, target, true);
 		if (!registration) return { kind: "removed" } as const;

@@ -27,12 +27,14 @@ import {
 } from "tau/testing";
 import { itemAt } from "../src/backlog.ts";
 import { entry, extension, options } from "../src/extension.ts";
+import { buildStatus } from "../src/messages.ts";
 import {
 	ArenaEntry,
 	BasisEntry,
 	DocumentEntry,
 	SeatDoc,
 	WorkDoc,
+	type WorkId,
 } from "../src/work.ts";
 import { buildStore } from "./fixtures/build-store.ts";
 import { fixture, git, writeFiles } from "./repo/fixture.ts";
@@ -50,7 +52,7 @@ type ModelMessage = Parameters<
 >[0]["messages"][number];
 function designText(result: ModelMessage | undefined) {
 	assert.ok(result?.role === "toolResult");
-	assert.equal(result.toolName, "design");
+	assert.equal(result.toolName, "read_design");
 	const [block] = result.content;
 	assert.ok(result.content.length === 1 && block?.type === "text");
 	assert.equal(result.isError, false, block.text);
@@ -404,13 +406,13 @@ for (const [message, inbox, supersedes] of [
 			"coordinator",
 			supersedes
 				? fauxAssistantMessage(
-						[fauxToolCall("assign", assign), fauxToolCall("design", {})],
+						[fauxToolCall("assign", assign), fauxToolCall("read_design", {})],
 						{ stopReason: "toolUse" },
 					)
 				: call("assign", assign),
 			({ messages }) => {
 				read = messages.findLast(
-					(m) => m.role === "toolResult" && m.toolName === "design",
+					(m) => m.role === "toolResult" && m.toolName === "read_design",
 				);
 				return idle;
 			},
@@ -718,9 +720,9 @@ test("the worker and coordinator receive guidance for their offered tools", asyn
 - edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call
 - bash: Execute bash commands (ls, grep, find, etc.)
 - codemode: Run JavaScript that calls other tools
-- design: Read the approved design and the owner's notes
+- read_design: Read the saved design and the owner's notes
 - file: File a finding outside your task
-- backlog: Search open, parked and taken findings
+- backlog: Search findings and saved design reviews
 - principle: Read a principle by name
 - playbook: Read a playbook by name
 Additional tools may be available.
@@ -735,17 +737,30 @@ Additional tools may be available.
 - Use edit for targeted changes. Batch changes to one file in a single call.
 - Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
 - Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
-- Use design before you start a task and again after the design changes.
 - Use file for anything outside your task instead of building it.
 - Use playbook and principle to read guidance from the keel-guidance index before you apply it.
 - Be concise in your responses
 - Show file paths clearly when working with files
 </rules>`,
 		);
+		assert.match(
+			worker,
+			/Before you start, read the approved design with `read_design`/,
+		);
 	});
 	await t.test("coordinator", () => {
 		const snippets = coordinator.match(/<tools>[\s\S]*?<\/tools>/)?.[0] ?? "";
 		const rules = coordinator.match(/<rules>[\s\S]*?<\/rules>/)?.[0] ?? "";
+		assert.match(snippets, /\n- read_design:/);
+		assert.doesNotMatch(snippets, /\n- design:/);
+		assert.match(
+			coordinator,
+			/Use `read_design` to read the binding requirements and owner notes/,
+		);
+		assert.doesNotMatch(
+			rules,
+			/Use (?:design|read_design) before you start a task/,
+		);
 		assert.match(
 			snippets,
 			/\n- assign: Start a worker on a task in a fresh conversation\n/,
@@ -779,7 +794,7 @@ Additional tools may be available.
 	});
 });
 
-test("design follows a new binding without replacing the worker conversation", async (t) => {
+test("read_design follows a new binding without replacing the worker conversation", async (t) => {
 	const s = await setup(t);
 	const first = "Keep the first edition.";
 	const revised =
@@ -789,7 +804,7 @@ test("design follows a new binding without replacing the worker conversation", a
 	await s.begin(undefined, { document: first, details });
 	const worker = (await s.assign("Edit the book.")).id;
 	let firstRead: ModelMessage | undefined;
-	await s.send(worker, "worker", call("design"), ({ messages }) => {
+	await s.send(worker, "worker", call("read_design"), ({ messages }) => {
 		firstRead = messages.at(-1);
 		return idle;
 	});
@@ -815,7 +830,7 @@ test("design follows a new binding without replacing the worker conversation", a
 	s.providers.coordinator!.setResponses([idle]);
 	await s.choice("design", "approve", notes);
 	let secondRead: ModelMessage | undefined;
-	await s.send(worker, "worker", call("design"), ({ messages }) => {
+	await s.send(worker, "worker", call("read_design"), ({ messages }) => {
 		secondRead = messages.at(-1);
 		return idle;
 	});
@@ -900,6 +915,22 @@ test("background build roles outlive Stop and terminal creators, but cancellatio
 	} finally {
 		stopped.release();
 	}
+
+	const reason = "The requested index may already be complete.";
+	await s.send(s.desk.id, "designer", call("request_cancel", { reason }));
+	await s.settle();
+	assert.ok((await s.opened("cancel")).text.includes(reason));
+	let resumed = false;
+	s.providers.designer!.setResponses([
+		() => {
+			resumed = true;
+			return idle;
+		},
+	]);
+	const beforeContinue = (await s.work()).delivery;
+	await s.choice("cancel", "continue", "Keep the build going.");
+	assert.equal(resumed, false);
+	assert.deepEqual((await s.work()).delivery, beforeContinue);
 
 	const cancelling = await holdRoles(t, s, coordinator, worker);
 	try {
@@ -1435,7 +1466,21 @@ test("a worker and its verifier cannot bypass either publication gate", {
 			assert.equal(git(cwd, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
 			candidate = git(cwd, "rev-parse", "HEAD");
 			assert.equal(tip(), b.head);
-			return call("design");
+			const prompt = context.messages
+				.flatMap((m) =>
+					m.role === "system" ? Object.values(m.sections ?? {}) : [],
+				)
+				.join("\n");
+			assert.match(prompt, /\n- read_design:/);
+			assert.doesNotMatch(
+				prompt,
+				/\n- design:|Use (?:design|read_design) before you start a task/,
+			);
+			assert.match(
+				prompt,
+				/Use `read_design` to consult the binding requirements and owner notes/,
+			);
+			return call("read_design");
 		},
 		({ messages }) => {
 			verifierRead = messages.at(-1);
@@ -1492,10 +1537,15 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	assert.doesNotMatch(design, /Builder details|Preserve the index before/);
 	assert.ok(evidence.includes(JSON.stringify(design).slice(1, -1)));
 	let coordinatorRead: ModelMessage | undefined;
-	await s.send(b.coordinator, "coordinator", call("design"), ({ messages }) => {
-		coordinatorRead = messages.at(-1);
-		return idle;
-	});
+	await s.send(
+		b.coordinator,
+		"coordinator",
+		call("read_design"),
+		({ messages }) => {
+			coordinatorRead = messages.at(-1);
+			return idle;
+		},
+	);
 	await s.settle();
 	assert.equal(designText(coordinatorRead), design);
 	const beforeFinish = (await s.work()).agents;
@@ -1560,6 +1610,14 @@ test("a worker and its verifier cannot bypass either publication gate", {
 		`Verification:\n- Merge of w1: block (#${blockedMergeVerifier}).\n- Merge of w1: pass (#${mergeVerifier}).\n- Full build: block (#${blockVerifier}).\n- Full build: pass (#${finished.agents.at(-1)}).`,
 		"Guidance read\nCoordinator: verify.\nWorkers: prove-it-works.\nVerifiers: verify.",
 	]);
+	assert.throws(
+		() => git(s.root, "merge-base", "--is-ancestor", workerHead, d.landed.sha),
+		{ status: 1 },
+	);
+	assert.equal(
+		git(s.root, "rev-parse", `${candidate}^{tree}`),
+		git(s.root, "rev-parse", `${d.landed.sha}^{tree}`),
+	);
 	const closing = await holdRoles(t, s, b.coordinator, round.id);
 	try {
 		await s.choice("handover", "accept");
@@ -1567,9 +1625,24 @@ test("a worker and its verifier cannot bypass either publication gate", {
 	} finally {
 		closing.release();
 	}
-	assert.equal((await s.work()).delivery.at, "closed");
-	assert.equal(git(s.root, "show", w.tree.branch + ":book"), "revised book");
+	const closed = await s.work();
+	assert.equal(closed.delivery.at, "closed");
+	assert.equal(git(s.root, "show", "trunk:book"), "revised book");
+	assert.equal(git(s.root, "for-each-ref", "refs/heads/keel/"), "");
 	assert.doesNotMatch(git(s.root, "worktree", "list"), /w1/);
+	const status = buildStatus(closed, 0);
+	const events = JSON.stringify(
+		await s.h.commit(
+			async (tx) => tx.scanEntries({ conversationId: await eventLog(tx) }, 100),
+			ctx,
+		),
+	);
+	for (const output of [status, events]) {
+		assert.ok(output.includes(d.landed.sha));
+		assert.ok(output.includes(w.tree.branch));
+		assert.ok(output.includes(b.branch));
+		assert.match(output, /Removed:/);
+	}
 	assert.equal(git(s.root, "rev-parse", "main"), b.trunk);
 });
 test("full verification runs only carried checks on the exact head and blocks tracked writes", {
@@ -1601,6 +1674,7 @@ test("full verification runs only carried checks on the exact head and blocks tr
 	await s.begin();
 	const { tree } = await s.assign("Edit book");
 	await writeFiles(tree.path, { book: "edition two" });
+
 	git(tree.path, "commit", "-am", "edit");
 	s.providers.verifier!.setResponses([pass]);
 	await s.coord("merge", { worker: "w1" });
@@ -1636,6 +1710,100 @@ test("full verification runs only carried checks on the exact head and blocks tr
 	assert.equal(
 		await readFile(scoped, "utf8"),
 		first + "\n" + final + "\n" + final + "\n",
+	);
+});
+
+test("closing a verified trunk take removes the group only after the accepted squash is on trunk", {
+	timeout: 30_000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const w1 = (await s.assign("Foreword")).tree;
+	await s.assign("Appendix");
+	const w2 = (await s.build()).workers.w2!.worktree!;
+	for (const [tree, name] of [
+		[w1, "foreword"],
+		[w2, "appendix"],
+	] as const) {
+		await writeFiles(tree.path, { [name]: name });
+		git(tree.path, "add", name);
+		git(tree.path, "commit", "-m", name);
+	}
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1", companions: ["w2"] });
+	const beforeTake = await s.build();
+	assert.ok(beforeTake.workers.w2!.merged);
+	git(s.root, "switch", "trunk");
+	git(s.root, "commit", "--allow-empty", "-m", "advance trunk while building");
+	const trunk = git(s.root, "rev-parse", "trunk");
+	s.providers.verifier!.setResponses([pass, pass]);
+	await s.coord("finish", { report });
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover");
+	assert.equal(d.landed.from, trunk);
+	assert.notEqual(d.build.head, beforeTake.head);
+	assert.equal(d.build.receipts?.sha, d.build.head);
+	assert.equal(git(s.root, "show", "-s", "--format=%P", "trunk"), trunk);
+	assert.equal(
+		git(s.root, "rev-parse", "trunk^{tree}"),
+		git(s.root, "rev-parse", d.build.head + "^{tree}"),
+	);
+	assert.throws(
+		() => git(s.root, "merge-base", "--is-ancestor", w2.branch, "trunk"),
+		{ status: 1 },
+	);
+	assert.equal(git(s.root, "rev-parse", w2.branch), d.build.workers.w2!.merged);
+	await s.choice("handover", "accept");
+	assert.equal(git(s.root, "for-each-ref", "refs/heads/keel/"), "");
+	assert.equal(git(s.root, "rev-parse", "trunk"), d.landed.sha);
+	assert.equal(git(s.root, "show", "trunk:appendix"), "appendix");
+});
+
+test("a missing stop target faults the drain and retains an accepted no-op build", {
+	timeout: 30_000,
+}, async (t) => {
+	const s = await setup(t);
+	await s.begin();
+	const w1 = await s.assign("Confirm no change.");
+	git(w1.tree.path, "commit", "--allow-empty", "-m", "no content changes");
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("merge", { worker: "w1" });
+	s.providers.verifier!.setResponses([pass]);
+	await s.coord("finish", { report });
+	const d = (await s.work()).delivery;
+	assert.ok(d.at === "handover");
+	assert.equal(d.landed.changed, false);
+	const { stop } = await import("../src/agent.ts");
+	const { background } = await import("../src/shell.ts");
+	const missing = 999999999 as ConversationId;
+	const id = await s.h.commit(async (tx) => {
+		const id = await tx.createTask(
+			stop,
+			{ conversation: missing },
+			background(s.desk.id as WorkId),
+		);
+		(await tx.doc(WorkDoc, s.desk.id)).procedures.push(id);
+		return id;
+	}, ctx);
+	const {
+		state: { outcome },
+	} = await s.h.waitForTask(id, ctx);
+	assert.equal(outcome.status, "faulted");
+	await s.choice("handover", "accept");
+	const closed = await s.work();
+	assert.ok(
+		closed.delivery.at === "closed" && closed.delivery.outcome === "accepted",
+	);
+	const status = buildStatus(closed, 0);
+	assert.match(status, /stop/i);
+	assert.ok(status.includes(String(missing)));
+	assert.equal(
+		git(s.root, "rev-parse", w1.tree.branch),
+		d.build.workers.w1!.merged,
+	);
+	assert.equal(
+		git(w1.tree.path, "rev-parse", "HEAD"),
+		d.build.workers.w1!.merged,
 	);
 });
 
@@ -2126,7 +2294,7 @@ test("cancelling while the item verifier runs leaves the build unchanged", {
 				ctx,
 			),
 		),
-		/Kept:.*draft/,
+		/Kept:.*cancelled/,
 	);
 	assert.equal((await s.work()).delivery.at, "closed");
 	assert.equal(git(s.root, "rev-parse", b.branch), b.head);

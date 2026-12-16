@@ -1,4 +1,4 @@
-import type { DecisionId, EventData } from "tau";
+import type { DecisionId, EventData, WorkflowInputData } from "tau";
 import {
 	type ConversationId,
 	defineDoc,
@@ -60,7 +60,7 @@ export const toolRoles = {
 	steer: coordinator,
 	merge: coordinator,
 	finish: coordinator,
-	design: open,
+	read_design: open,
 	status: desks,
 	file: open,
 	backlog: open,
@@ -112,7 +112,8 @@ export type Binding = Route & {
 export type Pending =
 	| { at: "challenge"; proposal: EntryId; run: number }
 	| { at: "resolve"; proposal: EntryId; report: string }
-	| { at: "review"; proposal: EntryId };
+	| { at: "review"; proposal: EntryId }
+	| { at: "deferred"; proposal: EntryId };
 export type Design = {
 	reviewRequired?: true;
 	escalated?: ItemId[];
@@ -162,7 +163,25 @@ export type Build = {
 	queuedAt?: Record<string, number>;
 	takeTrunk: Sha | null;
 };
-export type Landed = { sha: Sha; from: Sha; changed: boolean };
+export type Landed = {
+	sha: Sha;
+	from: Sha;
+	changed: boolean;
+	verifiedHead?: Sha;
+};
+export type Publication =
+	| {
+			kind: "published";
+			sha: Sha;
+			promotion: { kind: "pr"; url: string } | { kind: "already_promoted" };
+			text: string;
+	  }
+	| { kind: "pr_failed"; sha: Sha; text: string }
+	| {
+			kind: "skipped";
+			reason: "not_accepted" | "local" | "unchanged" | "upstream_moved";
+	  };
+export type Cleanup = { removed: string[]; kept: string[] };
 export type Outcome = "accepted" | "rejected" | "declined" | "cancelled";
 export type Delivery =
 	| { at: "unbuilt" }
@@ -186,7 +205,8 @@ export type Delivery =
 	| {
 			at: "closed";
 			outcome: Outcome;
-			publication?: string;
+			publication?: Publication | string; // Legacy text is display only.
+			cleanup?: Cleanup;
 			build: Build | null;
 			landed: Landed | null;
 			cas: number | null;
@@ -347,7 +367,12 @@ export const ItemEntry = defineEntry<{
 	role: Filer;
 	evidence: EntryId;
 }>("keel.item");
-export const BasisEntry = defineEntry<{ text: string }>("keel.basis");
+export const BasisEntry = defineEntry<{
+	text: string;
+	resumeDesigner?: true;
+}>("keel.basis");
 export const ArenaEntry = defineEntry<ArenaResult>("keel.arena");
-export const InputEntry = defineEntry<{ stamp: number }>("keel.input");
+export const InputEntry = defineEntry<WorkflowInputData & { stamp: number }>(
+	"keel.input",
+);
 export const KeelEvent = defineEntry<EventData>("keel.event");

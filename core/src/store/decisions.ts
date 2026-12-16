@@ -347,6 +347,10 @@ export function answer(
 	}, context);
 }
 
+export async function readOpenDecisions(store: Store, context: Context) {
+	return Object.values((await store.harness.snapshot(Open, context)) ?? {});
+}
+
 export async function watchOpen(
 	store: Store,
 	context: Context,

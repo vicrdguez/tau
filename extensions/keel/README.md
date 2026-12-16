@@ -20,13 +20,13 @@ stateDiagram-v2
 
 | Role | Does | Keel tools |
 | --- | --- | --- |
-| Designer | Chooses the decision route and handles escalated findings. | `ground`, `checks`, `propose`, `design`, `status`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
-| Coordinator | Plans the build, briefs workers and integrates their branches. | `design`, `status`, `assign`, `steer`, `merge`, `finish`, `arena`, `route`, `file`, `backlog` |
-| Worker | Does one task on a private branch and worktree. | `design`, `file`, `backlog` |
-| Verifier | Passes or blocks one exact commit with evidence. | `design`, `verdict`, `file`, `backlog` |
+| Designer | Chooses the decision route and handles escalated findings. | `ground`, `checks`, `propose`, `read_design`, `status`, `arena`, `route`, `backlog`, `unpark`, `file`, `request_cancel` |
+| Coordinator | Plans the build, briefs workers and integrates their branches. | `read_design`, `status`, `assign`, `steer`, `merge`, `finish`, `arena`, `route`, `file`, `backlog` |
+| Worker | Does one task on a private branch and worktree. | `read_design`, `file`, `backlog` |
+| Verifier | Passes or blocks one exact commit with evidence. | `read_design`, `verdict`, `file`, `backlog` |
 | Arena seat, judge, challenger | Answer one arena task. Leave files unchanged. The judge scores lettered candidates blind. The challenger objects to a design before the owner sees it. | `judge` (judge only) |
 
-Every role can load guidance with `playbook` and `principle`. The designer, coordinator, workers and verifiers also get the project's other extensions, such as `memory` and `webkit`. Arena seats, judges and challengers get only `webkit`'s web tools, never memory, so seats stay independent and the judge stays blind.
+Every role can load guidance with `playbook` and `principle`. The designer, coordinator, workers and verifiers get Tau's built-in Memory tools and other project extensions, such as `webkit`. Only the designer gets Tau's optional `send` tool. Arena seats, judges and challengers use exact tool lists: they can get `webkit`'s web tools but not Memory or `send`, so seats stay independent and the judge stays blind.
 
 The work's name is its anchor. Keel names the work from the owner's first prompt. Every role conversation and decision title starts with it, and role conversations are owned by the work's conversation. The owner's rename wins.
 
@@ -39,11 +39,17 @@ Choose the playbook for the job and the route for the decision. The designer can
 | `reference` | An approved decision, recorded instruction or file at a commit settles the request. Supply `reference` as `decision:<id>`, `entry:<conversation>/<entry>` or `git:<full-sha>:<path>`. | Build directly. Keel checks that the reference resolves. The designer must establish that it applies. |
 | `decide` | A reversible engineering choice fits the request. Supply a short `reason` at Ground. | Build directly and report the reason at handover. |
 | `question` | One product choice needs consent. State the recommendation and alternative. | Ask for approval of that choice. Keep earlier requirements and owner notes in force. |
-| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to approve, revise or decline the design. |
+| `precedent` | The change sets a consequential direction or the owner requested review. | Ask the owner to review the design. |
+
+Before the build starts, the owner can also [send a review to the backlog](#saved-design-reviews).
 
 An open review, a requested revision or an approved design cannot become an autonomous replacement. To apply an existing decision during the build, use `apply`. Builder guidance belongs in `details`, separate from the decision. The [design guide](src/prose/playbooks/design-guide.md) suggests about 500 words for a feature, more when an important seam needs explanation. It keeps a separate index of principles and the choices they influenced.
 
-To revise, the designer reads `design` and uses the current revision as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+The designer starts from the owner's prompt. `read_design` returns the saved revision and private builder details to the designer, or says there is no saved design yet without starting work. Build roles read the binding requirements and owner notes without the private details.
+
+To revise, the designer uses the revision from `read_design` as `base`. For example, `propose({base: 42, edits: [{before: "Use CSV", after: "Use TSV"}]})` changes one occurrence. Keel rejects a stale revision or ambiguous match. It stores the complete result and shows the owner the change. Omitted builder details carry forward.
+
+A designer can give `request_cancel` a nonblank reason with evidence. The owner sees it in the cancellation decision. Before a build, with no pending design, **Continue** on a reasoned recommendation returns it and any owner notes to the designer in the same conversation, without a new prompt. **Cancel** closes the work; other cancellation decisions continue unchanged.
 
 For a private critique, set `challenge: true` on the draft. The challenger sends findings to the designer, not to the owner. The designer resubmits with a `resolution` before the proposal can bind or open a review.
 
@@ -63,7 +69,7 @@ propose({
 
 Use a separate paragraph for each numbered marker. Unplaced figures appear at the end. Keel captures static PNG files from the designer's workspace and stores ordinary `![alt](attachment:<id>)` Markdown. Do not use absolute paths, symlinks or remote URLs. A proposal can supply up to 128 figures totaling 16 MiB. If a capture fails, Keel leaves the previous review intact.
 
-When revising, read `design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
+When revising, use `read_design` for the saved Markdown. Keep existing attachment links for unchanged images. To replace an image, edit its saved link to a new marker and supply the new figure in that call. Earlier reviews retain their original images.
 
 ### Module design
 
@@ -98,11 +104,38 @@ Keel opens or updates one pull request from `trunk` into `main`. Each acceptance
 
 The server needs Git read and push access and an authenticated `gh` on its PATH. Both origin URLs must identify the same repository on github.com. A failed PR update does not undo a successful push. The close event and `status` report the PR URL or error.
 
+The [Nix-managed macOS LaunchAgent](../../nix/README.md#run-tau-directly-from-a-flake) appends a pinned `gh` to the server's PATH without overriding commands already on it. It does not change GitHub authentication. After updating the checkout, rerun `nix run .#install-launchagent` when it is safe to restart Tau. For other deployments, put `gh` on the server's PATH yourself.
+
+### Cleanup at close
+
+After acceptance, Keel waits for the work's Git procedures and agent stops. It cleans up only after the accepted commit is integrated on local trunk, or (for GitHub) after it has pushed the exact commit and updated the promotion PR or confirmed it was already promoted. It does not wait for you to merge the PR. For an unchanged handover, Keel confirms the accepted commit is still on the applicable upstream without pushing or opening a PR.
+
+Keel removes only this work's proven temporary build and merged worker branches, safely released worker checkouts, and private candidate pins. It keeps recovery resources after rejection, cancellation, an unconfirmed stop or publication, or a PR error after push. Dirty, unmerged, moved, reserved and unproven resources also stay. The close event and `status` list what was removed or already absent and explain what stayed. You can still inspect the accepted commit and Tau's work records. Keel does not sweep old work or shared pins.
+
 ## Backlog
+
+### Findings
 
 Workers and verifiers file findings outside their task for the coordinator. The coordinator routes them and its own findings. Use `build` to handle one in this build, `park` to move it to the backlog or `drop` to close it. Either desk can use `apply` for an in-scope choice worth recording. Keel puts the reason in the handover without reopening the design. Use `design` only for an unresolved conflict. The designer receives the note and must resolve the finding before the coordinator can finish.
 
-The designer can `apply`, `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. Use `unpark` to ask the owner to start a parked item as a new work with a fresh designer.
+The designer can `apply`, `take`, `park` or `drop` its own or escalated findings. Before approval it can also take related parked items into this design. Taking an item requires owner review, even with a reference. Open items are parked at hand-over or close, and filings on a closed work are parked. For an ordinary parked finding, `unpark` asks the owner whether to start new work with a fresh designer.
+
+When the owner directly asks to start one or more parked findings, use `send` instead, once per item. In a bound project, an open designer's `backlog` lists parked start references. Plain chats can look up an item number through `workflow_records`; the view lists live findings in pages and shows the full filing and evidence pointers in detail. A reference has the form `{ project, workflow: "keel", key: "<item>:<filing-entry>" }`. Pass it as `from` with any extra instructions in `prompt`. If a lookup or claim fails, report that item separately; don't substitute a plain brief.
+
+Keel checks the exact filing is still parked and claims it when the ownerless designer is created. The first prompt includes the full filing, evidence pointers and requested context. The claim doesn't expand another design or require a review; the new designer chooses its normal Ground route. Cancel or initial design decline returns the original filing to the backlog. Hand-over settles it normally.
+
+Only a direct owner input or new written review notes delivered back to their own designer can authorize a send. Quoted text, a filing, another agent's brief and an approval that doesn't call the designer aren't instructions to send. A filing reference stays within its project for a project agent. For another project, use a self-contained brief with a named destination; it leaves the original filing alone and carries no read access.
+
+### Saved design reviews
+
+New reviews before a build starts offer **send to backlog** as the fourth choice, after **approve**, **revise**, and **decline**. That includes reviews on the `question` route and reviews of revised designs. Reviews of changes to an active build keep their three choices.
+
+Choose **send to backlog** to set the review aside without approving it, starting a build, or asking for another draft. You can leave a note, such as "Wait for the importer." The review leaves your inbox. The project timeline records its backlog item number and how to reopen it.
+
+1. Ask a Keel designer in the project, "Find the saved design about exporting books." The designer uses `backlog({query: "export books"})` to search titles and public design text. A match looks like `Item 17 · Saved design · Export books (#42)`, followed by an excerpt. Searching does not reopen a review or start work.
+2. To pick it up, say "Reopen backlog item 17." The designer calls `unpark({item: 17})` with that exact item number, not the conversation number. Keel opens a fresh review in the original conversation, `#42`, without extra confirmation or new work. Reopening leaves any active build unchanged. A saved design has no start reference, does not appear in `workflow_records`, and cannot be sent, routed or taken as a finding.
+
+Keel keeps the saved revision across restarts. The new review shows the full revision, including figures and any deferral notes, even if the last review showed only edits. Private builder details stay out of the backlog and the review. You can approve the saved design to build it, revise it with the original designer, decline it, or send it to the backlog again. If you save it again, use the new item number. An old number cannot reopen a later round.
 
 ## Project setup
 
@@ -137,6 +170,10 @@ Keel reports a rejected submission to the designer. An invalid committed file, o
 Model fields accept `provider/modelId` or `provider/modelId:level`. Arena and challenger models have no defaults. Different providers are ideal for arena seats and for the worker and verifier, but not required.
 
 Changes to `max_workers` apply to the next assignment. Coordinator instructions show the value at role creation.
+
+## Updating to `read_design`
+
+New conversations get the new role instructions. Existing conversations keep their saved instructions, which may still say to call `design`. If an existing role tries the old name after the update, direct it to call `read_design` instead. There is no alias. Saved work needs no migration.
 
 ## Upgrading from Keel v1
 

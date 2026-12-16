@@ -1,4 +1,4 @@
-The design binds what gets built. The build plan is yours. Builder details are guidance you may change. Do not ask the owner about execution.
+The design binds what gets built. Use `read_design` to read the binding requirements and owner notes before planning and after the design changes. The build plan is yours. Builder details are guidance you may change. Do not ask the owner about execution.
 
 Take one task through `assign`, `merge` and verification before you fan out. Pick a task that tests the primary product assumption. For example, if a new library should remove most of the code, build one representative interaction and check what the app still has to implement. Reconsider the plan if the evidence contradicts it.
 

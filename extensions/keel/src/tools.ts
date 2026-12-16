@@ -1,4 +1,4 @@
-import { type DecisionId, decision } from "tau";
+import { type DecisionId, decision, qualifyWorkflowReference } from "tau";
 import {
 	AgentDoc,
 	type ConversationId,
@@ -10,6 +10,7 @@ import {
 	type Tx,
 } from "tau/durable";
 import { arr, int, num, obj, oneOf, opt, str } from "tau/schema";
+import { browse } from "./backlog.ts";
 import {
 	buildChecks,
 	parseChecks,
@@ -22,7 +23,7 @@ import { options } from "./options.ts";
 import { Git, nodeExec } from "./repo/git.ts";
 import { readRepo } from "./repo/index.ts";
 import { isDesignerEntry } from "./roles.ts";
-import { adopt, type Command, publish, Refused } from "./shell.ts";
+import { adopt, type Command, publish, Refused, workIsOpen } from "./shell.ts";
 import { toolPrompts } from "./tool-prompts.ts";
 import {
 	arenaKinds,
@@ -189,8 +190,8 @@ function keelTool<P extends object, O>(
 					)
 						throw new Refused("Situation changed during observation.");
 					const seat = await tx.doc(SeatDoc, api.conversationId);
-					const first = !seat.work && name !== "backlog";
-					if (first) await adopt(tx, c.id, c.cwd, api.now());
+					if (!seat.work && name !== "unpark")
+						await adopt(tx, c.id, c.cwd, api.now());
 					const published = await publish(
 						tx,
 						c.id,
@@ -253,11 +254,11 @@ async function storeReference(tx: Tx, ref: string) {
 		return;
 	throw new Refused(`Cannot resolve an immutable design reference: ${ref}`);
 }
-const designTool = defineTool({
-	name: "design",
+const readDesignTool = defineTool({
+	name: "read_design",
 	description:
-		"Read the binding requirements and owner notes. Designers see the current editable revision and private details.",
-	...toolPrompts.design,
+		"Read the binding requirements and owner notes. Designers see the current editable revision and private details. This replaces the former `design` tool named in older role instructions.",
+	...toolPrompts.read_design,
 	parameters: obj({}),
 	callers: ["model"],
 	replay: "safe",
@@ -267,21 +268,39 @@ const designTool = defineTool({
 		maxLines: Number.MAX_SAFE_INTEGER,
 	},
 	async execute(_args, api, ctx) {
-		const seat = await api.snapshot(SeatDoc, api.conversationId, ctx);
+		const to = api.conversationId;
+		const seat = await api.snapshot(SeatDoc, to, ctx);
+		const empty = {
+			output: [{ type: "text" as const, text: "No saved design yet." }],
+		};
+		if (
+			!seat?.work &&
+			(await api.commit(async (tx) => {
+				const record = await tx.conversation(to);
+				return (
+					record &&
+					!record.owner &&
+					!record.parent &&
+					isDesignerEntry(await tx.doc(AgentDoc, to))
+				);
+			}, ctx))
+		)
+			return empty;
 		if (
 			!seat?.work ||
 			!seat.role ||
-			!(toolRoles.design as readonly Role[]).includes(seat.role)
+			!(toolRoles.read_design as readonly Role[]).includes(seat.role)
 		)
 			return {
 				isError: true,
-				output: [{ type: "text", text: "This role cannot call design." }],
+				output: [{ type: "text", text: "This role cannot call read_design." }],
 			};
 		const id = seat.work;
 		const work = await api.snapshot(WorkDoc, id, ctx);
-		if (work && seat.role === "designer") {
-			const draft = await api.commit((tx) => designerDraft(tx, work), ctx);
-			if (draft) return { output: [{ type: "text", text: draft }] };
+		if (seat.role === "designer") {
+			const draft =
+				work && (await api.commit((tx) => designerDraft(tx, work), ctx));
+			return draft ? { output: [{ type: "text", text: draft }] } : empty;
 		}
 		if (!work || !bound(work.design))
 			return {
@@ -294,7 +313,7 @@ const designTool = defineTool({
 });
 
 export const tools = [
-	designTool,
+	readDesignTool,
 	keelTool(
 		"status",
 		"Show this work's decisions, checks, worker states, and integration queue with wait times.",
@@ -343,7 +362,7 @@ export const tools = [
 	),
 	keelTool(
 		"ground",
-		"Choose the playbook separately from the decision. Use reference for settled evidence, decide with a reason for a reversible choice, question for one recommendation requiring consent, or precedent for a design review. Use the supplied name only if the conversation has none.",
+		"Record the playbook and decision route before proposing. Use the supplied name only if the conversation has none.",
 		obj({
 			name: str({
 				pattern: "\\S",
@@ -410,7 +429,7 @@ export const tools = [
 	),
 	keelTool(
 		"propose",
-		"Submit the brief or owner decision. Give a document or the revision number from design as base and optional exact edits. Supply figures as workspace-relative PNG paths with alt text. Put {{figure:1}} in its own paragraph in the document or edit replacement to place the first figure. Unused figures are appended. Details replace private guidance. challenge:true requests independent feedback first. Then give a resolution explaining what changed or why not.",
+		"Submit the brief or owner decision. Give a document or the revision number from read_design as base and optional exact edits. Supply figures as workspace-relative PNG paths with alt text. Put {{figure:1}} in its own paragraph in the document or edit replacement to place the first figure. Unused figures are appended. Details replace private guidance. challenge:true requests independent feedback first. Then give a resolution explaining what changed or why not.",
 		obj({
 			document: opt(words),
 			details: opt(words),
@@ -463,10 +482,10 @@ export const tools = [
 	),
 	keelTool(
 		"request_cancel",
-		"Ask the owner whether to cancel this work.",
-		obj({}),
+		"Ask the owner whether to cancel this work. An optional reason can include evidence.",
+		obj({ reason: opt(words) }),
 		"Cancellation requested.",
-		() => ({ kind: "request_cancel" }),
+		({ reason }) => ({ kind: "request_cancel", ...(reason && { reason }) }),
 	),
 	keelTool(
 		"file",
@@ -488,21 +507,60 @@ export const tools = [
 		"Item routed.",
 		(a) => ({ kind: "route", ...a }),
 	),
-	keelTool(
-		"backlog",
-		"List open, parked, and taken items newest first. Search their text or pass before to read the next page.",
-		obj({
+	defineTool({
+		name: "backlog",
+		description:
+			"List open, parked, and taken findings and saved design reviews newest first. Search finding text or the title and public text of a saved design. Pass before to read the next page. An open designer in a bound project gets start references only for parked findings.",
+		...toolPrompts.backlog,
+		parameters: obj({
 			query: opt(str({ maxLength: 400 })),
 			before: opt(int({ minimum: 1 })),
 		}),
-		"No matching backlog items.",
-		(a) => ({ kind: "backlog", ...a }),
-	),
+		callers: ["model"],
+		executionMode: "sequential",
+		replay: "safe",
+		async execute(args, api, ctx) {
+			try {
+				const rows = await api.commit(async (tx) => {
+					const { id } = await caller(tx, api, "backlog");
+					const designer =
+						id === api.conversationId && (await workIsOpen(tx, id));
+					return browse(tx, args, designer);
+				}, ctx);
+				// Qualify against the committed binding, outside the tool's commit.
+				const key = rows.find((row) => row.startKey)?.startKey;
+				const ref =
+					key === undefined
+						? undefined
+						: await qualifyWorkflowReference(api, "keel", key, ctx).catch(
+								() => undefined,
+							); // Unbound harnesses can still browse.
+				const text = rows
+					.map(({ text, startKey }) =>
+						ref && startKey
+							? `${text}\nStart reference: ${JSON.stringify({ ...ref, key: startKey })}`
+							: text,
+					)
+					.join("\n\n");
+				return {
+					output: [
+						{ type: "text", text: text || "No matching backlog items." },
+					],
+				};
+			} catch (error) {
+				if (!(error instanceof Refused)) throw error;
+				return {
+					output: [{ type: "text", text: error.message }],
+					isError: true,
+				};
+			}
+		},
+	}),
 	keelTool(
 		"unpark",
-		"Ask the owner to start a parked item.",
+		"Reopen a saved design for owner review in its original conversation, or ask the owner to start an ordinary parked finding as new work.",
 		obj({ item: int({ minimum: 1 }) }),
 		"The owner chooses whether to start this item.",
-		(a) => ({ kind: "unpark", item: a.item }),
+		(a, c) => ({ kind: "unpark", item: a.item, cwd: c.cwd }),
 	),
 ];

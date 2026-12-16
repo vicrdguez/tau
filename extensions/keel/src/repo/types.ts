@@ -83,19 +83,29 @@ export type Remove = Readonly<{
 	target: Worker | (Omit<Checkout, "sha"> & { readonly sha?: Sha });
 	merged?: boolean;
 	mergedHead?: Sha;
+	/** Close requires an exact tip, including before checkout release. */
+	exactHead?: Sha;
+}>;
+export type DeleteBranch = Readonly<{
+	kind: "delete_branch";
+	key: string;
+	branch: BranchName;
+	base: Sha;
+	expected: Sha;
 }>;
 export type RepoOp =
 	| Readonly<{ kind: "start_build"; key: string; branch: BranchName }>
 	| Worker
 	| Checkout
 	| Remove
+	| DeleteBranch
 	| Integrate
 	| Readonly<{ kind: "prepare_landing"; key: string; landing: Landing }>
 	| (Landing & Readonly<{ kind: "land"; target: Sha }>)
 	| Readonly<{ kind: "publish_checks"; key: string; file: string }>;
 
 export type Obstruction =
-	| { kind: "occupied"; path: string }
+	| { kind: "occupied"; path: string; reason?: string }
 	| { kind: "moved"; actual: Sha | null; keelMoved?: true };
 export type RepoResult =
 	| Obstruction

@@ -183,6 +183,7 @@ test("only the current owner round binds, including after revise or supersession
 		"approve",
 		"revise",
 		"decline",
+		"send to backlog",
 	]);
 	const w = { ...first.work, asked: { design: "desk#2" as DecisionId } };
 	for (const e of [ground, arena]) refused(w, e);
@@ -224,6 +225,55 @@ test("only the current owner round binds, including after revise or supersession
 	assert.equal(declined.work.delivery.at, "build");
 	refused(declined.work, reference);
 });
+test("only the current unbuilt review can be deferred, without changing build authority", () => {
+	const question = { ...ground, route: "question" } as const;
+	const initial = accepted(after(fresh(), question), propose);
+	assert.deepEqual(ask(initial.actions, "design").choices, [
+		"approve",
+		"revise",
+		"decline",
+		"send to backlog",
+	]);
+	const w = { ...initial.work, asked: { design: "desk#3" as DecisionId } };
+	const save = {
+		kind: "answered",
+		key: "design",
+		decision: "desk#3",
+		choice: "send to backlog",
+	} as const;
+	ignored(w, { ...save, choice: "unknown" });
+	ignored(w, { ...save, decision: "desk#2" });
+	const deferred = accepted(w, save);
+	assert.deepEqual(deferred.work.delivery, { at: "unbuilt" });
+	assert.deepEqual(deferred.work.design, {
+		...w.design,
+		pending: { at: "deferred", proposal: doc },
+		rounds: [{ proposal: doc, decision: "desk#3" }],
+	});
+	assert.deepEqual(deferred.work.asked, {});
+	assert.ok(deferred.actions.some((a) => a.do === "stamp"));
+	assert.ok(
+		!deferred.actions.some((a) =>
+			["tell", "start", "ask", "items"].includes(a.do),
+		),
+	);
+	ignored(deferred.work, save);
+	for (const e of [
+		ground,
+		propose,
+		{ ...routed, designer: true, action: "take" },
+	] satisfies Event[])
+		refused(deferred.work, e);
+
+	const amendment = accepted(withBuild(), propose);
+	assert.deepEqual(ask(amendment.actions, "design").choices, [
+		"approve",
+		"revise",
+		"decline",
+	]);
+	ignored({ ...amendment.work, asked: w.asked }, save);
+});
+
 test("the first proposal after an arena waits for its own challenge", () => {
 	refused(fresh(), arena);
 	const feature = { ...ground, playbook: "feature" };
@@ -1003,15 +1053,19 @@ test("only acceptance can publish a hosted candidate and replacement commits nee
 		},
 	);
 	ask(next.actions, "handover");
+	const publication = {
+		kind: "published",
+		sha: landed.sha,
+		promotion: { kind: "pr", url: "review" },
+		text: "PR: review",
+	} as const;
 	const published = accepted(claimed, {
 		kind: "landed",
 		run: d.run,
-		result: { kind: "landed", landed, publication: "PR: review" },
+		result: { kind: "landed", landed, publication },
 	});
-	assert.ok(
-		published.work.delivery.at === "closed" &&
-			published.work.delivery.publication === "PR: review",
-	);
+	assert.ok(published.work.delivery.at === "closed");
+	assert.deepEqual(published.work.delivery.publication, publication);
 	assert.deepEqual(starts(published.actions), ["close"]);
 });
 

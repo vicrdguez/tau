@@ -8,6 +8,8 @@ import type {
 	TaskRecord,
 } from "@earendil-works/pi-durable";
 import { type DecisionId, decision } from "../store/index.js";
+import { deliveryFailure } from "./delivery.js";
+import { DELIVERY_KIND } from "./dispatch-names.js";
 import type { OpenProject } from "./projects.js";
 
 // docs/host.md.
@@ -94,9 +96,11 @@ export async function scanFaults(
 				kind,
 				conversation: task.conversationId,
 				error:
-					task.state.outcome?.status === "faulted"
-						? task.state.outcome.error.message
-						: "",
+					kind === DELIVERY_KIND
+						? deliveryFailure(task.state.outcome?.error?.message)
+						: task.state.outcome?.status === "faulted"
+							? task.state.outcome.error.message
+							: "",
 				...(task.endedAt === undefined ? {} : { endedAt: task.endedAt }),
 				...(record?.status === "answered" && record.continuation === task.id
 					? { decision: record.id }

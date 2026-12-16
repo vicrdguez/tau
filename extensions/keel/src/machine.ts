@@ -6,11 +6,13 @@ import type {
 	ArenaResult,
 	AskKey,
 	Build,
+	Cleanup,
 	Desk,
 	ItemId,
 	Landed,
 	MergeGroup,
 	Outcome,
+	Publication,
 	Retry,
 	Route,
 	RouteAction,
@@ -47,7 +49,12 @@ export type MergeResult =
 	| { kind: "not_descendant" }
 	| { kind: "obstructed"; reason: string };
 export type LandResult =
-	| { kind: "landed"; landed: Landed; took?: Took | null; publication?: string }
+	| {
+			kind: "landed";
+			landed: Landed;
+			took?: Took | null;
+			publication?: Publication;
+	  }
 	| {
 			kind: "returned";
 			reason: "conflict" | "checks_failed" | "blocked";
@@ -87,7 +94,7 @@ type Command =
 			resolution?: string;
 	  }
 	| { kind: "arena"; lead: Desk; brief: ArenaBrief; replace?: boolean }
-	| { kind: "request_cancel" }
+	| { kind: "request_cancel"; reason?: string }
 	| {
 			kind: "routed";
 			item: ItemId;
@@ -103,8 +110,15 @@ type Command =
 	| { kind: "finish"; report: EntryId };
 export type Event =
 	| (Command & { stamp: number })
+	| { kind: "reopen_design"; decision: DecisionId }
 	| { kind: "filed"; to: Desk; text: string }
-	| { kind: "answered"; key: string; decision: DecisionId; choice: string }
+	| {
+			kind: "answered";
+			key: string;
+			decision: DecisionId;
+			choice: string;
+			resumeDesigner?: true;
+	  }
 	| {
 			kind: "started";
 			run: number;
@@ -148,7 +162,7 @@ export type Event =
 	| { kind: "arena_done"; n: number; entry: EntryId; result: ArenaResult }
 	| { kind: "challenged"; n: number; report: string }
 	| { kind: "blocked"; procedure: Procedure; reason: string }
-	| { kind: "cleaned"; kept: readonly string[] };
+	| ({ kind: "cleaned" } & Cleanup);
 type Of<K extends Event["kind"]> = Extract<Event, { kind: K }>;
 type DeskMessage =
 	| Of<
@@ -168,10 +182,12 @@ type DeskMessage =
 	| { kind: "merge_result"; members: string[]; result: MergeResult };
 type WorkerMessage = { kind: "assign" } | { kind: "steer"; text: string };
 type Basis =
-	| Of<"unpark" | "request_cancel">
-	| { kind: "design"; proposal: EntryId; text?: string }
+	| Of<"unpark">
+	| (Of<"request_cancel"> & { resumeDesigner?: true })
+	| ({ kind: "design"; proposal: EntryId } & ReviewContext)
 	| { kind: "stuck"; reason: string }
 	| { kind: "handover" };
+type ReviewContext = { text?: string; reopened?: true };
 export type Action =
 	| { do: "stamp"; stamp: number }
 	| ({ do: "tell"; stamp: number } & (
@@ -185,6 +201,7 @@ export type Action =
 	| { do: "items"; outcome?: "done" | "parked" }
 	| { do: "follow_up"; decision: DecisionId }
 	| { do: "take_parked"; item: ItemId }
+	| { do: "save_design"; decision: DecisionId }
 	| { do: "emit"; text: string };
 export type Facts = Readonly<{
 	now: number;
@@ -199,6 +216,17 @@ export const settled = (w: Readonly<Work>) =>
 	w.design.pending === null &&
 	!w.design.reviewRequired &&
 	!w.design.escalated?.length;
+export function deferredProposal(w: Readonly<Work>, decision: DecisionId) {
+	const { pending, rounds } = w.design;
+	const round = rounds.at(-1);
+	if (
+		w.delivery.at === "unbuilt" &&
+		pending?.at === "deferred" &&
+		round?.decision === decision &&
+		round.proposal === pending.proposal
+	)
+		return pending.proposal;
+}
 const refuse = (refused: string) => ({ refused });
 function availability(b: Build, label: string, running: ConversationId | null) {
 	const r = Object.hasOwn(b.workers, label) && b.workers[label];
@@ -248,6 +276,19 @@ function current(w: Work, p: Procedure) {
 		case "close":
 			return d.at === "closed";
 	}
+}
+export function publicationText(publication?: Publication | string) {
+	return typeof publication === "string"
+		? publication
+		: publication && "text" in publication
+			? publication.text
+			: "";
+}
+export function cleanupLines(result: Cleanup) {
+	return [
+		`Removed: ${result.removed.join(", ") || "none"}.`,
+		`Kept: ${result.kept.join("; ") || "none"}.`,
+	];
 }
 function applyTake(b: Build, t?: Took | null) {
 	if (!t) return;
@@ -306,10 +347,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			start({ kind: "merge", ...b.merging });
 		}
 	};
-	function close(
-		outcome: Outcome,
-		published?: { landed: Landed; publication: string },
-	) {
+	function close(outcome: Outcome, published?: Publication) {
 		for (const key of Object.keys(w.asked))
 			actions.push({ do: "withdraw", key });
 		for (const conversation of w.agents)
@@ -322,8 +360,21 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			at: "closed",
 			outcome,
 			build: b,
-			landed: d.at === "handover" ? d.landed : null,
-			...published,
+			landed:
+				d.at === "handover"
+					? d.landed
+					: d.at === "land"
+						? (d.accepted ?? null)
+						: null,
+			publication: published ?? {
+				kind: "skipped",
+				reason:
+					outcome !== "accepted"
+						? "not_accepted"
+						: d.at === "handover" && !d.landed.changed
+							? "unchanged"
+							: "local",
+			},
 			cas: !published && d.at === "land" && d.step === "cas" ? d.run : null,
 		};
 		actions.push({
@@ -366,18 +417,21 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				});
 		}
 	}
-	function review(proposal: EntryId, text?: string) {
+	const canDefer = d.at === "unbuilt" && !design.bindings.length;
+	const designChoices: Choices = canDefer
+		? ["approve", "revise", "decline", "send to backlog"]
+		: ["approve", "revise", "decline"];
+	function review(proposal: EntryId, context: ReviewContext = {}) {
 		stampDesigner();
 		design.pending = { at: "review", proposal };
-		ask(
-			"design",
-			{
-				kind: "design",
-				proposal,
-				...(text === undefined ? {} : { text }),
-			},
-			["approve", "revise", "decline"],
-		);
+		ask("design", { kind: "design", proposal, ...context }, designChoices);
+	}
+	if (e.kind === "reopen_design") {
+		const proposal = deferredProposal(w, e.decision);
+		if (proposal === undefined)
+			return refuse("This saved design is no longer available.");
+		review(proposal, { reopened: true });
+		return { work: w, actions };
 	}
 	const unparking =
 		e.kind === "unpark" ||
@@ -390,13 +444,23 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			(e.kind === "landed" || e.kind === "trunk_moved") &&
 			e.run === d.cas
 		) {
-			if (e.kind === "landed" && e.result.kind === "landed")
+			if (e.kind === "landed" && e.result.kind === "landed") {
 				d.landed = e.result.landed;
+				if (e.result.publication) d.publication = e.result.publication;
+			}
 			d.cas = null;
 		} else if (e.kind === "cleaned") {
+			d.cleanup = { removed: e.removed, kept: e.kept };
 			actions.push({
 				do: "emit",
-				text: `Closed ${d.outcome}. ${d.landed ? `Revision ${d.landed.sha}. ` : ""}Branches retained. Kept: ${e.kept.join(", ") || "no worktrees"}.${d.publication ? ` ${d.publication}` : ""}`,
+				text: [
+					`Closed ${d.outcome}.`,
+					d.landed && `Revision ${d.landed.sha}.`,
+					publicationText(d.publication),
+					...cleanupLines(d.cleanup),
+				]
+					.filter(Boolean)
+					.join(" "),
 			});
 		} else if (
 			"stamp" in e ||
@@ -421,6 +485,12 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 					e.action === "design")))
 	)
 		return refuse("The design cannot change during landing or hand-over.");
+	if (
+		design.pending?.at === "deferred" &&
+		(e.kind === "propose" || (e.kind === "routed" && e.action === "take"))
+	)
+		return refuse("Reopen this saved design with unpark before changing it.");
+	const canResumeDesign = d.at === "unbuilt" && design.pending === null;
 	const architecting = Object.values(w.activeArenas).some(
 		(arena) => arena?.lead === "designer" && arena.kind === "architecture",
 	);
@@ -515,7 +585,7 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 				delete w.asked.design;
 			}
 			rescope();
-			review(e.document, e.text);
+			review(e.document, e.text === undefined ? {} : { text: e.text });
 			break;
 		}
 		case "arena": {
@@ -572,7 +642,11 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			ask(`unpark:${e.item}`, e, ["start", "leave_parked"]);
 			break;
 		case "request_cancel":
-			ask("cancel", e, ["cancel", "continue"]);
+			ask(
+				"cancel",
+				{ ...e, ...(e.reason && canResumeDesign && { resumeDesigner: true }) },
+				["cancel", "continue"],
+			);
 			break;
 		case "filed":
 			desk(e.to, e);
@@ -624,11 +698,18 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			const pending = design.pending;
 			if (key === "cancel") {
 				if (choice === "cancel") close("cancelled");
+				else if (choice === "continue" && e.resumeDesigner && canResumeDesign)
+					desk("designer", e);
 			} else if (key === "design") {
-				if (pending?.at !== "review") return ignored;
+				if (pending?.at !== "review" || !designChoices.includes(choice))
+					return ignored;
 				design.rounds.push({ proposal: pending.proposal, decision });
 				design.pending = null;
-				if (choice === "decline") {
+				if (choice === "send to backlog") {
+					design.pending = { at: "deferred", proposal: pending.proposal };
+					stampDesigner();
+					actions.push({ do: "save_design", decision });
+				} else if (choice === "decline") {
 					delete design.reviewRequired;
 					design.arena = [];
 					if (!design.bindings.length) close("declined");
@@ -996,8 +1077,14 @@ export function step(work: Readonly<Work>, e: Event, facts: Facts): Step {
 			applyTake(d.build, r.took);
 			if (r.kind === "landed") {
 				if (d.step !== "cas") return ignored;
-				if (d.accepted && r.publication && d.accepted.sha === r.landed.sha) {
-					close("accepted", { landed: d.accepted, publication: r.publication });
+				if (
+					d.accepted &&
+					r.publication &&
+					r.publication.kind !== "skipped" &&
+					r.publication.sha === d.accepted.sha &&
+					d.accepted.sha === r.landed.sha
+				) {
+					close("accepted", r.publication);
 					break;
 				}
 				w.delivery = { at: "handover", build: d.build, landed: r.landed };

@@ -3,8 +3,15 @@
   tau,
   plist,
 }:
+let
+  profile = pkgs.runCommand "tau-launchagent" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    mkdir -p "$out/bin"
+    makeWrapper ${tau}/bin/tau "$out/bin/tau" --suffix PATH : "${pkgs.gh}/bin"
+  '';
+in
 pkgs.writeShellApplication {
   name = "install-launchagent";
+  passthru = { inherit profile; };
   runtimeInputs = [
     pkgs.coreutils
     pkgs.jq
@@ -80,7 +87,7 @@ pkgs.writeShellApplication {
       mv -fT "$staged_config" "$config"
     fi
 
-    nix-env --profile "$profile" --set ${pkgs.lib.escapeShellArg (toString tau)}
+    nix-env --profile "$profile" --set ${pkgs.lib.escapeShellArg (toString profile)}
 
     if [[ $loaded == true ]]; then
       /bin/launchctl bootout "$service"

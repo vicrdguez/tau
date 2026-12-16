@@ -179,6 +179,7 @@ test("extension re-exports preserve Tau and pi object identity", () => {
 		"./define-tool.js": defineTool,
 		"./helpers.js": helpers,
 		"../host/catalogue.js": catalogue,
+		"../host/index.js": host,
 		"../store/decisions.js": decisions,
 		"../store/events.js": events,
 		"../store/names.js": names,
