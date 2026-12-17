@@ -375,7 +375,7 @@ export const tools = [
 			reason: opt(words),
 			reference: opt(words),
 		}),
-		"Ground recorded. Read design-guide and propose.",
+		"Ground recorded.",
 		async (a, _c, tx) => {
 			if (a.route === "reference") await storeReference(tx, a.reference ?? "");
 			return { kind: "ground", ...a };

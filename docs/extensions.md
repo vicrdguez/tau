@@ -142,6 +142,12 @@ Declare `callers: ["model"]`, `executionMode: "sequential"`, and `replay: "safe"
 
 Validate workflow state inside tools because prompts and role tool lists are not a sandbox. Read external state inside the publishing tool because the model can name stale state. Persist a plan before an external effect, inspect the state, and stop on mismatch. A rerun must neither repeat an effect nor destroy work it cannot prove is its own. Review published immutable state rather than working files so the review covers what will be handed over.
 
+### Publish a decision with history
+
+Append one entry with the full public basis, then call `request(tx, draft)` with optional [`publication`](primitives.md#publication) in the same commit. Record the proposal's UTF-16 boundaries while composing the basis. Keep the document identity stable and track the exact prior decision and basis for that document. Commit that history reference with the decision and the tool receipt, so replay adds no publication.
+
+The publisher decides what belongs to the document and what advances its history. Use `previous: null` only when the decision is known to be first. If the predecessor is unknown, omit `publication`, not `previous`. Text remains reviewable without history evidence.
+
 ### Publish figures and accept image feedback
 
 Capture each source before appending the entry that requests review. For an explicit workspace-relative file, call `saveWorkspaceSnapshot(tx, conversationId, "figures/chart.png", "image/png")` from `tau`. It reads from the conversation's configured working directory without following symlinks and returns `{id,size}`. For bytes your extension already owns, use `saveProjectSnapshot(tx, "image/png", bytes)`, which returns the ID. Put `![Chart](attachment:<id>)` in the entry's text. Clients resolve the ID in this project. A later revision may capture new bytes; reading an old revision never needs the source file. Do not publish an entry if a requested capture fails.

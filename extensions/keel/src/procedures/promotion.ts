@@ -1,4 +1,5 @@
 import { type Exec, type Git, oid } from "../repo/git.ts";
+import type { origin } from "../repo/origin.ts";
 import type { RepoInfo, Sha } from "../repo/types.ts";
 
 function output(result: Awaited<ReturnType<Exec>>, operation: string) {
@@ -51,17 +52,22 @@ async function changelog(g: Git, github: string, base: Sha, head: Sha) {
 
 export async function promotion(
 	g: Git,
-	github: string,
 	repo: RepoInfo,
 	base: Sha,
 	head: Sha,
-	run: (...args: string[]) => ReturnType<Exec>,
+	remote: NonNullable<Awaited<ReturnType<typeof origin>>>,
 ): Promise<string> {
+	const { github } = remote;
 	const gh = (...args: string[]) =>
-		run("gh", "pr", ...args, "--repo", `github.com/${github}`);
-	function prUrl(value: string) {
+		remote.run("gh", "pr", ...args, "--repo", `github.com/${github}`);
+	async function write(...args: string[]) {
+		await remote.verifyHeads({ baseHead: base, trunkHead: head });
+		return gh(...args);
+	}
+	function prUrl(value: unknown) {
 		const prefix = `https://github.com/${github}/pull/`;
 		if (
+			typeof value !== "string" ||
 			!value.toLowerCase().startsWith(prefix) ||
 			!/^\d+$/.test(value.slice(prefix.length))
 		)
@@ -82,34 +88,38 @@ export async function promotion(
 					"--limit",
 					"2",
 					"--json",
-					"headRefName,headRefOid,baseRefName,isCrossRepository,url",
+					"headRefName,baseRefName,isCrossRepository,url",
 				),
 				"Find promotion PR",
 			),
 		);
 		if (!Array.isArray(prs)) throw Error("gh returned an unexpected PR list.");
 		if (!prs.length) return null;
+		if (prs.length !== 1)
+			throw Error(`Multiple open PRs for ${repo.trunk} into ${repo.base}.`);
 		const [pr] = prs;
-		if (
-			prs.length !== 1 ||
-			pr?.isCrossRepository !== false ||
-			pr.headRefName !== repo.trunk ||
-			pr.headRefOid !== head ||
-			pr.baseRefName !== repo.base ||
-			typeof pr.url !== "string"
-		)
+		if (pr?.isCrossRepository !== false)
 			throw Error(
-				`Conflicting PR for ${repo.trunk}; expected ${head} into ${repo.base}.`,
+				"Conflicting promotion PR: cross-repository or unknown source.",
+			);
+		if (pr.headRefName !== repo.trunk)
+			throw Error(
+				`Conflicting promotion PR: expected head branch ${repo.trunk}.`,
+			);
+		if (pr.baseRefName !== repo.base)
+			throw Error(
+				`Conflicting promotion PR: expected base branch ${repo.base}.`,
 			);
 		return prUrl(pr.url);
 	}
 	const body = `## Why\n\nPromote accepted, verified Keel handoffs.\n\n## Changes\n\n${await changelog(g, github, base, head)}`;
-	const prior = await existing();
-	if (prior) {
-		output(await gh("edit", prior, "--body", body), "Update promotion PR");
-		return prior;
+	async function update(pr: string) {
+		output(await write("edit", pr, "--body", body), "Update promotion PR");
+		return pr;
 	}
-	const created = await gh(
+	const prior = await existing();
+	if (prior) return update(prior);
+	const created = await write(
 		"create",
 		"--head",
 		repo.trunk,
@@ -122,7 +132,7 @@ export async function promotion(
 	);
 	if (created.code !== 0) {
 		const recovered = await existing();
-		if (recovered) return recovered;
+		if (recovered) return update(recovered);
 	}
 	return prUrl(output(created, "Create promotion PR"));
 }

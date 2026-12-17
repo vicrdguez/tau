@@ -33,92 +33,81 @@ test("the inbox holds each project under its name, and a project bound later joi
 	}
 });
 
-test("a bind waits for the inbox snapshot and joins its stream", {
+test("bind completes during inbox discovery and the first frame includes intervening decisions", {
 	timeout: 5000,
 }, async (t) => {
-	const s = await start();
+	const s = await start({ source: () => ({ modules, failures: [] }) });
 	let release = () => {};
 	const held = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	let entered = () => {};
-	const snapshot = new Promise<void>((resolve) => {
-		entered = resolve;
+	let enter = () => {};
+	const entered = new Promise<void>((resolve) => {
+		enter = resolve;
 	});
-	let accepted = () => {};
-	const dispatched = new Promise<void>((resolve) => {
-		accepted = resolve;
-	});
+	t.signal.addEventListener("abort", release, { once: true });
 	const inboxCall = calls.inbox;
-	const bindCall = calls.bind;
 	assert.ok(inboxCall?.stream);
-	assert.ok(bindCall);
-	const dispatchInbox = inboxCall.dispatch;
-	const dispatchBind = bindCall.dispatch;
-	let binding = false;
-	const bind = Projects.prototype.bind;
-	t.mock.method(
-		Projects.prototype,
-		"bind",
-		function (this: Projects, ...args: Parameters<typeof bind>) {
-			binding = true;
-			return bind.apply(this, args);
-		},
-	);
+	const dispatch = inboxCall.dispatch;
 	t.mock.method(
 		inboxCall,
 		"dispatch",
-		async (...args: Parameters<typeof dispatchInbox>) => {
-			const project = args[0].projects.get("p");
-			assert.ok(project);
-			const watchDoc = project.store.harness.watchDoc;
-			t.mock.method(
-				project.store.harness,
-				"watchDoc",
-				async (...watchArgs: unknown[]) => {
-					entered();
-					await held;
-					return Reflect.apply(watchDoc, project.store.harness, watchArgs);
-				},
-			);
-			return dispatchInbox(...args);
+		(...args: Parameters<typeof dispatch>) => {
+			const q = args[0].projects.get("q");
+			assert.ok(q);
+			const { harness } = q.store;
+			const watchDoc = harness.watchDoc;
+			t.mock.method(harness, "watchDoc", async (...watchArgs: unknown[]) => {
+				enter();
+				await held;
+				return Reflect.apply(watchDoc, harness, watchArgs);
+			});
+			return dispatch(...args);
 		},
 	);
-	let inbox: ReturnType<Running["watch"]> | undefined;
-	let pending: ReturnType<Running["call"]> | undefined;
 	try {
-		await s.call("bind", { project: "p", workdir: "/p", extensions: [] });
-		binding = false;
-		inbox = s.watch("inbox", {});
-		await snapshot;
-		t.mock.method(
-			bindCall,
-			"dispatch",
-			(...args: Parameters<typeof dispatchBind>) => {
-				const result = dispatchBind(...args);
-				accepted();
-				return result;
-			},
-		);
-		pending = s.call("bind", { project: "q", workdir: "/q", extensions: [] });
-		await dispatched;
-		await s.call("models", {});
+		const conversation = await designer(s);
 		assert.equal(
-			binding,
-			false,
-			"bind must wait until the inbox has captured projects and subscribed",
+			(await s.call("bind", { project: "q", workdir: "/q", extensions: [] }))
+				.status,
+			200,
 		);
+		const inbox = s.watch("inbox", {});
+		await entered;
+		assert.equal(
+			(await s.call("bind", { project: "r", workdir: "/r", extensions: [] }))
+				.status,
+			200,
+		);
+		s.faux.setResponses([
+			toolCall("ask", { key: "during-discovery" }),
+			fauxAssistantMessage("Asked."),
+		]);
+		assert.equal((await ops(s, conversation, "During discovery")).status, 200);
+		await idle(s, conversation);
+		assert.equal(
+			(
+				await s.call("decision", {
+					project: "p",
+					decision: "flow:during-discovery#1",
+				})
+			).status,
+			200,
+		);
+		assert.equal(inbox.frames, 0, "no incomplete snapshot while q is held");
 		release();
-		assert.equal((await pending).status, 200);
-		await inbox.until(
-			(w) => w.value?.q !== undefined,
-			"the concurrent project",
+		await inbox.until((w) => w.value !== undefined, "the first frame");
+		assert.equal(inbox.frames, 1);
+		assert.deepEqual(Object.keys(inbox.value).sort(), ["p", "q", "r"]);
+		assert.equal(
+			inbox.value.p["flow:during-discovery"].id,
+			"flow:during-discovery#1",
 		);
-		assert.deepEqual(inbox.value, { p: {}, q: {} });
+		assert.deepEqual(inbox.value.q, {});
+		assert.deepEqual(inbox.value.r, {});
+		inbox.close();
 	} finally {
 		release();
-		await pending;
-		inbox?.close();
 		await s.close();
 	}
 });
@@ -203,6 +192,11 @@ test("a clean stop ends each stream with stopping, and a revoke ends only that d
 	const s = await start();
 	try {
 		const phone = await s.pair("phone");
+		assert.equal(
+			(await s.call("bind", { project: "p", workdir: "/p", extensions: [] }))
+				.status,
+			200,
+		);
 		const mine = s.watch("inbox", {});
 		const theirs = s.watch("inbox", {}, phone);
 		await mine.until((w) => w.value !== undefined);
@@ -211,6 +205,17 @@ test("a clean stop ends each stream with stopping, and a revoke ends only that d
 		await theirs.until((w) => w.closed, "the phone's stream to close");
 		assert.equal(theirs.end, "revoked");
 		assert.equal(mine.end, undefined);
+		assert.equal(
+			(await s.call("bind", { project: "q", workdir: "/q", extensions: [] }))
+				.status,
+			200,
+		);
+		await mine.until(
+			(w) => w.value?.q !== undefined,
+			"a join after revocation",
+		);
+		assert.deepEqual(mine.value, { p: {}, q: {} });
+		assert.deepEqual(theirs.value, { p: {} });
 		await s.close();
 		await mine.until((w) => w.closed, "the laptop's stream to close");
 		assert.equal(mine.end, "stopping");

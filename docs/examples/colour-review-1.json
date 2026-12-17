@@ -1,0 +1,5 @@
+{"result":{
+  "decision":{"id":"keel:42:design#1","subject":"keel:42:design","title":"Colour · review 1","basis":72,"choices":["approve","revise","decline","send to backlog"],"conversation":42,"then":{"task":"keel.answer"},"requestedAt":1700000001000,"status":"open"},
+  "text":"# Colour · review 1\n\n> Guidance: playbook feature, chosen at Ground. The designer read no playbooks. Principles read: none.\n\n## Start\n\nKeep.\n\n## Middle\n\n🌳\r\nRed.\n\n## End\n\nDone.",
+  "publication":{"document":"keel:design:42","number":1,"body":{"start":125,"end":176},"previous":null}
+}}

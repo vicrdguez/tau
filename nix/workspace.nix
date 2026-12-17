@@ -21,7 +21,7 @@ let
   patchPiDurable =
     assert lib.assertMsg
       ((lock.packages."node_modules/@earendil-works/pi-durable".version or null) == "1.10.0")
-      "Review the pi-durable window read and context usage patches on upgrade; remove them once supported upstream";
+      "Review the pi-durable patches for reads, context usage, and live text on upgrade; remove changes supported upstream";
     ''
       ${pkgs.patch}/bin/patch -d "$out/node_modules/@earendil-works/pi-durable" \
         --batch --fuzz=0 -p1 < ${./pi-durable-reads.patch}

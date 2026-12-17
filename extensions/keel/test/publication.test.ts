@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { TaskId } from "tau/durable";
@@ -25,11 +25,22 @@ const https = "https://github.com/example/book.git";
 const url = "https://github.com/example/book/pull/1";
 const pin = (work: number, task: number) =>
 	`refs/keel/candidates/${work}/${hash(`keel:${work}:${task}`)}`;
+const openPromotion = (head: string, sha: string) => ({
+	url,
+	headRefName: head,
+	headRefOid: sha,
+	baseRefName: "release",
+	isCrossRepository: false,
+	state: "OPEN",
+});
 function promoted(
 	result: Awaited<ReturnType<typeof publishHandover>>,
 	sha: Sha,
 ) {
-	assert.ok(result?.kind === "published");
+	assert.ok(
+		result.kind === "published",
+		"text" in result ? result.text : undefined,
+	);
 	assert.equal(result.sha, sha);
 	assert.deepEqual(result.promotion, { kind: "pr", url });
 }
@@ -55,21 +66,21 @@ async function setup(t: TestContext, origin = https) {
 		build: { repo },
 	} as const;
 	const head = "trunk";
-	const prs: {
-		url: string;
-		headRefName: string;
-		headRefOid: string;
-		baseRefName: string;
-		isCrossRepository: boolean;
-		state: string;
-	}[] = [];
-	const settings = { loseResponse: false, denyCreate: false };
+	const prs: ReturnType<typeof openPromotion>[] = [];
+	const settings: {
+		loseResponse: boolean;
+		denyCreate: boolean;
+		onList?: () => void | Promise<void>;
+	} = { loseResponse: false, denyCreate: false };
 	const bodies: string[] = [];
+	const remoteCalls: string[] = [];
 	let creates = 0;
 	const exec: Exec = async (argv, cwd, options) => {
-		const transport = argv.some((arg) =>
+		const transport = argv.find((arg) =>
 			["fetch", "push", "ls-remote"].includes(arg),
 		);
+		if (transport) remoteCalls.push(transport);
+		if (argv[0] === "gh") remoteCalls.push(argv[2]!);
 		if (transport || argv[0] === "gh")
 			assert.ok(options.timeoutMs && options.timeoutMs <= 60000);
 		if (argv[0] === "git") {
@@ -99,6 +110,9 @@ async function setup(t: TestContext, origin = https) {
 		assert.equal(value("--head"), head);
 		if (argv.includes("list")) {
 			assert.equal(value("--state"), "open");
+			assert.equal(value("--base"), "release");
+			assert.equal(value("--limit"), "2");
+			await settings.onList?.();
 			return {
 				code: 0,
 				stdout: JSON.stringify(prs.filter((p) => p.state === "OPEN")),
@@ -111,14 +125,9 @@ async function setup(t: TestContext, origin = https) {
 		assert.equal(value("--base"), "release");
 		if (settings.denyCreate)
 			return { code: 1, stdout: "", stderr: "permission denied" };
-		prs.push({
-			url,
-			headRefName: head,
-			headRefOid: git(remote, "rev-parse", `refs/heads/${head}`),
-			baseRefName: "release",
-			isCrossRepository: false,
-			state: "OPEN",
-		});
+		prs.push(
+			openPromotion(head, git(remote, "rev-parse", `refs/heads/${head}`)),
+		);
 		return settings.loseResponse
 			? { code: 1, stdout: "", stderr: "connection lost" }
 			: { code: 0, stdout: url, stderr: "" };
@@ -134,6 +143,7 @@ async function setup(t: TestContext, origin = https) {
 		settings,
 		exec,
 		bodies,
+		remoteCalls,
 		creates: () => creates,
 		publish: (landed: Landed = delivery.landed) =>
 			publishHandover(exec, { ...delivery, landed }),
@@ -222,9 +232,8 @@ test("a new trunk starts at the remote base and never at a local pending revisio
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
 });
 
-test("acceptance rolls one promotion forward, recovers a lost response and starts fresh after promotion", async (t) => {
+test("acceptance rolls one promotion forward despite a stale PR head OID and starts fresh after promotion", async (t) => {
 	const f = await setup(t, "git@github.com:example/book.git");
-	f.settings.loseResponse = true;
 	promoted(await f.publish(), f.sha);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
 	assert.equal(
@@ -238,14 +247,21 @@ test("acceptance rolls one promotion forward, recovers a lost response and start
 	assert.ok(body.includes("https://github.com/example/book/commit/" + f.sha));
 	assert.match(body, /Accepted revision.*\+2.*-1/);
 	assert.doesNotMatch(body, /Later work|original/);
-	f.settings.loseResponse = false;
-	f.prs[0]!.headRefOid = later;
-	promoted(await f.publish({ from: f.sha, sha: later, changed: true }), later);
-	assert.equal(f.creates(), 1);
-	assert.match(f.bodies.at(-1)!, /Accepted revision[\s\S]*Later work/);
-	assert.ok(f.bodies.at(-1)!.includes("/commit/" + later));
+	assert.equal(f.prs[0]!.headRefOid, f.sha);
+	const rolled = await f.publish({ from: f.sha, sha: later, changed: true });
+	assert.equal(git(f.remote, "rev-parse", "trunk"), later);
+	promoted(rolled, later);
+	assert.equal(f.bodies.length, 2);
+	const cumulative = f.bodies.at(-1)!;
+	assert.match(cumulative, /Accepted revision[\s\S]*Later work/);
+	assert.ok(cumulative.includes("/commit/" + f.sha));
+	assert.ok(cumulative.includes("/commit/" + later));
 	promoted(await f.publish(), f.sha);
 	assert.equal(git(f.remote, "rev-parse", "trunk"), later);
+	assert.equal(f.creates(), 1);
+	assert.equal(f.prs.length, 1);
+	assert.equal(f.bodies.length, 3);
+	assert.equal(f.bodies.at(-1), cumulative);
 	f.prs[0]!.state = "MERGED";
 	git(f.root, "switch", "release");
 	git(f.root, "merge", "--no-ff", "trunk", "-m", "Promote");
@@ -295,27 +311,109 @@ test("a competing acceptance or conflicting remote base stops publication before
 	}
 });
 
-test("a PR with a different base, head commit, or source repository cannot stand for the accepted PR", async (t) => {
+test("a PR identity conflict is diagnosed without writing a PR or losing the pushed SHA", async (t) => {
 	const f = await setup(t);
-	for (const conflict of [
-		{ baseRefName: "main" },
-		{ headRefOid: f.base },
-		{ isCrossRepository: true },
-	]) {
-		f.prs.splice(0, 1, {
-			url,
-			headRefName: f.head,
-			headRefOid: f.sha,
-			baseRefName: "release",
-			isCrossRepository: false,
-			state: "OPEN",
-			...conflict,
-		});
+	const matching = openPromotion(f.head, f.sha);
+	for (const [candidates, diagnostic] of [
+		[[{ ...matching, isCrossRepository: true }], /cross.repository|fork/i],
+		[[{ ...matching, headRefName: "other" }], /head branch/i],
+		[[{ ...matching, baseRefName: "main" }], /base branch/i],
+		[[matching, { ...matching, url: `${url}2` }], /multiple|ambiguous/i],
+		[
+			[{ ...matching, url: url.replace("/book/", "/other/") }],
+			/unexpected.*URL/i,
+		],
+	] as const) {
+		f.prs.splice(0, f.prs.length, ...candidates);
 		const result = await f.publish();
 		assert.ok(result.kind === "pr_failed");
-		assert.match(result.text, /conflict|mismatch|different/i);
+		assert.equal(result.sha, f.sha);
+		assert.match(result.text, diagnostic);
+		assert.deepEqual(f.bodies, []);
+		assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
 	}
-	assert.equal(f.creates(), 0);
+});
+
+for (const branch of ["trunk", "release"] as const) {
+	for (const change of ["moves", "disappears"] as const) {
+		const write = branch === "trunk" ? "edit" : "create";
+		test(`origin/${branch} ${change} during PR lookup and prevents a stale ${write}`, async (t) => {
+			const f = await setup(t);
+			if (write === "edit") {
+				// The PR metadata matches the selected SHA, not the live remote ref.
+				f.prs.push(openPromotion(f.head, f.sha));
+			}
+			const ref = `refs/heads/${branch}`;
+			const later = git(f.root, "rev-parse", "trunk");
+			f.settings.onList = () => {
+				assert.equal(git(f.remote, "rev-parse", "trunk"), f.sha);
+				if (change === "moves")
+					git(f.root, "push", f.remote, `${later}:${ref}`);
+				else git(f.remote, "update-ref", "-d", ref);
+			};
+			const result = await f.publish();
+			assert.equal(result.kind, "pr_failed");
+			assert.equal(result.sha, f.sha);
+			assert.match(result.text, new RegExp(`origin/${branch}`));
+			assert.match(result.text, change === "moves" ? /moved/i : /missing/i);
+			assert.deepEqual(f.bodies, []);
+			assert.equal(
+				git(f.remote, "for-each-ref", "--format=%(objectname)", ref),
+				change === "moves" ? later : "",
+			);
+		});
+	}
+}
+
+test("an unreadable remote at PR lookup leaves the accepted push but does not edit the PR", async (t) => {
+	const f = await setup(t);
+	f.prs.push(openPromotion(f.head, f.sha));
+	const moved = `${f.remote}.unavailable`;
+	f.settings.onList = () => rename(f.remote, moved);
+	const result = await f.publish();
+	assert.equal(result.kind, "pr_failed");
+	assert.equal(result.sha, f.sha);
+	assert.match(result.text, /read.*origin/i);
+	assert.deepEqual(f.bodies, []);
+	assert.equal(git(moved, "rev-parse", "trunk"), f.sha);
+});
+
+test("a lost create response is recovered by refreshing the PR body without another create", async (t) => {
+	const f = await setup(t);
+	f.settings.loseResponse = true;
+	promoted(await f.publish(), f.sha);
+	assert.equal(f.creates(), 1);
+	assert.equal(f.prs.length, 1);
+	assert.equal(f.bodies.length, 2);
+	assert.equal(f.bodies[1], f.bodies[0]);
+	assert.match(f.bodies[1]!, /Accepted revision.*\+2.*-1/);
+	assert.ok(f.bodies[1]!.includes("/commit/" + f.sha));
+	assert.deepEqual(f.remoteCalls.slice(f.remoteCalls.indexOf("list")), [
+		"list",
+		"ls-remote",
+		"create",
+		"list",
+		"ls-remote",
+		"edit",
+	]);
+});
+
+test("trunk movement during lost-create recovery prevents a stale edit", async (t) => {
+	const f = await setup(t);
+	f.settings.loseResponse = true;
+	const later = git(f.root, "rev-parse", "trunk");
+	f.settings.onList = () => {
+		if (f.prs.length)
+			git(f.root, "push", f.remote, `${later}:refs/heads/trunk`);
+	};
+	const result = await f.publish();
+	assert.equal(result.kind, "pr_failed");
+	assert.equal(result.sha, f.sha);
+	assert.match(result.text, /origin\/trunk.*moved/i);
+	assert.equal(f.creates(), 1);
+	assert.equal(f.prs.length, 1);
+	assert.equal(f.bodies.length, 1);
+	assert.equal(git(f.remote, "rev-parse", "trunk"), later);
 });
 
 test("a failed PR create retains recovery, records the push (even after cancellation), and replay reuses the head", async (t) => {

@@ -69,6 +69,7 @@ export type RequestDraft<
 	conversation: Decision["conversation"];
 	then: Task<DecisionInput<NoInfer<C>>, S, R, H>;
 	requestedAt: number;
+	publication?: DecisionPublication;
 };
 ```
 
@@ -80,9 +81,28 @@ The caller supplies the time and a typed basis from an entry read or append. `re
 | All draft fields except `requestedAt` match | Returns the open decision with its original time and writes nothing. |
 | Any other draft field differs | Marks the open decision superseded and opens a new decision. |
 
-For comparison, `then` means the task's name and `basis` means the entry ID. A newly appended basis has a new ID even if its text matches. An identical request after an answer opens another decision.
+For comparison, `then` means the task's name, `basis` means the entry ID, and `publication` means the canonical value described below. A newly appended basis has a new ID even if its text matches. An identical request after an answer opens another decision.
 
 `request` reads and writes only documents, so it can run before or after table operations in a commit. `withdraw(tx, subject)` marks the open decision withdrawn and clears its slot without creating a task. If the subject has no open decision, `withdraw` does nothing. `decision(tx, id)` returns the decision, or `undefined` if the ID does not exist.
+
+### Publication
+
+Omit `publication` to make an ordinary decision request. The opt-in type is exported from `tau`:
+
+```ts
+export type DecisionPublication = {
+	document: string;
+	number: number;
+	body: { start: number; end: number };
+	previous: { decision: DecisionId; basis: EntryId } | null;
+};
+```
+
+`document` is an opaque, project-local identity and must not be blank. `number` is a positive display number, not a lookup key. `body` is a nonempty, half-open span in the exact basis text, in UTF-16 code units. The endpoints must satisfy `0 <= start < end <= text.length`. The text must be well-formed UTF-16, and neither endpoint may split a surrogate pair. Basis IDs and the display number must be positive safe integers. Span endpoints must be safe integers.
+
+`previous` is required. `null` certifies a known first publication. An object must name an existing decision and its exact basis in the same project. The ID must have the `subject#n` form with a positive safe integer suffix and no NUL or unpaired surrogates. If the predecessor has parseable publication fields, `request` also requires the same `document` and a lower `number`. It does not read the predecessor's entry. The publisher selects the immediate predecessor and marks complete top-level Markdown blocks. The store does not infer history or parse Markdown.
+
+Invalid publication throws `TypeError` before any decision writes. `request` keeps only the declared fields without trimming string values. Field order and extra fields do not affect equality, and a start of `-0` is stored as `0`. Adding, removing, or changing the canonical value supersedes an open decision even when the basis ID stays the same. The store saves a copy beside the record in the same commit. Answers, supersession, and withdrawal do not change it. The `Decision` record and [answer rules](#answer) are unchanged.
 
 ## Answer
 

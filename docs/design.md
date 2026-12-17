@@ -50,9 +50,23 @@ Admit the [chat provider export](extensions.md#add-a-model-provider) for this re
 
 ### Conversation loading
 
-A large tool result in a bare conversation can delay the first live frame. A client that knows no extension needs to see the assigned model, run outcome, and context usage without opening a stream for every conversation. An extension cannot change the host's list reply or the initial watch window. The host owns [conversation summaries](host.md#conversation-summaries) and the [initial window option](protocol.md#conversation-windows). It yields during large lists and starts concurrent history reads on separate event-loop turns.
+A client that knows no extension needs the assigned model, run outcome, and context usage without opening every conversation. The host owns [conversation summaries](host.md#conversation-summaries) and the [initial window option](protocol.md#conversation-windows). Stock pi-durable 1.10.0 lacks a separate initial limit and a persisted model-context sample. Pi records context at model calls and invalidates the sample when context is rewritten.
 
-Stock pi-durable 1.10.0 lacks a separate initial limit and a persisted model-context sample. It can load entry payloads that the watch discards. The [guarded patches](../nix/README.md#pi-durable-patches) keep window selection and history reads in Pi's storage path. Pi records context at model calls and invalidates the sample when context is rewritten. Tau adds no separate transcript reader, extra watches, cache, or schema migration.
+Design #30331 admits [compact reads](protocol.md#compact-entry-reads) for `open` and `history` only. A large tool result can delay an answer even in a bare chat. Pi 1.10 cannot bound the record bytes in a watch, and an extension cannot change what an extension-independent client receives. Tau negotiates the representation. Pi owns fork visibility, size and window selection, and exact reads through its [guarded patch](../nix/README.md#pi-durable-patches). Durability, exact model history, and default v1 reads stay the same. This adds no second transcript, excerpt index, or schema migration.
+
+### Project change notifications
+
+Design #30331 admits the optional [`projectActivity`](protocol.md#project-activity) stream. A client that knows no extension needs to detect changes such as autonomous faults without watching or polling every project's details. Pi's `observeCommits` covers one store at a time. An extension cannot publish an authenticated host stream across stores or account for changes to the host's project directory and loaded catalog.
+
+Tau owns one lightweight commit observer per project, independent of device count. It sends stamps, not project contents. The host coalesces updates outside the commit callback without scanning stores or running client code in the callback. The existing calls remain authoritative. This adds no durable index, host poller, or workflow knowledge. Neither this admission nor compact reads relaxes the general admission rules.
+
+### Published decision detail
+
+Design #45693 uses the client exception for [decision publication](primitives.md#publication). In a Keel review experiment, a one-word edit left the saved proposal intact but the decision reply showed only the changed section. Keel can publish complete text on its own. A client that knows no workflow still needs to identify the proposal and its predecessor in that exact review.
+
+An extension-only experiment put publication fields on a W1 basis entry. Pi-durable 1.10.0 preserved the fields as entry data but provides no decision-detail contract. Tau returned only the decision record and basis text. Exposing arbitrary entry data would also attach the same evidence to every decision that uses the entry.
+
+The store owns an optional, immutable value per decision. The host returns it with the exact basis in the existing authenticated detail call. Publishers own the document and what counts as a revision. This adds no history store, migration, or workflow dependency and does not change the admission rules.
 
 ### Permanent chat and durable starts
 

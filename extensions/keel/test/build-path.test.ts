@@ -1184,7 +1184,7 @@ test("checks are replaceable without Git changes until approval; review and hand
 		(await s.opened("design")).text
 			.split("\n")
 			.includes(
-				`Keel will add ${manifest}: lint, test if missing at build start.`,
+				`> Keel will add ${manifest}: lint, test if missing at build start.`,
 			),
 	);
 	await s.choice("design", "approve");

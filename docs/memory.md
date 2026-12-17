@@ -12,6 +12,8 @@ Memory gives bare chats and open roles access to their project's recorded conver
 
 Each reader returns one JSON text block of at most 8 KiB on success. In a project chat, pass `nextBefore` as `before` with the same filters to continue listing or searching. Pass `next` unchanged to continue reading. A `null` continuation means the end. Offsets count UTF-16 code units, and a read can continue inside a long entry.
 
+Long scans [yield between pages](host.md#read-scheduling-and-live-text) outside store commits. The search scope, ordering, continuations, and output limits stay the same. This is separate from compact reads in the paired-client protocol.
+
 ## Reading from @tau
 
 The four readers also accept `project` in `@tau`. Omit it (or use `"@tau"`) to read the permanent chat, including earlier turns no longer in the model's working context. Name a bound project to read there. Use `destinations` to find the name; `tau` and `@tau` are different stores. An unavailable project returns an error, not an empty page.

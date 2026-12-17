@@ -6,6 +6,7 @@ const bodies: Record<(typeof CALLS)[number], object> = {
 	extensions: {},
 	models: {},
 	projects: {},
+	projectActivity: {},
 	bind: { project: "p", workdir: "/tmp/p", extensions: [] },
 	addExtensions: { project: "nope", extensions: [] },
 	removeExtensions: { project: "nope", extensions: [] },
@@ -45,9 +46,10 @@ test("every call refuses one unknown field beside a valid body", async () => {
 	try {
 		for (const name of CALLS) {
 			const valid = bodies[name];
-			if (name === "inbox") {
+			if (name === "inbox" || name === "projectActivity") {
 				const stream = s.watch(name, valid);
-				await stream.until((w) => w.value !== undefined, "inbox");
+				await stream.until((w) => w.value !== undefined || w.closed, name);
+				assert.equal(stream.status, 200, name);
 				stream.close();
 			} else {
 				const reply = await s.call(name, valid);

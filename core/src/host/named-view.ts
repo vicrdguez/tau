@@ -9,20 +9,31 @@ import type {
 	ConversationId,
 	ConversationView,
 	ConversationWindow,
+	EntrySlot,
 	Harness,
 	Observer,
 } from "@earendil-works/pi-durable";
 import { NameDoc } from "../store/host.js";
 
-type NamedView = ConversationView & { name?: string };
+type View = ConversationView | ConversationView<EntrySlot>;
+type NamedView = View & { name?: string };
 
 export async function watchNamed(
 	h: Harness,
 	id: ConversationId,
-	window?: ConversationWindow,
+	{
+		window,
+		named,
+		compact,
+	}: {
+		window: ConversationWindow | undefined;
+		named: boolean;
+		compact: boolean;
+	},
 ): Promise<WatchHandle<NamedView>> {
-	let view: ConversationView | undefined;
+	let view: View | undefined;
 	let name: string | undefined;
+	let nameObserved = false;
 	let watch: Watch<NamedView> | undefined;
 	let ended: WatchEnd | undefined;
 	const detach: Array<() => void> = [];
@@ -33,19 +44,20 @@ export async function watchNamed(
 		ended = reason;
 		watch?.end(reason);
 	};
-	const named = (view: ConversationView): NamedView =>
+	const withName = (view: View): NamedView =>
 		name === undefined ? view : { ...view, name };
 	const observer: Observer<{ text?: string }> = {
 		end,
 		advance(call, c) {
 			if (call.kind === "failed") return end(call);
+			nameObserved = true;
 			if (name === call.value.text) return;
 			name = call.value.text;
 			if (view && watch)
 				watch.advance(
 					{
 						kind: "value",
-						value: named(view),
+						value: withName(view),
 						ops: [name === undefined ? ["d", ["name"]] : ["s", ["name"], name]],
 						retired: false,
 					},
@@ -54,19 +66,24 @@ export async function watchNamed(
 		},
 	};
 	try {
-		let slot = await h.observeDoc(NameDoc, id, observer, context);
-		if (!slot) {
-			// An observer cannot follow the first write to an absent document.
-			await h.commit(async (tx) => {
-				await tx.doc(NameDoc, id);
-			}, context);
-			slot = await h.observeDoc(NameDoc, id, observer, context);
-			if (!slot) throw Error("Conversation name document is missing");
+		if (named) {
+			let slot = await h.observeDoc(NameDoc, id, observer, context);
+			if (!slot) {
+				// An observer cannot follow the first write to an absent document.
+				await h.commit(async (tx) => {
+					await tx.doc(NameDoc, id);
+				}, context);
+				slot = await h.observeDoc(NameDoc, id, observer, context);
+				if (!slot) throw Error("Conversation name document is missing");
+			}
+			detach.push(slot.detach);
+			// Even a name deletion can arrive before the attachment resolves.
+			if (!nameObserved) name = slot.value.text;
 		}
-		detach.push(slot.detach);
-		// An advance can arrive before its attachment promise resolves.
-		name ??= slot.value.text;
-		const raw = await h.observeConversation(
+		const observe = compact
+			? h.observeCompactConversation.bind(h)
+			: h.observeConversation.bind(h);
+		const raw = await observe(
 			id,
 			{
 				end,
@@ -74,7 +91,7 @@ export async function watchNamed(
 					if (call.kind === "failed") return end(call);
 					view = call.value;
 					if (!watch) return;
-					const value = named(view);
+					const value = withName(view);
 					watch.advance(
 						{
 							...call,
@@ -92,7 +109,7 @@ export async function watchNamed(
 		);
 		detach.push(raw.detach);
 		view ??= raw.value;
-		watch = new Watch(named(view), release, () => {});
+		watch = new Watch(withName(view), release, () => {});
 		if (ended) watch.end(ended);
 		return watch;
 	} catch (error) {

@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import {
+	BACKGROUND_CONTEXT as context,
+	withAbortSignal,
+} from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { WatchHandle } from "@earendil-works/chord/watch";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
@@ -36,8 +39,8 @@ import {
 	union,
 	unknown,
 } from "@earendil-works/pi-schema";
-import { answer, renameConversation } from "../store/host.js";
-import { type DecisionId, decision } from "../store/index.js";
+import { answer, decisionDetail, renameConversation } from "../store/host.js";
+import type { DecisionId } from "../store/index.js";
 import {
 	attachmentRefs,
 	decodeUpload,
@@ -58,6 +61,7 @@ import {
 import {
 	decodeCursor,
 	encodeCursor,
+	entryView,
 	telemetryBounds,
 	traceFilters,
 } from "./cursors.js";
@@ -85,21 +89,26 @@ export type Host = {
 	readonly models: () => Models;
 	readonly excludesModel: (ref: string) => boolean;
 };
-type Run<T, R> = (host: Host, device: string, input: T) => Promise<Outcome<R>>;
+type Run<T, R> = (
+	host: Host,
+	device: string,
+	input: T,
+	signal?: AbortSignal,
+) => Promise<Outcome<R>>;
 export type Call =
 	| { readonly stream: false; dispatch: Run<unknown, unknown> }
 	| { readonly stream: true; dispatch: Run<unknown, WatchHandle<JsonValue>> };
 
 function checked<T, R>(schema: Schema<T>, run: Run<T, R>): Run<unknown, R> {
 	const validator = compile(schema);
-	return async (host, device, body) => {
+	return async (host, device, body, signal) => {
 		const parsed = validator.validate(body);
 		if (!parsed.ok)
 			return refuse("bad_request", "The body does not fit the call.", {
 				errors: parsed.errors,
 			});
 		try {
-			return await run(host, device, parsed.value as T);
+			return await run(host, device, parsed.value as T, signal);
 		} catch (error) {
 			if (
 				error instanceof StorageRequestError &&
@@ -117,13 +126,14 @@ function inProject<T extends { project: string }, R>(
 		device: string,
 		input: T,
 		open: OpenProject,
+		signal?: AbortSignal,
 	) => Promise<Outcome<R>>,
 ): Run<T, R> {
-	return async (host, device, input) => {
+	return async (host, device, input, signal) => {
 		const open = host.projects.get(input.project);
 		return open === undefined
 			? refuse("unknown_project", `No project is named ${input.project}.`)
-			: run(host, device, input, open);
+			: run(host, device, input, open, signal);
 	};
 }
 function inTelemetry<T extends { project: string }, R>(
@@ -238,11 +248,17 @@ const watchOf = async (
 	open: OpenProject | ServerChat,
 	conversation: Conversation,
 	window: ConversationWindow | undefined,
+	view?: "compact",
 ): Promise<Outcome<WatchHandle<JsonValue>>> => {
+	const named = "log" in open && conversation.id !== open.log;
 	const watch =
-		!("log" in open) || conversation.id === open.log
-			? await conversation.watch(context, window)
-			: await watchNamed(open.store.harness, conversation.id, window);
+		named || view === "compact"
+			? await watchNamed(open.store.harness, conversation.id, {
+					window,
+					named,
+					compact: view === "compact",
+				})
+			: await conversation.watch(context, window);
 	return { result: watch as unknown as WatchHandle<JsonValue> };
 };
 const page = <T>(
@@ -257,6 +273,7 @@ const modelRefreshFailed = () =>
 const hasImageInput = (model: Model<Api> | undefined) =>
 	model?.input.includes("image") === true;
 const DEFAULT_LIMIT = 50;
+const MAX_OPEN_POSITIONS = 100;
 
 const project = str({ pattern: PROJECT });
 const chatProject = union([project, lit(SERVER_CHAT)]);
@@ -303,11 +320,19 @@ export const calls: Readonly<Record<string, Call>> = {
 			try {
 				const models = host.models();
 				if (refresh) {
-					const { aborted, errors } = await models.refresh({
-						allowNetwork: true,
-						force: true,
-					});
-					if (aborted || errors.size > 0) return modelRefreshFailed();
+					const dynamic = models
+						.getProviders()
+						.some((provider) => provider.refreshModels !== undefined);
+					try {
+						const { aborted, errors } = await models.refresh({
+							allowNetwork: true,
+							force: true,
+						});
+						if (aborted || errors.size > 0) return modelRefreshFailed();
+					} finally {
+						// Providers publish independently, including when another provider fails.
+						if (dynamic) host.projects.activity.invalidateAll();
+					}
 				}
 				const items = (await listedModels(models, host.excludesModel)).map(
 					({ ref, info }) => ({
@@ -327,6 +352,9 @@ export const calls: Readonly<Record<string, Call>> = {
 	),
 	projects: unary(obj({}), async (host) => ({
 		result: { items: host.projects.list() },
+	})),
+	projectActivity: stream(obj({}), async (host) => ({
+		result: host.projects.activity.watch(),
 	})),
 	bind: structural(
 		obj({ project, workdir: str({ pattern: "^/" }), extensions: arr(str()) }),
@@ -421,7 +449,7 @@ export const calls: Readonly<Record<string, Call>> = {
 	),
 	conversations: unary(
 		obj({ project, cursor, limit }),
-		inProject(async (host, _device, input, open) => {
+		inProject(async (host, _device, input, open, signal) => {
 			let position: Cursor | undefined;
 			if (input.cursor !== undefined) {
 				const decoded = decodeCursor(
@@ -437,7 +465,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				host.models(),
 				input.limit ?? DEFAULT_LIMIT,
 				position,
-				context,
+				signal === undefined ? context : withAbortSignal(signal, context),
 			);
 			const next =
 				scanned.next === undefined
@@ -488,12 +516,14 @@ export const calls: Readonly<Record<string, Call>> = {
 			obj({
 				project: chatProject,
 				conversation: id,
+				entryView,
 				after: opt(int({ minimum: 0 })),
 			}),
 			obj({
 				project: chatProject,
 				conversation: id,
-				initialEntryLimit: int({ minimum: 0, maximum: 100 }),
+				entryView,
+				initialEntryLimit: int({ minimum: 0, maximum: MAX_OPEN_POSITIONS }),
 			}),
 		]),
 		inChat(false, (_host, _device, input, conversation, open) =>
@@ -503,6 +533,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				"initialEntryLimit" in input
 					? { initial: input.initialEntryLimit }
 					: resumeWindow(input.after),
+				input.entryView,
 			),
 		),
 	),
@@ -515,6 +546,7 @@ export const calls: Readonly<Record<string, Call>> = {
 			minEntryId: opt(id),
 			maxEntryId: opt(id),
 			order: opt(oneOf(["ascending", "descending"])),
+			entryView,
 		}),
 		inChat(false, async (_host, _device, input, conversation) => {
 			const asked = {
@@ -527,8 +559,10 @@ export const calls: Readonly<Record<string, Call>> = {
 			let position: Cursor | undefined;
 			if (input.cursor !== undefined) {
 				const decoded = decodeCursor(input.cursor, "history", input.project);
+				// Bounds may come from the cursor; representation must be explicit on every page.
 				if (
 					decoded === undefined ||
+					decoded.query.entryView !== input.entryView ||
 					Object.entries(asked).some(
 						([key, value]) =>
 							value !== undefined && decoded.query[key] !== value,
@@ -550,19 +584,27 @@ export const calls: Readonly<Record<string, Call>> = {
 					: {}),
 			};
 			await nextHistoryTurn();
-			const entries = await conversation.entries(
-				bounds,
-				input.limit ?? DEFAULT_LIMIT,
-				position,
-				context,
-			);
+			const limit = input.limit ?? DEFAULT_LIMIT;
+			const entries =
+				input.entryView === "compact"
+					? await conversation.compactEntries(
+							bounds,
+							Math.min(limit, MAX_OPEN_POSITIONS),
+							position,
+							context,
+						)
+					: await conversation.entries(bounds, limit, position, context);
 			const next =
 				entries.next === undefined
 					? undefined
 					: encodeCursor(
 							"history",
 							input.project,
-							{ conversation: input.conversation, ...bounds },
+							{
+								conversation: input.conversation,
+								...bounds,
+								entryView: input.entryView,
+							},
 							entries.next,
 						);
 			return { result: page([...entries.items], next) };
@@ -737,42 +779,30 @@ export const calls: Readonly<Record<string, Call>> = {
 			return { result: {} };
 		}),
 	),
-	inbox: stream(obj({}), (host) =>
-		host.structural.run(async () => ({
-			result: await watchInbox(host.projects),
-		})),
-	),
+	inbox: stream(obj({}), async (host) => {
+		// Keep the shutdown refusal, but release the queue before opening any watches.
+		const admitted = await host.structural.run(async () => ({ result: {} }));
+		if ("refused" in admitted) return admitted;
+		return { result: await watchInbox(host.projects) };
+	}),
 	decision: unary(
 		obj({ project, decision: str() }),
 		inProject(async (_host, _device, input, open) => {
 			const { harness } = open.store;
-			const found = await harness.commit(async (tx) => {
-				const record = await decision(tx, input.decision as DecisionId);
-				if (record === undefined) return undefined;
-				const data = (await tx.entry(record.basis))?.data as
-					| { text?: unknown }
-					| undefined;
-				return {
-					record,
-					text: typeof data?.text === "string" ? data.text : "",
-				};
-			}, context);
+			const found = await harness.commit(
+				(tx) => decisionDetail(tx, input.decision),
+				context,
+			);
 			if (found === undefined)
 				return refuse(
 					"unknown_decision",
 					`${input.project} has no decision ${input.decision}.`,
 				);
 			const then =
-				found.record.status === "answered"
-					? (await harness.getTask(found.record.continuation, context))?.state
+				found.decision.status === "answered"
+					? (await harness.getTask(found.decision.continuation, context))?.state
 					: undefined;
-			return {
-				result: {
-					decision: found.record,
-					text: found.text,
-					...(then === undefined ? {} : { then }),
-				},
-			};
+			return { result: { ...found, ...(then === undefined ? {} : { then }) } };
 		}),
 	),
 	answer: unary(
@@ -897,7 +927,7 @@ export const calls: Readonly<Record<string, Call>> = {
 	),
 	faults: unary(
 		obj({ project, cursor, limit }),
-		inProject(async (host, _device, input, open) => {
+		inProject(async (host, _device, input, open, signal) => {
 			let positions: Positions = {};
 			if (input.cursor !== undefined) {
 				const decoded = decodeCursor(input.cursor, "faults", input.project);
@@ -918,6 +948,7 @@ export const calls: Readonly<Record<string, Call>> = {
 				kinds,
 				input.limit ?? DEFAULT_LIMIT,
 				positions,
+				signal,
 			);
 			const more = kinds.some((kind) => scanned.positions[kind] !== null);
 			const next = more

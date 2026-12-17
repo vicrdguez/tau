@@ -26,7 +26,9 @@ flowchart LR
 
 - [Design](design.md) explains the core, extensions, and their boundaries.
 - [Decisions and events](primitives.md) covers durable requests and the event log.
-- [Host](host.md) covers projects, conversations, options, and client calls.
-- [Protocol](protocol.md) covers HTTP, streams, devices, and pairing.
+- [Host](host.md) covers projects, conversations, options, and client calls. See [capacity and file descriptors](host.md#capacity-and-file-descriptors) for many-project servers.
+- [Protocol](protocol.md) covers HTTP, streams, devices, and pairing. See [compact entry reads](protocol.md#compact-entry-reads) and [project activity](protocol.md#project-activity) for optional client behavior.
+- [Performance](performance.md) shows how to rerun the host benchmarks against installed builds.
+- [Memory](memory.md) covers built-in history search, reads, and handoff.
 - [Extensions](extensions.md) covers writing, loading, and reloading extensions.
 - Extensions include [W1](../extensions/w1/README.md), [W2](../extensions/w2/README.md), and [Webkit](../extensions/webkit/README.md).

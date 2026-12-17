@@ -82,23 +82,29 @@ While Tau is stopped, you can delete or omit a project's `telemetry.sqlite` with
 
 ## Restart
 
-All projects run in one server process, so an interruption affects them together. Startup resumes durable work and overdue timers. An interrupted safe tool can replay, while an unsafe tool returns an interruption error instead of running again automatically. Five consecutive interruptions without durable progress fault ordinary tasks.
+All projects run in one server process, so an interruption affects them together. Startup resumes durable work, including pending deliveries and overdue timers in unviewed projects. Open decisions stay in their stores. An interrupted safe tool can replay, while an unsafe tool returns an interruption error instead of running again automatically. Five consecutive interruptions without durable progress fault ordinary tasks.
 
 ## Projects
 
 A project has a name, an absolute working directory on the server, and an ordered list of extension names. The name matches `^[a-z0-9][a-z0-9-]{0,62}$`. Each project has its own store, harness, and registry. Its SQLite store is `~/.tau/projects/<project>/store.sqlite`, with a lock beside it.
 
-`bind` stores and opens the project. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. They ignore [built-in names](extensions.md#reserved-names). A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
+`bind` records the binding and registers the open store before resuming its work. Repeating the same binding returns `repeated: true`. A different working directory or extension list returns `conflict` with the stored project, and list order matters. `addExtensions` appends names that are not already in the list. Both calls accept names without code on the server. They ignore [built-in names](extensions.md#reserved-names). A project's `missing` list names extensions absent from the server's loaded extensions. `removeExtensions` drops listed names and ignores names not in the project. Conversations stop using a removed extension's tools and sections. A task phase that is already running finishes with its old code. The extension's other unfinished tasks wait until you add it back.
 
 The stock launcher restores the built-in model catalogs without network access before it starts the server. The server starts in this order:
 
 1. It loads extensions and prepares the Tau home.
 2. It loads devices, installs extension chat providers, and opens the locked server chat store without resuming it yet.
 3. It scans project directories, skipping invalid names. For each project it takes the lock, opens telemetry and the store, and checks the binding record. It skips missing or mismatched records.
-4. It finds the event log, installs the [built-ins](extensions.md#reserved-names) and available project extensions, and builds the default selection.
-5. It reports task warnings, opens the admin socket, resumes the harnesses, and listens for HTTP requests.
+4. It finds each event log, installs the [built-ins](extensions.md#reserved-names) and available extensions, builds the default selection, and registers each open project.
+5. With all open stores registered, it reports task warnings, opens the admin socket, resumes the harnesses, and listens for HTTP requests.
 
 A repeated `bind` can finish opening a store that has no project record. A project extension absent at startup is not installed, so its tasks cannot run until its code is available.
+
+### Capacity and file descriptors
+
+Tau keeps every bound project store locked and open while it runs, even when no device is viewing it. Startup, resident memory, open files, and complete directory, inbox, and activity snapshots still grow with the project count. [Project activity](protocol.md#project-activity) lets clients skip unchanged detail reads after they synchronize. It does not make recovery lazy or skip work in unviewed projects.
+
+Size the running service's open-file limit for its actual stores and connections. One macOS probe with telemetry counted about eight open file descriptors per project, or 1,024 for 128 projects before client sockets. Treat that as a sizing example, not a fixed cost or capacity guarantee. Measure on your deployment and leave headroom for the server chat, sockets, and other open files. `ulimit -n` shows the limit for a shell launch. For a service or container, check the limit inherited by the Tau process instead.
 
 ## Options
 
@@ -146,6 +152,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `extensions` | `{}` | `items: { name, workflow, schema? }[]` | none |
 | `models` | `{ refresh?: boolean }` | `items: { model, name, imageInput?: true }[]` | `model_refresh_failed` |
 | `projects` | `{}` | `items: ProjectView[]` | none |
+| `projectActivity` | `{}` | [Project change stream](protocol.md#project-activity) | none |
 | `serverChat` | `{}` | [Permanent chat address and summary](protocol.md#server-chat) | none |
 | `bind` | `project, workdir, extensions` | `project, repeated` | `conflict`, `busy` |
 | `addExtensions` | `project, extensions` | `project` | `unknown_project`, `busy` |
@@ -155,8 +162,8 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `create` | `project` and either `workflow` or `model` | `conversation` | `unknown_project`, `extension_not_loaded`, `not_a_workflow`, `unknown_model`, `options_invalid`, `busy` |
 | `conversations` | `project, cursor?, limit?` | page of `{ conversation, owner?, state, name?, model?, thinkingLevel?, runFailureReason?, contextUsage? }` | `unknown_project`, `bad_cursor` |
 | `rename` | `project, conversation, name` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `bad_request` |
-| `open` | `project, conversation`, and at most one of `after` or `initialEntryLimit` | stream | `unknown_project`, `unknown_conversation` |
-| `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?` | page of entries | `unknown_project`, `unknown_conversation`, `bad_cursor` |
+| `open` | `project, conversation, entryView?`, and at most one of `after` or `initialEntryLimit` | [conversation stream](protocol.md#conversation-windows) | `unknown_project`, `unknown_conversation` |
+| `history` | `project, conversation, cursor?, limit?, minEntryId?, maxEntryId?, order?, entryView?` | page of entries or [compact slots](protocol.md#compact-entry-reads) | `unknown_project`, `unknown_conversation`, `bad_cursor` |
 | `putAttachment` | `project, mimeType, data` | `id` | `unknown_project`, `too_large` |
 | `getAttachment` | `project, id` | `mimeType, data` | `unknown_project` |
 | `input` | `project, conversation, text, requestId, attachments?, image?, whenBusy?, whenIdle?` | `submission` | `unknown_project`, `unknown_conversation`, `event_log`, `image_unsupported`, `idle`, `unknown_model` (server chat) |
@@ -164,7 +171,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `stop` | `project, conversation` | `{}` | `unknown_project`, `unknown_conversation`, `event_log` |
 | `setModel` | `project, conversation, model, thinkingLevel?` | `{}` | `unknown_project`, `unknown_conversation`, `event_log`, `unknown_model` |
 | `inbox` | `{}` | stream | `busy` |
-| `decision` | `project, decision` | `decision, text, then?` | `unknown_project`, `unknown_decision` |
+| `decision` | `project, decision` | `decision, text, then?, publication?` | `unknown_project`, `unknown_decision` |
 | `answer` | `project, decision, basis, choice, annotations` | `decision, repeated` | `unknown_project`, `unknown_decision`, `not_open`, `stale_basis`, `unknown_choice`, `bad_annotation`, `conflict`, `extension_not_loaded` |
 | `timeline` | `project, after?` | stream | `unknown_project` |
 | `faults` | `project, cursor?, limit?` | page of faults | `unknown_project`, `bad_cursor` |
@@ -173,7 +180,7 @@ Each row gives the fields in the JSON body and inside `result`. A question mark 
 | `trace` | `project, traceId` | `trace: StoredTrace` | `unknown_project`, `telemetry_unavailable`, `unknown_trace` |
 | `telemetry` | `{}` | `items: { source: string, schema: TelemetrySchemaDefinition }[]` | none |
 
-`ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`. A decision that advertises `annotationImages: true` also accepts PNG [attachment references](protocol.md#project-attachments) in a note's `attachments` array.
+`ProjectView` contains `project`, `workdir`, `extensions`, and `missing`. Conversation and entry IDs are positive integers. `after` is a nonnegative entry ID, and `limit` is a positive integer. History `order` is `ascending` or `descending`. Where accepted, `entryView` can only be `"compact"`; omission leaves entries unwrapped. Each answer annotation has `text` and an optional `range` with numeric `start` and `end`. A decision that advertises `annotationImages: true` also accepts PNG [attachment references](protocol.md#project-attachments) in a note's `attachments` array.
 
 The `extensions` field is an array of strings, `patch` is a JSON object, `basis` is a positive entry ID, and `refresh` is a boolean. Telemetry filters are described below. The [protocol reference](protocol.md#png-input) defines the `image` object. The [project attachments reference](protocol.md#project-attachments) defines ordered file references and upload types. `workflow` and `model` are mutually exclusive. For the six conversation calls that also accept `@tau`, see the [server chat protocol](protocol.md#server-chat). The [wire shapes](protocol.md#versions-and-owned-shapes) describe records and result fields.
 
@@ -203,7 +210,7 @@ Tau includes `usedTokens` and `estimated` together only for a valid positive tok
 
 ### Watch and direct work
 
-`open` watches any conversation, including one created by a workflow. Its optional `initialEntryLimit` is an integer from 0 to 100 and affects only the first frame. It cannot be combined with `after`. See [conversation windows](protocol.md#conversation-windows) for defaults, paging, and reconnects.
+`open` watches any conversation, including one created by a workflow. Its optional `initialEntryLimit` is an integer from 0 to 100 and affects only the first frame. It cannot be combined with `after`. `entryView: "compact"` can defer large entry bodies without changing the live documents or window size. See [conversation windows](protocol.md#conversation-windows) for defaults, paging, and reconnects.
 
 `input` submits text and can include named [project attachments](protocol.md#project-attachments) or an inline PNG. Its `whenBusy` field accepts `steer` or `followUp` and defaults to `followUp`. A steer joins at a tool boundary, while a follow-up waits for another run. A steer to an idle conversation starts a run unless `whenIdle: "reject"` is set. `continue` submits a continuation and refuses a busy conversation.
 
@@ -214,6 +221,12 @@ For a new image submission, Tau checks the conversation's configured model again
 A file write failure prevents the submission from committing. An interruption or store failure after file publication can leave an unreferenced file. Stopping a queued image input before it reaches history can also leave its file. Tau does not collect these files. A process crash during the file write can leave a hidden temporary file.
 
 `stop` withdraws queued inputs and aborts ordinary work. Open decisions and background tasks remain. A repeated stop can abort a newer run. `setModel` changes the model and optional `thinkingLevel`, one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. The change affects the next model request, including one in a running conversation.
+
+### Read scheduling and live text
+
+Long Memory, conversation list, and fault reads share one elapsed-work budget across the pages of each request. Once a slice uses about 1 ms, the host yields an event-loop turn between pages, outside Pi commits. A single page can take longer. HTTP conversation list and fault walks stop when they observe a disconnect. Closing a read or stream does not stop durable work.
+
+In project chats and `@tau`, Pi's default pacing schedules the first nonempty provider text through its deferred `pi.live` commit without waiting on a timer. Later generation updates coalesce for 32 ms from the previous visible publication. If that interval has already elapsed, Pi schedules the commit without starting a new timer. Repeated snapshots that publish no changes do not reset the interval. An explicit Pi `progress.partialIntervalMs` keeps trailing-only pacing, including for the first text. Pi keeps one publication commit in flight, stops scheduling on abort, and cancels the timer and settles the in-flight commit before classifying the terminal outcome. Tool-output pacing is unchanged.
 
 ## Send work to a project
 
@@ -266,7 +279,13 @@ If a selected workflow disappears before admission, Tau faults the delivery inst
 
 ## Decisions, events, and faults
 
-`inbox` watches open decisions across projects. `decision` returns the record, the text of its basis entry, and the continuation task's state as `then` when available. `answer` records the answering device. The [decision and event reference](primitives.md) defines the answer rules.
+`inbox` watches open decisions across all projects. Subscribers share the underlying decision watch for each project. A bind during attachment appears in the first snapshot or a later update, without a gap. Slow subscribers and revocation affect only their own streams. A failed project watch still ends the inbox stream. [`projectActivity`](protocol.md#project-activity) is a separate signal to refresh project details, not a substitute for decisions.
+
+`decision` reads the record, its exact basis text, and optional [publication evidence](protocol.md#decision-publications) in one store commit. It omits malformed evidence or evidence that does not fit the stored text. The continuation task's state, `then`, is a separate read when available.
+
+The usual paired-device and project access rules apply. The 1 MiB request limit is not a reply limit. A reply carries one complete basis, which can be larger than a legacy review that showed only edits. It includes neither predecessor bodies nor embedded figure bytes. Attachment access and retention are unchanged.
+
+`answer` records the answering device. The [decision and event reference](primitives.md) defines the answer rules.
 
 `timeline` watches the project's event log. Its conversation ID can be used with `history`. The host refuses `input`, `continue`, `stop`, and `setModel` on that log.
 

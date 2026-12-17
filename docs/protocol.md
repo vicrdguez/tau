@@ -73,6 +73,25 @@ Tau-Protocol: 1
 
 Repeating that request returns the same project with `repeated` set to `true`. A later `POST /v1/projects` with body `{}` returns the open projects under `result.items`.
 
+## Decision publications
+
+`POST /v1/decision` takes `{project, decision}`. A successful reply is `{result: {decision, text, then?, publication?}}`. `then` is the continuation state when available. Only this detail reply carries [`publication`](primitives.md#publication), beside the exact basis `text`, not inside `decision`. The inbox, answer request, and answer reply do not change. Old clients can ignore the optional field.
+
+A publication describes only the project in the request and the decision ID, basis ID, and exact text in the reply. Use `text.slice(start, end)` on the decoded original string. Do not trim, normalize Unicode, or convert line endings. To convert either endpoint to a UTF-8 byte offset, count the UTF-8 bytes in `text.slice(0, endpoint)` after checking the endpoint does not split a surrogate pair.
+
+Example JSON replies for project `p`:
+
+- [Colour review 1](examples/colour-review-1.json), read with `{"project":"p","decision":"keel:42:design#1"}`.
+- [Colour review 2](examples/colour-review-2.json), read with `{"project":"p","decision":"keel:42:design#2"}`.
+
+The [captured legacy reply](examples/colour-review-legacy.json) has no `publication` field.
+
+Review 2's body is `[154,206)` in UTF-16 code units and `[155,209)` in UTF-8 bytes. The `·` in the title takes one UTF-16 code unit and two bytes. `🌳` takes two code units and four bytes. CRLF counts as two in both. A note on `Blue.` sends `{"start":186,"end":191}` against basis `88`, not the byte range `[189,194)` or a body-relative range. Notes and answers address the whole basis.
+
+To use a publication for history, check all four required fields and validate the body span against the exact, unclipped text. Reject a span that cuts a top-level Markdown block. Check that `previous` is present before decoding its value: only explicit `null` certifies the first publication. If `previous` is an object, read its decision on demand in the same project. Require the returned decision ID and basis to match the link, valid publication evidence on that reply, the same `document`, and a strictly lower `number`. For review 2, this means reading review 1 and matching basis `72`. Do not derive a link from a number, subject, title, or text. Status and continuation state can change without changing the published text or link.
+
+If no pair qualifies, show the ordinary decision. An old server, absent or malformed evidence, or a wrong or unavailable predecessor can all prevent a comparison. When walking further back, stop at the last verified pair. Never skip a gap. History does not affect whether the current decision can be answered.
+
 ## Server chat
 
 Call `serverChat {}` with a paired-device token to get the permanent `@tau` address and summary without opening a stream. There is no project, workflow, or model prerequisite for looking up the chat.
@@ -94,7 +113,7 @@ type ServerChat = {
 };
 ```
 
-Use the returned `{project, conversation}` with `open`, `history`, text-only `input`, `continue`, `stop`, and `setModel`. These calls use the same streams, windows, history pages, and request-ID rules as project conversations. `input` at this address does not accept an `image` or `attachments` field. All other calls with a project field reject `"@tau"` as `bad_request`; a different conversation ID at `"@tau"` returns `unknown_conversation`. `projects` and `inbox` do not include the chat.
+Use the returned `{project, conversation}` with `open`, `history`, text-only `input`, `continue`, `stop`, and `setModel`. These calls use the same streams, windows, history pages, and request-ID rules as project conversations. `input` at this address does not accept an `image` or `attachments` field. All other calls with a project field reject `"@tau"` as `bad_request`; a different conversation ID at `"@tau"` returns `unknown_conversation`. `projects`, `inbox`, and `projectActivity` do not include the chat.
 
 The model setting belongs to this conversation and is shared by all paired devices. Use the regular model catalogue and `setModel`; a change takes effect on the next model request. The fields follow the [conversation summary rules](host.md#conversation-summaries). Use the returned settings for this address, not the client's defaults for new project conversations. `unset` means no model has been assigned. `ready` means the assigned model exists in the current registry, not that the provider has been contacted. `unavailable` keeps the saved assignment visible when it is no longer in the registry. Both states keep the chat readable and refuse new `input` and `continue` requests with `unknown_model`. Retries of already admitted requests still return the original submission. Tau does not choose a replacement model.
 
@@ -104,7 +123,7 @@ The ID and transcript survive compaction and restart. Earlier entries remain acc
 
 `input` and `continue` require a nonempty `requestId` with no NUL or unpaired UTF-16 surrogate. The host prefixes it with `client:<device>:` before submission. A resend in the same conversation from the same device with the same ID returns the first submission. A retry uses the same body. Each device has its own ID namespace.
 
-A page's `next` is an opaque cursor. The client supplies it as `cursor` to the same call and project. A history cursor also carries its conversation and query bounds. A traces cursor carries its filters. Any supplied filters or bounds must match the saved ones. A cursor records its position rather than naming server memory, so it remains usable after a restart. History defaults to descending order. `minEntryId` and `maxEntryId` are inclusive.
+A page's `next` is an opaque cursor. The client supplies it as `cursor` to the same call and project. A history cursor also carries its conversation, query bounds, order, and entry representation. The representation must match on every page. Repeat `entryView: "compact"` with a compact cursor. Omit it with a full-history cursor. Either mismatch returns `bad_cursor`. A traces cursor carries its filters. Any supplied filters or bounds must match the saved ones. A cursor records its position rather than naming server memory, so it remains usable after a restart. History defaults to descending order. `minEntryId` and `maxEntryId` are inclusive.
 
 ## Project attachments
 
@@ -138,11 +157,11 @@ Send the original PNG bytes as standard base64 with padding where required. Do n
 
 The `models` reply omits `imageInput` if the model or server does not support image input. Use `imageInput: true` to discover support. Tau checks the conversation's current model again at admission and refuses unsupported image input rather than submitting the text alone. The existing `text`, `requestId`, `whenBusy`, and `whenIdle` fields keep their meanings.
 
-Once placed, the `pi.user` entry's `model` array contains a user message with a text block followed by an image block. The image block has `type: "image"`, `mimeType: "image/png"`, and the original base64 `data`. Both `open` and `history` return that entry to paired devices. A text-only input still has string content.
+Once placed, the `pi.user` entry's `model` array contains a user message with a text block followed by an image block. The image block has `type: "image"`, `mimeType: "image/png"`, and the original base64 `data`. Both `open` and `history` can return that entry to paired devices. A [compact read](#compact-entry-reads) may defer the body. A text-only input still has string content.
 
 ## Streams
 
-`open`, `inbox`, and `timeline` return `Content-Type: text/event-stream`, `Cache-Control: no-store`, and `Tau-Protocol: 1`. A refusal before the stream starts is a JSON reply. Each data frame is `data: ` followed by a JSON object and a blank line. The first frame replaces the entire value.
+`open`, `inbox`, `timeline`, and `projectActivity` return `Content-Type: text/event-stream`, `Cache-Control: no-store`, and `Tau-Protocol: 1`. A refusal before the stream starts is a JSON reply. Each data frame is `data: ` followed by a JSON object and a blank line. The first frame replaces the entire value.
 
 ```text
 data: {"ops":[["r",<value>]]}
@@ -163,11 +182,15 @@ Later `ops` frames carry Chord operations in the order the client applies them.
 
 A path is an array of keys and indexes. Reject `__proto__`, `constructor`, and `prototype` as path segments when applying operations to JavaScript objects.
 
-An end frame has the form `data: {"end":{"reason":"stopping"}}`, followed by a blank line. The reasons are `stopping`, `revoked`, and `failed`. A cut connection can have no end frame. After 15 seconds without a frame, the server writes the comment `:\n\n`. A client that receives nothing for 45 seconds must reconnect and open the watch again. The server cuts a response that does not drain for 60 seconds. While a write waits, the watch can fold changes.
+An end frame has the form `data: {"end":{"reason":"stopping"}}`, followed by a blank line. The reasons are `stopping`, `revoked`, and `failed`. A cut connection can have no end frame. After 15 seconds without a frame, the server writes the comment `:\n\n`. A client that receives nothing for 45 seconds must reconnect and open the watch again. The server cuts a response that does not drain for 60 seconds. While a write waits, the watch can fold changes. The server waits for a blocked first frame to drain before sending more. If a client disconnects during attachment, the server detaches the watch when it arrives.
+
+`inbox` maps each project name to its open decisions by subject. The first frame covers all projects in its snapshot. A project bound during the watch appears in that snapshot or in a later operation. A failed project watch ends the inbox stream.
+
+Closing a stream detaches the client, not the durable work. After a lost stream, reconnect for a fresh snapshot.
 
 ### Conversation windows
 
-`open` returns a pi-durable `ConversationView` with current documents and an optional top-level `name`. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries form a window in ascending ID order, not the complete transcript.
+By default, `open` returns a pi-durable `ConversationView` with current documents and an optional top-level `name`. The opt-in [compact view](#compact-entry-reads) changes only the representation of `entries`. An unnamed conversation omits `name`. A rename sends `["s", ["name"], text]`, even if the conversation was unnamed at open. The entries form a window in ascending ID order, not the complete transcript.
 
 With neither `initialEntryLimit` nor `after`, the first frame includes up to the newest 50 entries. Only `open` accepts `initialEntryLimit`, an integer from 0 to 100. It sets the first frame's entry limit without changing the documents or name. For example, these `POST /v1/open` bodies request live state alone or live state with up to six recent entries:
 
@@ -179,7 +202,7 @@ With neither `initialEntryLimit` nor `after`, the first frame includes up to the
 {"project":"p","conversation":123,"initialEntryLimit":6}
 ```
 
-A successful stream confirms support. The protocol version does not distinguish servers with this option from older servers, which reject the unknown field with `bad_request`. If an otherwise valid request using `initialEntryLimit` gets that refusal, retry without the field. Do not use an invented `after` ID as a substitute.
+A successful stream confirms support. Older v1 servers can reject `initialEntryLimit` as an unknown field. If an otherwise valid request gets `bad_request` for that unknown field, retry without it. Do not use an invented `after` ID as a substitute.
 
 `after` is an exclusive resume boundary and cannot be combined with `initialEntryLimit`. If at most 100 entries follow `after`, the first frame includes them all. If more follow it, the first frame includes only the newest 50. Later frames follow the same rule for every open: append new entries and trim back to the newest 50 when the window would exceed 100.
 
@@ -203,9 +226,62 @@ If the current stream's `before` is newer than the checkpoint, fetch the missing
 
 If a live-only open has no held entry yet, its `before` is not a resume checkpoint. For a reconnect with no checkpoint, omit `after`. If you reopen live-only, save the new first `before` too. With no held entry to bound a gap from below, page through `history` up to the relevant `before` without `minEntryId`. Merge with any earlier pages and live entries by ID.
 
-`timeline` watches the event log with the same default window, `after`, and gap rules, but without `initialEntryLimit` or a top-level `name`. Use the log's conversation ID for `history`. `inbox` maps each project name to its open decisions by subject. A project bound during the watch arrives in an operation. A failed project watch ends the inbox stream.
+`timeline` watches the event log with the same default window, `after`, and gap rules, but without `initialEntryLimit`, `entryView`, or a top-level `name`. Use the log's conversation ID with `open` or `history` to read it in compact form.
 
-Closing a stream stops its watch, not the work. After a lost stream, the client reconnects and obtains a fresh snapshot.
+### Compact entry reads
+
+Only `open` and `history` accept `entryView: "compact"`. Omit it for the existing v1 shapes and limits. It works with project conversations, the event log through those two calls, and [`@tau`](#server-chat). This `POST /v1/open` body requests live documents and up to 50 recent positions:
+
+```json
+{"project":"p","conversation":123,"initialEntryLimit":50,"entryView":"compact"}
+```
+
+The `open` window and resume rules still apply, including live-only opens with `initialEntryLimit: 0`. Compact `history` defaults to 50 positions and caps larger requested limits at 100. Full history keeps its existing limits.
+
+Pi selects visible positions, then considers their bodies newest first against a budget of 65,536 stored bytes per live window or page. A body that does not fit leaves a deferred slot without spending the remaining budget. Slots stay in the requested order. The budget does not cap JSON or SSE bytes, live documents, or later full reads. It does not guarantee that the latest answer fits.
+
+`open.entries` and `history`'s `result.items` carry slots instead of plain records. A full slot wraps the whole unmodified `EntryRecord`. A deferred slot carries the entry ID, origin conversation, and byte length of the stored JSON record. It is not a partial record. For example:
+
+```json
+{"type":"deferred","id":417,"conversationId":91,"storedBytes":1400030}
+```
+
+To expand entry 417 while viewing conversation 123, call ordinary `POST /v1/history` with both bounds set to that ID and omit `entryView`:
+
+```json
+{"project":"p","conversation":123,"minEntryId":417,"maxEntryId":417}
+```
+
+Use the viewed conversation, not origin 91. The server checks visibility in the viewed conversation and returns the exact record if visible. If the read fails or returns no item, keep the deferred slot available to retry.
+
+Apply SSE operations to the wire window, including appends, trims, and folded replacements. The server can reselect which slots carry full bodies as the live window changes. Keep a separate held transcript keyed by viewed address and entry ID. Merge live slots, history pages, and expansions into it. A full record always wins over a deferred slot, regardless of arrival order, and a trim or folded replacement does not erase held entries.
+
+A deferred slot counts as a held position for the contiguous `after` checkpoint, but `before` alone does not. Keep applying live operations while filling gaps. Repeat `entryView: "compact"` on every compact cursor page and reconnect that uses compact mode.
+
+Older servers reject the field rather than silently returning full records. If an otherwise valid request returns HTTP 400 with `refused.code: "bad_request"` and an `errors` item with `path: "/entryView"` and `keyword: "additionalProperties"` (`message: "unknown field"`), retry once without `entryView`. Match on code, path, and keyword rather than message text. Do not use a compact cursor in that retry. To switch modes mid-pagination, start the full query again with its bounds and order. Other errors, including `bad_cursor`, do not indicate lack of compact support.
+
+### Project activity
+
+`POST /v1/projectActivity` with `{}` opens a paired-device stream subject to the same authentication, Host and Origin checks, and revocation as other streams. Look for `projectActivity` in `refused.calls` on an authenticated `unknown_call` response, or try the call directly. If the server returns `unknown_call`, use the existing calls and polling. There is no new protocol version or capability handshake.
+
+The first frame replaces the state with `{ epoch: string, stamps: Record<string, string> }` using the same keys as `projects`, excluding `@tau`. Later frames normally set `["stamps", project]` for each changed project. For example, after a change in `q`:
+
+```text
+data: {"ops":[["r",{"epoch":"e1","stamps":{"p":"s1","q":"s2"}}]]}
+
+data: {"ops":[["s",["stamps","q"],"s3"]]}
+
+```
+
+The server replaces the entire stamps map with one `["s", ["stamps"], updatedMap]` operation only when the batch changes a project named `constructor` or `prototype`. Both are legal project names, but the [stream path rules](#streams) reject them as JavaScript path segments.
+
+Compare epochs and stamps for equality only. Within an epoch, compare each project's stamp before and after applying the frame. Do not use the operation count to decide what to refresh. A restart changes the epoch. Commits, new bindings, extension selection, applied reloads, and model catalog changes can invalidate results. The host tracks changes even without subscribers and coalesces bursts. Stamps are not a count or an event log. Use the selected conversation's open stream for live text, `inbox` for global decisions, and `projects` for the directory, including details of a new binding.
+
+Open a known conversation without waiting for discovery, and watch detailed timelines only for projects in view. For complete global running and failure counts, read all required `conversations` and `faults` pages in a bounded background pass that gives foreground requests priority. Until the required reads succeed, the missing status is unknown, not zero.
+
+After a change, refresh the affected project from the authoritative calls without polling unchanged projects. Keep at most one refresh per project in flight. If the stamp changes during paging, leave the result stale and queue one follow-up. A result is fresh only after all required reads succeed under a still-matching epoch and stamp.
+
+On stream failure, mark freshness unknown. After reconnect, reuse only complete results whose epoch and stamps match the new snapshot. A new epoch needs a new pass for complete global status. Without activity support, keep the existing reads and polling; the absence of this stream says nothing about whether a project changed.
 
 ## Devices and administration
 
@@ -284,7 +360,15 @@ type OpenDecisions = Record<string, {
 }>;
 ```
 
-`history` returns `EntryRecord` items. `open` streams `ConversationView & { name?: string }`. `timeline` streams the plain `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name. Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
+By default, `history` returns `EntryRecord` items and `open` streams `ConversationView & { name?: string }`. With [`entryView: "compact"`](#compact-entry-reads), those calls use `EntrySlot` in place of each `EntryRecord` in the array. `timeline` always streams the plain `ConversationView`. `inbox` streams `Record<string, OpenDecisions>`, keyed by project name.
+
+```ts
+type EntrySlot =
+	| { type: "full"; entry: EntryRecord }
+	| { type: "deferred"; id: number; conversationId: number; storedBytes: number };
+```
+
+Extensions define their own entry kinds and `data`. Built-in entry kinds include `pi.user`, `pi.assistant`, `pi.system`, `pi.tool-result`, `pi.reset`, and `pi.compaction`.
 
 The `input` and `continue` results contain a submission. `requestId`, when present, is the prefixed ID stored by the host. The `trace` field is optional telemetry context.
 

@@ -46,7 +46,17 @@ import {
 } from "tau/testing";
 import { entry, extension, options } from "../src/extension.ts";
 import { settings } from "../src/roles.ts";
-import { BasisEntry, InputEntry, SeatDoc, WorkDoc } from "../src/work.ts";
+import {
+	BasisEntry,
+	DocumentEntry,
+	InputEntry,
+	SeatDoc,
+	WorkDoc,
+} from "../src/work.ts";
+import {
+	expectReviewPublication,
+	reviewPair,
+} from "./fixtures/design-review.ts";
 import { type NamingResponse, namingScript } from "./fixtures/naming-model.ts";
 import { checkedRepo, git } from "./fixtures/repo.ts";
 import { latch } from "./toy.ts";
@@ -188,6 +198,11 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	const firstStamp = (await s.h.snapshot(SeatDoc, s.root.id, ctx))!.stamp;
 	assert.equal(d.title, "Export books · review 1");
 	assert.ok(d.text.endsWith(first));
+	await expectReviewPublication(s, d, {
+		body: first,
+		number: 1,
+		previous: null,
+	});
 	assert.doesNotMatch(d.text, /entry:|\bDesign \d+|keel:\d+:/);
 	assert.equal(await conversationName(s.h, s.root.id, ctx), "Export books");
 	await s.h.close(ctx);
@@ -223,6 +238,11 @@ test("the owner reviews changes and notes on the old basis, but binds the new pr
 	])
 		assert.match(revised.text, expected);
 	assert.ok(revised.text.endsWith(second));
+	await expectReviewPublication(s, revised, {
+		body: second,
+		number: 2,
+		previous: reviewPair(d),
+	});
 	await s.answer("design", "approve");
 	const w = await s.work();
 	assert.notEqual(
@@ -264,12 +284,31 @@ test("an edited illustrated design survives deferral and restart, then the owner
 		call("file", { text: "A parked import finding" }),
 		call("route", { item: 2, action: "park", note: "Later" }),
 		call("propose", {
-			document: "# Layout\n\nShow the CSV header.\n\nUnchanged layout context.",
+			document:
+				"# Layout\n\nShow the CSV header.\n\n{{figure:1}}\n\nUnchanged layout context.",
 			details: "private-builder-sentinel",
 			figures: [{ path: "layout.png", alt: "Layout preview" }],
 		}),
 	);
 	const base = (await s.work())!.design.pending!.proposal;
+	const initial = await s.ask("design");
+	const image = /!\[Layout preview\]\(attachment:[^)]+\)/.exec(
+		initial.text,
+	)?.[0];
+	assert.ok(image);
+	await s.run(
+		call("propose", {
+			base,
+			edits: [{ before: image, after: "{{figure:1}}" }],
+			figures: [{ path: "missing.png", alt: "Failed capture" }],
+		}),
+		idle,
+	);
+	assert.match(
+		JSON.stringify((await toolResults(s, "propose"))[0]?.content),
+		/Could not capture figure/,
+	);
+	assert.deepEqual(await s.ask("design"), initial);
 	await s.answer(
 		"design",
 		"revise",
@@ -286,10 +325,13 @@ test("an edited illustrated design survives deferral and restart, then the owner
 		"decline",
 		"send to backlog",
 	]);
-	assert.doesNotMatch(
-		d.text,
-		/Unchanged layout context|attachment:|private-builder-sentinel/,
-	);
+	const illustrated = `# Layout\n\nShow the TSV header.\n\n${image}\n\nUnchanged layout context.`;
+	assert.doesNotMatch(d.text, /Before|After|private-builder-sentinel/);
+	await expectReviewPublication(s, d, {
+		body: illustrated,
+		number: 2,
+		previous: reviewPair(initial),
+	});
 	const savedRevision = (await s.work())!.design.pending!.proposal;
 	const stamp = (await s.h.snapshot(SeatDoc, source, ctx))!.stamp;
 	const inputCount = (await s.entries()).filter(
@@ -402,11 +444,12 @@ test("an edited illustrated design survives deferral and restart, then the owner
 		reopened.text,
 		/"TSV header": Wait for the importer\.[\s\S]*Keep the layout\./,
 	);
-	assert.match(
-		reopened.text,
-		/# Layout\n\nShow the TSV header\.\n\nUnchanged layout context\./,
-	);
 	assert.doesNotMatch(reopened.text, /Changes\n|private-builder-sentinel/);
+	await expectReviewPublication(s, reopened, {
+		body: illustrated,
+		number: 3,
+		previous: reviewPair(d),
+	});
 	const figure = /!\[Layout preview\]\(attachment:([^)]+)\)/.exec(
 		reopened.text,
 	)?.[1];
@@ -662,11 +705,12 @@ test("reviews describe builder details without exposing them, including details-
 		call("ground", grounded),
 		call("propose", { document, details: first }),
 	);
+	const issued = await s.ask("design");
 	assert.match(
-		(await s.ask("design")).text,
-		/# Format\nUse TSV\.\n\nBuilder details \(4 words\) go to the build with this design\.$/,
+		issued.text,
+		/> Builder details \(4 words\) go to the build with this design\.\n\n# Format\nUse TSV\.$/,
 	);
-	assert.doesNotMatch((await s.ask("design")).text, /Retain all/);
+	assert.doesNotMatch(issued.text, /Retain all/);
 	await s.answer(
 		"design",
 		"revise",
@@ -675,7 +719,12 @@ test("reviews describe builder details without exposing them, including details-
 	);
 	const next = await s.ask("design");
 	assert.equal(next.title, "Export books · review 2");
-	assert.match(next.text, /Changes\nBuilder details changed\./);
+	assert.match(next.text, /> Changes\n> Builder details changed\./);
+	await expectReviewPublication(s, next, {
+		body: document,
+		number: 2,
+		previous: reviewPair(issued),
+	});
 	assert.doesNotMatch(next.text, /Retain (all|only)|Changed: Format/);
 	await s.answer("design", "approve");
 	const approved = (await s.work())?.design.bindings.at(-1)?.document;
@@ -719,7 +768,7 @@ test("review guidance distinguishes the Ground choice from successful designer r
 	]);
 	assert.equal(
 		(await s.ask("design")).text.split("\n").filter(Boolean)[1],
-		"Guidance: playbook refactoring, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
+		"> Guidance: playbook refactoring, chosen at Ground. The designer read design-guide and feature. Principles read: none.",
 	);
 	await s.answer(
 		"design",
@@ -1158,6 +1207,41 @@ test("a decision before Ground uses the conversation name if available", async (
 	assert.equal((await s.ask("cancel")).title, "Read the book · cancel?");
 });
 
+test("Ground and research playbooks leave outcome routing to the designer instructions", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", { ...grounded, playbook: "investigation" }),
+		call("playbook", { name: "investigation" }),
+		call("playbook", { name: "prototype" }),
+		idle,
+	);
+	await t.test("Ground confirms without ordering a proposal", async () => {
+		const [result] = await toolResults(s, "ground");
+		assert.ok(result && !result.isError);
+		const [block] = result.content;
+		assert.ok(block?.type === "text");
+		assert.equal(block.text.split("\n")[0], "Ground recorded.");
+	});
+	const playbooks = (await toolResults(s, "playbook")).flatMap(
+		({ isError, content: [block] }) =>
+			!isError && block?.type === "text" ? [block.text] : [],
+	);
+	for (const [name, evidence] of [
+		["Investigation", /cited answer/],
+		["Prototype", /variants.*evidence/],
+	] as const) {
+		await t.test(`${name} gives findings without a chat-only exit`, () => {
+			const text = playbooks.find((text) => text.startsWith(`### ${name}\n`));
+			assert.ok(text);
+			const reply =
+				text.split("\n").find((line) => line.startsWith("**Reply")) ?? "";
+			assert.doesNotMatch(reply, /without calling `propose`/);
+			assert.match(reply, /Choose who decides/);
+			assert.match(reply, evidence);
+		});
+	}
+});
+
 test("request_cancel refuses blank reasons without opening a decision", async (t) => {
 	const s = await setup(t, await checkedRepo(t));
 	await s.run(
@@ -1377,6 +1461,7 @@ test("a delayed first execution uses the stamp at its assistant, and replay uses
 	await s.run(call("ground", grounded), call("propose", { document: "First" }));
 	assert.equal(replies.length, 2);
 	assert.deepEqual(replies[0], replies[1]);
+	const issued = await s.ask("design");
 	stale = true;
 	await s.answer(
 		"design",
@@ -1391,6 +1476,13 @@ test("a delayed first execution uses the stamp at its assistant, and replay uses
 		1,
 	);
 	assert.equal((await s.work())?.design.pending, null);
+	stale = false;
+	await s.run(call("propose", { document: "Next" }));
+	await expectReviewPublication(s, await s.ask("design"), {
+		body: "Next",
+		number: 2,
+		previous: reviewPair(issued),
+	});
 });
 
 test("a failed delivery opens one cause-specific stuck decision and retry can propose", async (t) => {
@@ -1652,6 +1744,7 @@ test("an amendment uses the current revision, shows the change and retains priva
 		}),
 	);
 	const base = (await s.work())!.design.pending!.proposal;
+	const first = await s.ask("design");
 	await s.answer("design", "revise", [{ text: "Use the new title." }], idle);
 	await s.run(call("read_design", {}), idle);
 	const [read] = await toolResults(s, "read_design");
@@ -1685,8 +1778,12 @@ test("an amendment uses the current revision, shows the change and retains priva
 	assert.equal((await s.work())!.asked.design, undefined);
 	await s.run(call("propose", { base, edits }));
 	const revised = await s.ask("design");
-	assert.match(revised.text, /new title/);
-	assert.doesNotMatch(revised.text, /Unrelated background|Private steps/);
+	assert.doesNotMatch(revised.text, /Before|After|Private steps/);
+	await expectReviewPublication(s, revised, {
+		body: "Keep the new title.\n\nUnrelated background.",
+		number: 2,
+		previous: reviewPair(first),
+	});
 	const docs = (await s.entries()).filter((e) => e.kind === "keel.document");
 	assert.equal(docs.length, 2);
 	assert.equal(
@@ -1696,6 +1793,312 @@ test("an amendment uses the current revision, shows the change and retains priva
 	assert.equal(
 		(docs[0]!.data as { details: string }).details,
 		"Private steps.",
+	);
+});
+
+test("quoted multiline context cannot become part of a complete UTF-16 review body", async (t) => {
+	const s = await setup(t);
+	const document =
+		"\r\n## Same heading\r\n\r\n🌳 Blue.\n\n- Real list\n\nTail.  \r\n\t";
+	const before = document.replace("Blue.", "Red.");
+	await s.run(call("ground", grounded), call("propose", { document: before }));
+	const prior = await s.ask("design");
+	const start = prior.text.indexOf("🌳 Red.");
+	const note = `## Same heading\r\n\r\n${document}\r- Context list\n\`\`\`md\nleft open\n`;
+	await s.answer(
+		"design",
+		"revise",
+		[
+			{
+				text: note,
+				range: { start, end: start + "🌳 Red.".length },
+			},
+		],
+		call("propose", {
+			base: (await s.work())!.design.pending!.proposal,
+			edits: [{ before: "Red.", after: "Blue." }],
+		}),
+	);
+	const current = await s.ask("design");
+	const prefix = [
+		"# Export books · review 2",
+		"> Guidance: playbook refactoring, chosen at Ground. The designer read no playbooks. Principles read: none.",
+		"> Changes\n> Changed: Same heading",
+		'> Owner notes\n> "🌳 Red.": ## Same heading\r\n> \r\n> \r\n> ## Same heading\r\n> \r\n> 🌳 Blue.\n> \n> - Real list\n> \n> Tail.  \r\n> \t\r> - Context list\n> ```md\n> left open\n> ',
+	].join("\n\n");
+	assert.equal(current.text, `${prefix}\n\n${document}`);
+	await expectReviewPublication(s, current, {
+		body: document,
+		number: 2,
+		previous: reviewPair(prior),
+	});
+});
+
+for (const approved of [true, false]) {
+	test(`the first upgraded review ${approved ? "links a proven legacy binding" : "omits unknown history then remembers its exact pair"}`, async (t) => {
+		const s = await setup(t, await checkedRepo(t));
+		await s.run(call("ground", grounded), idle);
+		const oldText =
+			"# Export books · review 1\n\nBefore\n\n🌳 Red.\n\nAfter\n\nBlue.";
+		const { answer: answerTask } = await import("../src/agent.ts");
+		const legacy = await s.commit(async (tx) => {
+			const work = await tx.doc(WorkDoc, s.root.id);
+			Reflect.deleteProperty(work, "designHead");
+			const proposal = await tx.appendEntry(DocumentEntry, s.root.id, {
+				data: { text: "## Palette\n\nBlue." },
+			});
+			const basis = await tx.appendEntry(BasisEntry, s.root.id, {
+				data: { text: oldText },
+			});
+			const d = await request(tx, {
+				subject: `keel:${s.root.id}:design`,
+				conversation: s.root.id,
+				title: "Export books · review 1",
+				basis,
+				choices: ["approve", "revise", "decline", "send to backlog"] as [
+					string,
+					...string[],
+				],
+				then: answerTask,
+				requestedAt: 0,
+			});
+			work.lastReview = work.asked.design = d.id;
+			work.design.pending = { at: "review", proposal: proposal.id };
+			return d;
+		});
+		const start = oldText.indexOf("🌳 Red.");
+		await s.answer(
+			"design",
+			approved ? "approve" : "revise",
+			[
+				{
+					text: "Keep this shade.",
+					range: { start, end: start + "🌳 Red.".length },
+				},
+			],
+			idle,
+		);
+		const body = "## Palette\n\nShow blue in every view.";
+		if (approved) await s.run(call("ground", grounded), idle);
+		await s.run(call("propose", { document: body }));
+		const current = await s.ask("design");
+		assert.equal(current.title, "Export books · review 2");
+		assert.ok(current.text.endsWith(body));
+		assert.match(current.text, /> "🌳 Red\.": Keep this shade\./);
+		await expectReviewPublication(
+			s,
+			current,
+			approved ? { body, number: 2, previous: reviewPair(legacy) } : undefined,
+		);
+		assert.equal(
+			(await s.commit((tx) => tx.entry(BasisEntry, legacy.basis)))?.data.text,
+			oldText,
+		);
+		await s.run(call("propose", { document: body }));
+		const next = await s.ask("design");
+		assert.match(next.text, /> No changes\./);
+		await expectReviewPublication(s, next, {
+			body,
+			number: 3,
+			previous: reviewPair(current),
+		});
+		const stale = await fauxAnswer(s.store, current.id, {
+			basis: current.basis,
+			choice: "approve",
+			annotations: [],
+		});
+		assert.ok(stale.kind === "refused" && stale.refusal.code === "not_open");
+	});
+}
+
+test("question revisions and reopens consume display numbers but never start design history", async (t) => {
+	const s = await setup(t);
+	await s.run(
+		call("ground", { ...grounded, route: "question" }),
+		call("propose", { document: "CSV or TSV?" }),
+	);
+	await expectReviewPublication(s, await s.ask("design"));
+	const body = "CSV or JSON?\n\nKeep the header?";
+	const base = (await s.work())!.design.pending!.proposal;
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("propose", { base, edits: [{ before: "CSV or TSV?", after: body }] }),
+	);
+	const revised = await s.ask("design");
+	assert.ok(revised.text.endsWith(body));
+	assert.equal(revised.title, "Export books · decision 2");
+	await expectReviewPublication(s, revised);
+	await s.answer("design", "send to backlog");
+	await s.run(call("unpark", { item: 1 }), idle);
+	const reopened = await s.ask("design");
+	assert.equal(reopened.title, "Export books · decision 3");
+	assert.ok(reopened.text.endsWith(body));
+	await expectReviewPublication(s, reopened);
+	await s.answer(
+		"design",
+		"revise",
+		[],
+		call("ground", grounded),
+		call("propose", { document: "Ship the export." }),
+	);
+	await expectReviewPublication(s, await s.ask("design"), {
+		body: "Ship the export.",
+		number: 4,
+		previous: null,
+	});
+});
+
+test("a direct binding and a cancellation decision leave the first review first", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", {
+			...grounded,
+			route: "decide",
+			reason: "Keep the current format.",
+		}),
+		call("propose", {
+			document: "Export CSV.",
+			details: "Keep this instruction for the build.",
+		}),
+	);
+	assert.equal((await s.work())?.design.bindings.at(-1)?.decision, null);
+	await s.run(call("request_cancel", { reason: "Consider stopping." }));
+	await expectReviewPublication(s, await s.ask("cancel"));
+	await s.answer("cancel", "continue");
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Export CSV and TSV." }),
+	);
+	await expectReviewPublication(s, await s.ask("design"), {
+		body: "Export CSV and TSV.",
+		number: 1,
+		previous: null,
+	});
+});
+
+test("a question binding, declined amendment and scope take never replace the published predecessor", async (t) => {
+	const s = await setup(t, await checkedRepo(t));
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Keep export." }),
+	);
+	const first = await s.ask("design");
+	await s.answer("design", "approve", [], idle);
+	await s.run(
+		call("ground", { ...grounded, route: "question" }),
+		call("propose", { document: "Keep the header?" }),
+	);
+	const question = await s.ask("design");
+	await expectReviewPublication(s, question);
+	await s.answer("design", "approve", [], idle);
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Add a table." }),
+	);
+	const amendment = await s.ask("design");
+	await expectReviewPublication(s, amendment, {
+		body: "Add a table.",
+		number: 3,
+		previous: reviewPair(first),
+	});
+	await s.answer("design", "decline", [], idle);
+	await s.run(
+		call("ground", grounded),
+		call("propose", { document: "Add a list." }),
+	);
+	const reconsidered = await s.ask("design");
+	await expectReviewPublication(s, reconsidered, {
+		body: "Add a list.",
+		number: 4,
+		previous: reviewPair(amendment),
+	});
+	await s.run(
+		call("file", { text: "Consider a count." }),
+		call("route", { item: 1, action: "take", note: "Include the count." }),
+		call("propose", { document: "Add a count." }),
+	);
+	assert.equal(
+		(await s.commit((tx) => decision(tx, reconsidered.id)))?.status,
+		"withdrawn",
+	);
+	await expectReviewPublication(s, await s.ask("design"), {
+		body: "Add a count.",
+		number: 5,
+		previous: reviewPair(reconsidered),
+	});
+});
+
+test("an answer awaiting continuation prevents both replacement and scope take", {
+	timeout: 10000,
+}, async (t) => {
+	const queued = latch<void>(),
+		release = latch<void>();
+	const { answer: answerTask } = await import("../src/agent.ts");
+	const task = answerTask.definition;
+	const s = await setup(t, await checkedRepo(t), {
+		...extension,
+		tasks: extension.tasks!.map((reg) =>
+			reg.definition.name !== task.name
+				? reg
+				: {
+						definition: {
+							...task,
+							phases: {
+								async run(...args: Parameters<typeof task.phases.run>) {
+									queued.resolve();
+									await release.promise;
+									return task.phases.run(...args);
+								},
+							},
+						},
+					},
+		),
+	});
+	await s.run(
+		call("ground", grounded),
+		call("file", { text: "New scope" }),
+		call("propose", { document: "Bind this." }),
+	);
+	const original = await s.ask("design");
+	try {
+		assert.equal(
+			(
+				await fauxAnswer(s.store, original.id, {
+					basis: original.basis,
+					choice: "approve",
+					annotations: [],
+				})
+			).kind,
+			"answered",
+		);
+		await queued.promise;
+		namingScript(
+			s.provider,
+			undefined,
+			call("propose", { document: "Racing replacement" }),
+			call("route", { item: 1, action: "take", note: "Racing take" }),
+			idle,
+		);
+		await (
+			await s.root.submit({ type: "input", content: "Continue" }, ctx)
+		).wait(ctx);
+		const [propose] = await toolResults(s, "propose");
+		const [take] = await toolResults(s, "route");
+		for (const result of [propose, take]) {
+			assert.ok(result?.isError);
+			assert.match(JSON.stringify(result.content), /owner.*answer/i);
+		}
+		assert.equal((await s.work())?.asked.design, original.id);
+	} finally {
+		release.resolve();
+	}
+	await s.settle();
+	assert.equal((await s.work())?.design.bindings.at(-1)?.decision, original.id);
+	assert.equal(
+		(await s.entries()).filter((e) => e.kind === DocumentEntry.kind).length,
+		1,
 	);
 });
 

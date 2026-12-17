@@ -6,6 +6,15 @@ import type {
 
 // IDs are local to one store.
 export type DecisionId = `${string}#${number}`;
+/** Evidence for the exact project, decision, basis, and text returned together by a decision read. */
+export type DecisionPublication = {
+	document: string;
+	number: number;
+	/** Nonempty half-open span in the original basis text, in UTF-16 code units. */
+	body: { start: number; end: number };
+	/** The exact project-local predecessor, or null for a first publication. */
+	previous: { decision: DecisionId; basis: EntryId } | null;
+};
 export type DeviceId = string;
 export type AttachmentRef = { id: string; name: string };
 export type Annotation = {

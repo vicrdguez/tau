@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import {
+	BACKGROUND_CONTEXT as context,
+	withAbortSignal,
+} from "@earendil-works/chord/context";
 import {
 	createModels,
 	fauxAssistantMessage,
@@ -89,12 +92,17 @@ async function fixture(t: TestContext) {
 		conversationId: current,
 		commit: (change, c) => h.commit(change, c),
 	} satisfies Pick<ToolExecutionApi, "conversationId" | "commit">;
-	const invoke = (name: string, args: JsonObject, api = caller) => {
+	const invoke = (
+		name: string,
+		args: JsonObject,
+		api = caller,
+		c = context,
+	) => {
 		const tool = extension.tools?.find(
 			(tool) => tool.name === `memory_${name}`,
 		);
 		assert.ok(tool, name);
-		return tool.execute(args, api as ToolExecutionApi, context);
+		return tool.execute(args, api as ToolExecutionApi, c);
 	};
 	const page = async (name: string, args: JsonObject = {}, api = caller) => {
 		const result = await invoke(name, args, api);
@@ -111,6 +119,7 @@ async function fixture(t: TestContext) {
 		commit((tx) => tx.appendEntry(basisKind, conversation, { data: { text } }));
 	return {
 		store,
+		storage,
 		h,
 		current,
 		faux,
@@ -489,6 +498,84 @@ test("exclusive cursors survive appends and scans leave the commit line between 
 		),
 		/store offline/,
 	);
+});
+
+test("project search shares elapsed work across answer and conversation entry pages", async (t) => {
+	const f = await fixture(t);
+	const older = await f.append("needle older");
+	const other = await f.commit((tx) => tx.createConversation(ownerless));
+	const newer = await f.append("needle newer", other.id);
+	let now = 0;
+	let foreground = false;
+	let turn: Promise<void> | undefined;
+	t.mock.method(performance, "now", () => now);
+	const tasks = f.storage.scanTasks.bind(f.storage);
+	t.mock.method(
+		f.storage,
+		"scanTasks",
+		async (...args: Parameters<typeof tasks>) => {
+			if (args[0].background) {
+				now += 0.6;
+				turn = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
+					f.commit(() => {
+						foreground = true;
+					}),
+				);
+			}
+			return tasks(...args);
+		},
+	);
+	const entries = f.storage.scanEntries.bind(f.storage);
+	const observed: boolean[] = [];
+	t.mock.method(
+		f.storage,
+		"scanEntries",
+		(...args: Parameters<typeof entries>) => {
+			if (
+				args[0].conversationId === other.id ||
+				args[0].conversationId === f.current
+			) {
+				observed.push(foreground);
+				now += 0.6;
+			}
+			return entries(...args);
+		},
+	);
+	const page = await f.page("search", { query: "needle" });
+	await turn;
+	assert.deepEqual(observed, [false, true]);
+	assert.deepEqual(
+		page.hits.map((hit: { from: { entry: number } }) => hit.from.entry),
+		[newer.id, older.id],
+	);
+	assert.equal(page.nextBefore, null);
+});
+
+test("cancelling a Memory list during a turn stops before its next opening page", async (t) => {
+	const f = await fixture(t);
+	await f.commit((tx) => tx.createConversation(ownerless));
+	const stop = new AbortController();
+	const reason = new Error("stop reading");
+	let now = 0;
+	let scans = 0;
+	t.mock.method(performance, "now", () => now);
+	const entries = f.storage.scanEntries.bind(f.storage);
+	t.mock.method(
+		f.storage,
+		"scanEntries",
+		(...args: Parameters<typeof entries>) => {
+			if (++scans === 1) {
+				now = 2;
+				setImmediate(() => stop.abort(reason));
+			}
+			return entries(...args);
+		},
+	);
+	await assert.rejects(
+		f.invoke("list", {}, f.caller, withAbortSignal(stop.signal, context)),
+		(error) => error === reason,
+	);
+	assert.equal(scans, 1);
 });
 
 test("decision discovery accepts only current continuations and appends answers at the basis", async (t) => {
